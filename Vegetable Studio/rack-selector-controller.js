@@ -146,6 +146,8 @@ export class RackSelectorController{
  }
  cancel(){if(!this.gesture)return false;if(signature(this.getScope())!==this.gesture.scopeKey||signature(rowIds(this.getRows()))!==this.gesture.rowsKey||this.getElement()!==this.element){this.sync();return true;}const focus=this.gesture.button===0;this.cleanup();this.selection.finish({cancel:true});this.publish({focus});return true;}
  selectAll(){if(!this.allowed())return false;this.sync();this.cleanup();this.selection.finish();this.selection.all();this.publish();return true;}
+ /** Select exactly these rows (FL "Select unused channels"). Rows not shown are ignored. */
+ selectRows(ids){if(!this.allowed())return false;this.sync();this.cleanup();this.selection.finish();this.selection.clear();for(const id of ids)if(this.selection.rows.includes(id))this.selection.toggle(id);this.publish();return true;}
  keyboard(event){
   const led=this.led(event.target);if(!led||event.defaultPrevented||event.repeat||event.isComposing||event.altKey||!['Enter',' ','Spacebar'].includes(event.key)||!this.allowed())return false;
   event.preventDefault();event.stopPropagation();this.cancel();this.sync();const id=this.rowId(led);if(!this.selection.rows.includes(id))return false;this.keyActivation=id;

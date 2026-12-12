@@ -1,0 +1,100 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {flSourceRef,flLaneRef,isFlProject,flRowGroup,flChannelGroupOptions,filterRowsByGroup,FL_DEFAULT_CHANNEL_GROUPS} from './fl-channel-ref.js';
+import {projectRackView,resolveRackMembership} from './project-rack-view.js';
+
+// The shape Freestyle's FLP import produces today: an FL pattern is split into one Freestyle pattern per
+// channel, each with a single source and `importSource.channel` naming the FL channel.
+const sample=(id,file)=>({id,kind:'sample',audioFileId:`asset-${file}`,name:`${file}.wav`,order:0,volume:.78125,muted:false,solo:false,busId:'master',rootPitch:60,samplePlaybackMode:'one-shot'});
+const plugin=(id,laneId)=>({id,kind:'plugin',laneId,instrumentType:'native',name:'Synth Bass',order:0,volume:1,muted:false,solo:false,busId:'master'});
+const split=(id,name,flPattern,flChannel,channelName,source)=>({id,name,ppq:96,bars:1,lengthTicks:384,pattern:{version:1,sources:[source],events:[{id:`${id}-e`,type:'sample',sourceId:source.id,tick:0,velocity:.8}],importSource:{format:'flp',patternId:flPattern,channel:{id:flChannel,name:channelName,filterGroup:1}}}});
+const project=()=>({id:'project',selectedPattern:'p3-hat',lanes:[
+ {id:'audio-lane',kind:'audio',name:'loop_take_E',order:0},
+ {id:'bass-lane',kind:'instrument',name:'Synth Bass',order:10},
+],patterns:[
+ split('p3-hat','Pattern 3',3,2,'Hat',sample('s1','hat')),
+ split('p3-snare','Pattern 3',3,3,'Snare',sample('s2','snare')),
+ split('b2-kick','Boof #2',2,0,'Kick',sample('s3','kick')),
+ split('b2-hat','Boof #2',2,2,'Hat',sample('s4','hat')),
+ split('b1-bass','Boof',1,4,'Synth Bass',plugin('s5','bass-lane')),
+ split('b2-bass','Boof #2',2,4,'Synth Bass',plugin('s6','bass-lane')),
+]});
+
+test('reads FL identity from dawRef first, then a single-source FLP import, never from names',()=>{
+ assert.deepEqual(flSourceRef({dawRef:{daw:'fl',channel:7,name:'Lead',group:'Synths'}},null),{channel:7,name:'Lead',group:'Synths'});
+ const dto=split('x','P',1,5,'Clap',sample('a','clap'));
+ assert.deepEqual(flSourceRef(dto.pattern.sources[0],dto),{channel:5,name:'Clap',group:null});
+ const two={...dto,pattern:{...dto.pattern,sources:[sample('a','clap'),sample('b','hat')]}};
+ assert.equal(flSourceRef(two.pattern.sources[0],two),null,'a multi-source pattern does not say which source is the channel');
+ assert.equal(flSourceRef({dawRef:{daw:'logic',channel:1}},null),null);
+ assert.equal(flSourceRef({dawRef:{daw:'fl',channel:-1}},null),null);
+ assert.equal(flSourceRef({name:'Hat'},{pattern:{sources:[{}]}}),null);
+ assert.deepEqual(flLaneRef({dawRef:{daw:'fl',channel:5,name:'Loop'}}),{channel:5,name:'Loop',group:null});
+ assert.equal(isFlProject(project().patterns,[]),true);
+ assert.equal(isFlProject([{id:'p',pattern:{sources:[],events:[]}}],[]),false);
+});
+
+test('FL groups: All, Unsorted, Audio, Automation, then named groups; default by kind',()=>{
+ assert.deepEqual(FL_DEFAULT_CHANNEL_GROUPS,['Unsorted','Audio','Automation']);
+ const rows=[{id:'a',kind:'sample'},{id:'b',kind:'audio'},{id:'c',kind:'plugin',fl:{group:'Synths'}},{id:'d',kind:'automation'}];
+ assert.deepEqual(rows.map(flRowGroup),['Unsorted','Audio','Synths','Automation']);
+ assert.deepEqual(flChannelGroupOptions(rows),['All','Unsorted','Audio','Automation','Synths']);
+ assert.deepEqual(flChannelGroupOptions([]),['All','Unsorted','Audio','Automation'],'the built-in groups are always offered');
+ assert.deepEqual(filterRowsByGroup(rows,'Unsorted').map(row=>row.id),['a']);
+ assert.deepEqual(filterRowsByGroup(rows,'Audio').map(row=>row.id),['b']);
+ assert.deepEqual(filterRowsByGroup(rows,'Synths').map(row=>row.id),['c']);
+ assert.deepEqual(filterRowsByGroup(rows,'All').map(row=>row.id),['a','b','c','d']);
+ assert.deepEqual(filterRowsByGroup(rows,'Gone').map(row=>row.id),['a','b','c','d'],'a group that no longer exists shows everything');
+});
+
+test('a split FL import lists each FL channel once, in FL channel order, with FL names',()=>{
+ const view=projectRackView(project());
+ assert.deepEqual(view.rows.map(row=>[row.fl?.channel??null,row.name,row.kind]),[
+  [0,'Kick','sample'],[1,'loop_take_E','audio'],[2,'Hat','sample'],[3,'Snare','sample'],[4,'Synth Bass','plugin'],
+ ],'the unnumbered audio lane takes the free FL number 1');
+ const hat=view.rows.find(row=>row.fl?.channel===2);
+ assert.equal(hat.memberships.length,2,'the hat of Pattern 3 and of Boof #2 is one channel');
+ assert.equal(resolveRackMembership(hat,'p3-hat').status,'bound');
+ assert.equal(resolveRackMembership(hat,'b2-hat').membership.sourceId,'s4');
+ const bass=view.rows.find(row=>row.fl?.channel===4);
+ assert.equal(bass.lane?.id,'bass-lane','the instrument lane attaches to the FL channel row, no extra unused row');
+ assert.equal(view.rows.filter(row=>row.lane?.id==='bass-lane').length,1);
+ assert.equal(view.diagnostics.filter(item=>item.code==='rack_names_differ').length,0,'file names differing from the FL name are not a conflict');
+ assert.deepEqual(view.rows.map(flRowGroup),['Unsorted','Audio','Unsorted','Unsorted','Unsorted']);
+});
+
+test('an audio lane with an FL channel takes its FL place; projects not from FL keep audio lanes out of the rack',()=>{
+ const input=project();input.lanes[0].dawRef={daw:'fl',channel:1,name:'Loop'};
+ const view=projectRackView(input);
+ assert.deepEqual(view.rows.map(row=>[row.fl?.channel,row.name]),[[0,'Kick'],[1,'Loop'],[2,'Hat'],[3,'Snare'],[4,'Synth Bass']]);
+ const plain={id:'project',selectedPattern:'A',lanes:[{id:'audio',kind:'audio',name:'Audio lane'}],patterns:[{id:'A',name:'A',ppq:96,bars:1,lengthTicks:384,pattern:{version:1,sources:[],events:[]}}]};
+ assert.equal(projectRackView(plain).rows.length,0);
+});
+
+test('dawRef sources in one multi-channel pattern each keep their own FL row',()=>{
+ const pattern={id:'P',name:'Pattern 1',ppq:96,bars:1,lengthTicks:384,pattern:{version:1,events:[],sources:[
+  {...sample('k','kick'),dawRef:{daw:'fl',channel:0,name:'Kick'}},
+  {...sample('h','hat'),dawRef:{daw:'fl',channel:1,name:'Hat',group:'Drums'}},
+ ]}};
+ const view=projectRackView({id:'project',selectedPattern:'P',lanes:[],patterns:[pattern]});
+ assert.deepEqual(view.rows.map(row=>[row.fl.channel,row.name,flRowGroup(row)]),[[0,'Kick','Unsorted'],[1,'Hat','Drums']]);
+ assert.deepEqual(flChannelGroupOptions(view.rows),['All','Unsorted','Audio','Automation','Drums']);
+});
+
+test('FL imports: per-sample playback lanes are not channels; an unnumbered audio lane fills the free FL number',()=>{
+ const input=project();
+ input.lanes.push({id:'pattern-hat',kind:'instrument',trackType:'pattern',pluginChain:[],name:'Hat',order:1});
+ input.lanes.find(lane=>lane.id==='bass-lane').trackType='pattern';
+ input.lanes.find(lane=>lane.id==='bass-lane').pluginChain=[];
+ input.patterns.push(split('b2-clap','Boof #2',2,1,'Clap',sample('s7','clap')));
+ const view=projectRackView(input);
+ assert.deepEqual(view.rows.map(row=>[row.fl.channel??null,row.name,row.kind,!!row.fl.inferred]),[
+  [0,'Kick','sample',false],[1,'Clap','sample',false],[2,'Hat','sample',false],[3,'Snare','sample',false],[4,'Synth Bass','plugin',false],[null,'loop_take_E','audio',false],
+ ],'no free number below the last channel: it is listed after them, unnumbered');
+ assert.equal(view.rows.find(row=>row.fl.channel===4).lane.id,'bass-lane','a lane a plug-in source plays through stays attached');
+});
+
+test('a lane with a plug-in in a project not from FL is still listed as an unused instrument',()=>{
+ const view=projectRackView({id:'project',selectedPattern:'A',lanes:[{id:'pad',kind:'instrument',trackType:'pattern',pluginChain:[],name:'Pad'}],patterns:[{id:'A',name:'A',ppq:96,bars:1,lengthTicks:384,pattern:{version:1,sources:[],events:[]}}]});
+ assert.deepEqual(view.rows.map(row=>row.name),['Pad']);
+});

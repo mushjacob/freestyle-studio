@@ -1,0 +1,69 @@
+/** FL channel identity, names and Channel Rack filter groups.
+ *
+ * FL's Channel Rack lists every channel of the project once, in channel order, whatever pattern is shown.
+ * Freestyle stores sources per pattern, so the same FL channel can appear as one source in several
+ * patterns. This module reads the explicit FL identity Freestyle sends and never guesses from names:
+ *
+ *  - `source.dawRef = {daw: "fl", channel, name?, group?}` (preferred: one per pattern source);
+ *  - a pattern's `importSource = {format: "flp", channel: {id, name}}` when that pattern holds exactly one
+ *    source (the shape the FLP importer produces when it splits an FL pattern by channel);
+ *  - `lane.dawRef = {daw: "fl", channel, name?, group?}` for an audio-clip channel kept as a lane.
+ */
+const record=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+const channelIndex=value=>Number.isSafeInteger(value)&&value>=0&&value<=9999;
+const text=value=>typeof value==='string'&&value.trim().length>0&&value.length<=256?value:null;
+
+/** FL's built-in channel filter groups, in the order FL lists them after "All". */
+export const FL_DEFAULT_CHANNEL_GROUPS=Object.freeze(['Unsorted','Audio','Automation']);
+export const FL_ALL_CHANNELS='All';
+
+function fromDawRef(ref){
+ if(!record(ref)||ref.daw!=='fl'||!channelIndex(ref.channel))return null;
+ return {channel:ref.channel,name:text(ref.name),group:text(ref.group)};
+}
+
+/** The FL channel a pattern source is, or null when Freestyle did not say. */
+export function flSourceRef(source,patternDto){
+ const direct=fromDawRef(source?.dawRef);if(direct)return direct;
+ const imported=patternDto?.pattern?.importSource??patternDto?.importSource;
+ const sources=patternDto?.pattern?.sources;
+ if(!record(imported)||imported.format!=='flp'||!record(imported.channel)||!channelIndex(imported.channel.id))return null;
+ if(!Array.isArray(sources)||sources.length!==1)return null;
+ return {channel:imported.channel.id,name:text(imported.channel.name),group:null};
+}
+
+/** The FL channel an audio lane is, or null. */
+export function flLaneRef(lane){return fromDawRef(lane?.dawRef);}
+
+/** Whether the project came from FL Studio (an FLP import or FL identities on its records). */
+export function isFlProject(patterns=[],lanes=[]){
+ for(const entry of Array.isArray(patterns)?patterns:[]){
+  const raw=entry?.cloudRaw??entry,dto=raw?.data?.pattern?raw.data:raw,content=dto?.pattern;
+  if(content?.importSource?.format==='flp')return true;
+  if(Array.isArray(content?.sources)&&content.sources.some(source=>fromDawRef(source?.dawRef)))return true;
+ }
+ return (Array.isArray(lanes)?lanes:[]).some(lane=>fromDawRef(lane?.dawRef));
+}
+
+/** The filter group a rack row is in: the group Freestyle names, else FL's default for its kind. */
+export function flRowGroup(row){
+ const named=text(row?.fl?.group);if(named)return named;
+ if(row?.kind==='audio')return 'Audio';
+ if(row?.kind==='automation')return 'Automation';
+ return 'Unsorted';
+}
+
+/** The entries of the Channel Rack filter menu: All, FL's built-in groups, then any other named group. */
+export function flChannelGroupOptions(rows=[]){
+ const extra=[];
+ for(const row of rows){const group=flRowGroup(row);if(!FL_DEFAULT_CHANNEL_GROUPS.includes(group)&&!extra.includes(group))extra.push(group);}
+ return [FL_ALL_CHANNELS,...FL_DEFAULT_CHANNEL_GROUPS,...extra];
+}
+
+/** Rows shown for a filter value. Unknown values show everything (a group that has gone away). */
+export function filterRowsByGroup(rows,filter){
+ if(!filter||filter===FL_ALL_CHANNELS)return rows;
+ const options=flChannelGroupOptions(rows);
+ if(!options.includes(filter))return rows;
+ return rows.filter(row=>flRowGroup(row)===filter);
+}

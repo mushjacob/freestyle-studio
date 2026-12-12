@@ -1,3 +1,4 @@
+import {flSourceRef,flLaneRef,isFlProject} from './fl-channel-ref.js';
 /** Pure rack projection. Pattern-local source records remain authoritative;
  * shared rows are views of explicit bindings, never engine/global setters.
  */
@@ -33,7 +34,9 @@ function boundedId(namespace,value){
  return`${namespace}:${a.toString(16).padStart(16,'0')}${b.toString(16).padStart(16,'0')}`;
 }
 const extraPluginIdentity=['pluginId','pluginKey','pluginPath','vstPath','instrumentId','pluginIndex'];
-function bindingFor(source){
+function bindingFor(source,fl=null){
+ // An explicit FL channel identity names the channel itself: FL lists it once, whatever pattern holds it.
+ if(fl&&(source.kind==='sample'||source.kind==='plugin'))return{binding:{kind:'fl-channel',channel:fl.channel},missing:[]};
  if(source.kind==='plugin'){
   // The public PatternChannel names a plug-in channel by its instrument lane alone (laneId);
   // instrumentType is an older optional field and only refines the binding when it is present.
@@ -102,40 +105,53 @@ export function projectRackView(project){
  function rowFor(groupKey,kind,binding){
   let row=groups.get(groupKey);if(row)return row;
   const rowId=boundedId('project-rack',[projectId,groupKey]);if(rowKeys.has(rowId)&&rowKeys.get(rowId)!==groupKey)throw error('Rack row identity collision; no bindings were merged.','rack_row_id_collision');rowKeys.set(rowId,groupKey);
-  row={id:rowId,projectId,kind,binding:clone(binding),memberships:[],diagnostics:[],lane:null};groups.set(groupKey,row);return row;
+  row={id:rowId,projectId,kind,binding:clone(binding),memberships:[],diagnostics:[],lane:null,fl:null};groups.set(groupKey,row);return row;
  }
  for(const {entry,dto,patternId}of patterns){
   for(const source of dto.pattern.sources){
-   const {binding,missing}=bindingFor(source),groupKey=key(binding?['binding',binding]:['independent-source',patternId,String(source.id)]),row=rowFor(groupKey,source.kind,binding);
+   const fl=flSourceRef(source,dto),{binding,missing}=bindingFor(source,fl),groupKey=key(binding?['binding',binding]:['independent-source',patternId,String(source.id)]),row=rowFor(groupKey,source.kind,binding);
    if(row.memberships.some(member=>member.patternId===patternId))throw error('A pattern has more than one source for the same explicit rack binding.','rack_membership_ambiguous');
    const membershipKey=key([projectId,patternId,String(source.id)]),membershipId=boundedId('rack-membership',membershipKey);
    if(memberKeys.has(membershipId)&&memberKeys.get(membershipId)!==membershipKey)throw error('Rack membership identity collision.','rack_row_id_collision');memberKeys.set(membershipId,membershipKey);
    const member={id:membershipId,projectId,patternId,sourceId:source.id,channelId:channelFor(project,entry,patternId,source.id),source:clone(source),events:clone(dto.pattern.events.filter(event=>event.sourceId!=null&&String(event.sourceId)===String(source.id))),overrides:overrides(source)};
    row.memberships.push(member);
+   if(fl){row.fl=row.fl||{channel:fl.channel,name:null,group:null};if(fl.name&&!row.fl.name)row.fl.name=fl.name;if(fl.group&&!row.fl.group)row.fl.group=fl.group;}
    if(!binding)addDiagnostic(row,diagnostics,'rack_binding_incomplete',{rowId:row.id,patternId,sourceId:source.id,missing});
    if(member.channelId===null)addDiagnostic(row,diagnostics,'rack_ui_binding_missing',{rowId:row.id,patternId,sourceId:source.id});
   }
  }
  const rawLanes=project.cloud?.rawProject?.lanes??project.lanes;
  if(rawLanes!==undefined&&!Array.isArray(rawLanes))throw error('Reload the canonical lane list before projecting unused instruments.');
- const lanes=rawLanes??[],seenLanes=new Set();complete(lanes);
+ const lanes=rawLanes??[],seenLanes=new Set(),flProject=isFlProject(project.patterns,lanes);complete(lanes);
  for(const lane of lanes){
   if(!record(lane)||!durable(lane.id)||seenLanes.has(lane.id))throw error('The project contains ambiguous durable lane identities.','rack_membership_ambiguous');seenLanes.add(lane.id);
+  if(lane.kind==='audio'&&flProject){
+   // FL lists an audio clip's channel in the rack (group "Audio"). It has no steps of its own here.
+   const fl=flLaneRef(lane),groupKey=key(fl?['binding',{kind:'fl-channel',channel:fl.channel}]:['fl-audio-lane',lane.id]);
+   const existing=groups.get(groupKey);if(existing){existing.lane=clone(lane);continue;}
+   const row=rowFor(groupKey,'audio',fl?{kind:'fl-channel',channel:fl.channel}:null);row.lane=clone(lane);row.fl={channel:fl?.channel??null,name:fl?.name??null,group:fl?.group??null};continue;
+  }
   if(lane.kind!=='instrument')continue;
-  const matching=[...groups.values()].filter(row=>row.binding?.kind==='plugin'&&row.binding.laneId===lane.id);
+  // FL projects: the importer gives each sample channel's pattern a playback lane (no plug-in, named after the
+  // channel). It is a Playlist row, not a channel: FL's rack lists the channel once, from its sources.
+  if(flProject&&lane.trackType==='pattern'&&Array.isArray(lane.pluginChain)&&lane.pluginChain.length===0&&!flLaneRef(lane)&&![...groups.values()].some(row=>row.memberships.some(member=>member.source?.laneId===lane.id)))continue;
+  const matching=[...groups.values()].filter(row=>row.binding?.kind==='plugin'&&row.binding.laneId===lane.id||row.binding?.kind==='fl-channel'&&row.memberships.some(member=>member.source?.laneId===lane.id));
   if(matching.length){for(const row of matching)row.lane=clone(lane);continue;}
   const {binding,missing}=bindingFor({...lane,kind:'plugin',laneId:lane.id}),groupKey=key(binding?['binding',binding]:['independent-lane',lane.id]),row=rowFor(groupKey,'plugin',binding);row.lane=clone(lane);
   if(!binding)addDiagnostic(row,diagnostics,'rack_lane_binding_incomplete',{rowId:row.id,laneId:lane.id,missing});
  }
  const rows=[...groups.values()],sameHandle=new Map();
+ // An FL audio-clip channel Freestyle did not number takes the first free FL channel number, in lane order.
+ // Display order only (marked inferred): identity and edits never depend on it.
+ if(flProject){const taken=new Set(rows.map(row=>row.fl?.channel).filter(Number.isSafeInteger));let next=0;for(const row of rows.filter(item=>item.kind==='audio'&&item.fl&&!Number.isSafeInteger(item.fl.channel))){while(taken.has(next))next++;if(next>Math.max(-1,...taken))break;row.fl.channel=next;row.fl.inferred=true;taken.add(next);}}
  for(const row of rows){
   row.memberships.sort((a,b)=>compare(key([a.patternId,String(a.sourceId)]),key([b.patternId,String(b.sourceId)])));
   row.current=resolveRackMembership(row,currentPatternId);const current=row.current.membership?.source;
   row.names=[...new Set(row.memberships.map(member=>member.source.name).filter(name=>typeof name==='string'&&name.length))].sort(compare);
   row.orders=[...new Set(row.memberships.map(member=>member.source.order).filter(value=>typeof value==='number'&&Number.isFinite(value)))].sort((a,b)=>a-b);
-  row.name=typeof current?.name==='string'?current.name:row.names.length===1?row.names[0]:row.memberships.length===0&&typeof row.lane?.name==='string'?row.lane.name:null;
+  row.name=typeof row.fl?.name==='string'?row.fl.name:typeof current?.name==='string'?current.name:row.names.length===1?row.names[0]:row.memberships.length===0&&typeof row.lane?.name==='string'?row.lane.name:null;
   row.order=typeof current?.order==='number'&&Number.isFinite(current.order)?current.order:row.orders.length===1?row.orders[0]:null;
-  if(row.names.length>1)addDiagnostic(row,diagnostics,'rack_names_differ',{rowId:row.id,names:row.names.slice()});
+  if(row.names.length>1&&!row.fl?.name)addDiagnostic(row,diagnostics,'rack_names_differ',{rowId:row.id,names:row.names.slice()});
   if(row.orders.length>1)addDiagnostic(row,diagnostics,'rack_orders_differ',{rowId:row.id,orders:row.orders.slice()});
   row.overrideDifferences=overrideFields.filter(field=>new Set(row.memberships.map(member=>key([own(member.source,field),member.source[field]]))).size>1);
   if(row.overrideDifferences.length)addDiagnostic(row,diagnostics,'rack_pattern_overrides_differ',{rowId:row.id,fields:row.overrideDifferences.slice()});
@@ -145,6 +161,8 @@ export function projectRackView(project){
  for(const conflicting of sameHandle.values())if(conflicting.length>1){const code=conflicting[0].kind==='sample'?'rack_sample_binding_conflict':'rack_plugin_binding_conflict',rowIds=conflicting.map(row=>row.id).sort(compare);for(const row of conflicting)addDiagnostic(row,diagnostics,code,{rowId:row.id,rowIds});}
  // Only consistent explicit order can serve as a project-level display hint.
  // Current-pattern name/order remain available without changing stable row IDs.
- rows.sort((a,b)=>(a.orders.length===1?a.orders[0]:Infinity)-(b.orders.length===1?b.orders[0]:Infinity)||compare(a.id,b.id));
+ // FL channel order comes first: FL's rack is in channel order. Rows FL did not name follow.
+ const flRank=row=>Number.isSafeInteger(row.fl?.channel)?row.fl.channel:Infinity,orderRank=row=>row.orders.length===1?row.orders[0]:Infinity;
+ rows.sort((a,b)=>{const x=flRank(a),y=flRank(b);if(x!==y)return x===Infinity?1:y===Infinity?-1:x-y;return orderRank(a)-orderRank(b)||compare(a.id,b.id);});
  return{projectId,patternIds:patternIds.slice(),currentPatternId,rows,diagnostics};
 }
