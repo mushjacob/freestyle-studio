@@ -32,8 +32,17 @@ export function flSourceRef(source,patternDto){
  return {channel:imported.channel.id,name:text(imported.channel.name),group:null};
 }
 
-/** The FL channel an audio lane is, or null. */
-export function flLaneRef(lane){return fromDawRef(lane?.dawRef);}
+/** The FL channel an audio lane is, or null. On a lane that is also a Playlist track (`dawRef.track`), `name` is
+ * the track's name, not the channel's, so it is not used. */
+export function flLaneRef(lane){const ref=fromDawRef(lane?.dawRef);if(ref&&lane.dawRef.track!=null)ref.name=null;return ref;}
+
+/** FL channels as Freestyle's `project.dawView.channels` lists them: Map channel -> {name, group, kind, color}. */
+export function flViewChannels(project){
+ const view=project?.dawView,out=new Map();
+ if(!record(view)||view.daw!=='fl'||!Array.isArray(view.channels))return out;
+ for(const entry of view.channels)if(record(entry)&&channelIndex(entry.channel)&&!out.has(entry.channel))out.set(entry.channel,{name:text(entry.name),group:text(entry.group),kind:text(entry.kind),color:typeof entry.color==='string'&&/^#[0-9a-f]{6}$/i.test(entry.color)?entry.color:null});
+ return out;
+}
 
 /** Whether the project came from FL Studio (an FLP import or FL identities on its records). */
 export function isFlProject(patterns=[],lanes=[]){

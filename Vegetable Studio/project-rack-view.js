@@ -1,4 +1,4 @@
-import {flSourceRef,flLaneRef,isFlProject} from './fl-channel-ref.js';
+import {flSourceRef,flLaneRef,isFlProject,flViewChannels} from './fl-channel-ref.js';
 /** Pure rack projection. Pattern-local source records remain authoritative;
  * shared rows are views of explicit bindings, never engine/global setters.
  */
@@ -143,6 +143,9 @@ export function projectRackView(project){
  const rows=[...groups.values()],sameHandle=new Map();
  // An FL audio-clip channel Freestyle did not number takes the first free FL channel number, in lane order.
  // Display order only (marked inferred): identity and edits never depend on it.
+ // Freestyle's FL channel list is the authority for names, filter groups and kinds.
+ const viewChannels=flViewChannels(project.cloud?.rawProject??project);
+ if(viewChannels.size)for(const row of rows){const entry=Number.isSafeInteger(row.fl?.channel)?viewChannels.get(row.fl.channel):null;if(!entry)continue;if(entry.name)row.fl.name=entry.name;if(entry.group)row.fl.group=entry.group;if(entry.kind)row.fl.kind=entry.kind;if(entry.color)row.fl.color=entry.color;}
  if(flProject){const taken=new Set(rows.map(row=>row.fl?.channel).filter(Number.isSafeInteger));let next=0;for(const row of rows.filter(item=>item.kind==='audio'&&item.fl&&!Number.isSafeInteger(item.fl.channel))){while(taken.has(next))next++;if(next>Math.max(-1,...taken))break;row.fl.channel=next;row.fl.inferred=true;taken.add(next);}}
  for(const row of rows){
   row.memberships.sort((a,b)=>compare(key([a.patternId,String(a.sourceId)]),key([b.patternId,String(b.sourceId)])));

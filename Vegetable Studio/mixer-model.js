@@ -138,6 +138,23 @@ function heardValues(row,liveMix){
   row.values[control]={value:read.value,known:true,origin:'runtime',unit:control==='separation'?'signed-separation':'boolean',persisted:unknown('saved-by-engine'),runtime:{known:true,value:read.value,field,reason:null},mismatch:null,readUnknown:false,live:true};
  }
 }
+/** FL-shaped projects: FL's mixer shows Master and numbered inserts, not channels or Playlist tracks. A lane row
+ * gets `fl.insert` from `lane.dawRef.insert` (and the insert's name from `dawView.inserts`); a lane with no insert
+ * routes to Master in FL and is marked `flHidden`, as is a Freestyle bus nothing routes to. Display only: the rows
+ * stay in the model, so Playlist mute/solo and every edit path keep their targets. */
+function markFlInserts(rawProject,rows){
+ const lanes=Array.isArray(rawProject?.lanes)?rawProject.lanes:[],view=record(rawProject?.dawView)&&rawProject.dawView.daw==='fl'?rawProject.dawView:null;
+ if(!view&&!lanes.some(lane=>lane?.dawRef?.daw==='fl'))return;
+ const names=new Map((Array.isArray(view?.inserts)?view.inserts:[]).filter(entry=>record(entry)&&Number.isSafeInteger(entry.insert)).map(entry=>[entry.insert,typeof entry.name==='string'&&entry.name.trim()?entry.name:null]));
+ const used=new Set();
+ for(const row of rows){
+  if(row.kind!=='lane')continue;const ref=row.rawPersisted?.dawRef,insert=ref?.daw==='fl'&&Number.isSafeInteger(ref.insert)&&ref.insert>0&&ref.insert<=125?ref.insert:null;
+  row.fl={insert,name:insert!=null?names.get(insert)??null:null};
+  if(insert==null){row.flHidden=true;continue;}
+  const output=row.output?.persisted?.id;if(typeof output==='string')used.add(output);
+ }
+ for(const row of rows)if(row.kind==='bus'&&row.id!=='master'&&!used.has(row.id)&&!rows.some(other=>other.kind==='lane'&&other.output?.persisted?.id===row.id))row.flHidden=true;
+}
 export function buildMixerModel({project,persistedBuses,persistedBusProjectId,liveMix=null}={}){
  const diagnostics=[],rows=[],routes=[],rawProject=project?.cloud?.rawProject,state=project?.cloud?.rawState||{},projectId=project?.cloud?.projectId||rawProject?.id||null;
  const empty={projectId,rows,routes,diagnostics,complete:false,reads:{lanes:'unread',buses:'unread',runtimeTracks:'unread',runtimeBuses:'unread'}};
@@ -195,6 +212,7 @@ export function buildMixerModel({project,persistedBuses,persistedBusProjectId,li
    routes.push(route);
   }
  }
+ markFlInserts(rawProject,rows);
  const invalid=diagnostics.some(item=>/^(invalid|ambiguous)(-|$)/.test(item.code)||/routing-incomplete$/.test(item.code));
  return{projectId,...(studioApi?{studioApi:true}:{}),rows,routes,diagnostics,complete:lanes.complete&&buses.complete&&tracks.complete&&liveBuses.complete&&!invalid,reads:{lanes:lanes.status,buses:buses.status,runtimeTracks:tracks.status,runtimeBuses:liveBuses.status}};
 }

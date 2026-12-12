@@ -1,0 +1,91 @@
+/** FL Playlist rows and pattern order for FL-shaped Studio projects.
+ *
+ * FL's Playlist has numbered tracks (Track 1, Track 2, ...), and any track can hold pattern clips and audio clips.
+ * Freestyle's FL-shaped import says which lane is which FL track:
+ *
+ *  - `lane.dawRef = {daw: "fl", track, name?, color?}` for a lane that holds a Playlist track's clips;
+ *  - `project.dawView.playlistTracks = [{track, name, color, height, laneId, laneIds?}]` for every track,
+ *    empty ones included (`laneId: null`);
+ *  - lanes with `dawRef.channel` and no `dawRef.track` are Channel Rack channels, not Playlist rows;
+ *  - `project.dawView.patterns = [{number, name, patternId}]`, or `importSource.patternId` on each pattern,
+ *    give FL's pattern numbers.
+ *
+ * Nothing here guesses from names: a project without these fields gets null and keeps the generic layout.
+ */
+const record=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+const id=value=>typeof value==='string'&&value.length>0&&value.length<=128;
+const trackNumber=value=>Number.isSafeInteger(value)&&value>=1&&value<=4096;
+const text=value=>typeof value==='string'&&value.trim().length>0&&value.length<=256?value:null;
+const color=value=>typeof value==='string'&&/^#[0-9a-f]{6}$/i.test(value)?value.toLowerCase():null;
+
+function flRef(lane){const ref=lane?.dawRef;return record(ref)&&ref.daw==='fl'?ref:null;}
+function dawView(project){const view=project?.dawView;return record(view)&&view.daw==='fl'?view:null;}
+
+/** Whether the project carries FL Playlist identities. */
+export function hasFlPlaylist(project){
+ const view=dawView(project);
+ if(Array.isArray(view?.playlistTracks)&&view.playlistTracks.length)return true;
+ return (Array.isArray(project?.lanes)?project.lanes:[]).some(lane=>trackNumber(flRef(lane)?.track));
+}
+
+/** A lane that is only an FL channel (Channel Rack / mixer identity), never a Playlist row. */
+export function isFlChannelOnlyLane(lane){const ref=flRef(lane);return !!ref&&Number.isSafeInteger(ref.channel)&&!trackNumber(ref.track);}
+
+/**
+ * FL Playlist layout, or null for projects without FL identities.
+ * Returns:
+ *  - `rows`: index (track - 1) -> the lane that receives new clips on that track, or null for an empty track;
+ *  - `laneTrack`: Map laneId -> row index, for every lane that belongs to a track (a track's extra lanes included);
+ *  - `names`, `colors`: row index -> FL's track name / colour;
+ *  - `channelLanes`: Set of lane ids that are FL channels only.
+ * Trailing tracks that are empty, unnamed and default-coloured are left out (FL keeps 500 of them).
+ */
+export function flPlaylistLayout(project,{keepRows=0}={}){
+ if(!hasFlPlaylist(project))return null;
+ const view=dawView(project),lanes=Array.isArray(project?.lanes)?project.lanes:[],laneIds=new Set(lanes.filter(lane=>id(lane?.id)).map(lane=>lane.id));
+ const rows=[],laneTrack=new Map(),names={},colors={},defaults=new Map(),channelLanes=new Set();
+ const claim=(laneId,row)=>{if(id(laneId)&&laneIds.has(laneId)&&!laneTrack.has(laneId))laneTrack.set(laneId,row);};
+ for(const lane of lanes){
+  if(!id(lane?.id))continue;
+  if(isFlChannelOnlyLane(lane)){channelLanes.add(lane.id);continue;}
+  const ref=flRef(lane);if(!trackNumber(ref?.track))continue;
+  const row=ref.track-1;claim(lane.id,row);if(!rows[row])rows[row]=lane.id;
+  if(text(ref.name))names[row]=ref.name;if(color(ref.color))colors[row]=color(ref.color);
+ }
+ for(const entry of Array.isArray(view?.playlistTracks)?view.playlistTracks:[]){
+  if(!record(entry)||!trackNumber(entry.track))continue;const row=entry.track-1;
+  if(id(entry.laneId)&&laneIds.has(entry.laneId)){rows[row]=entry.laneId;claim(entry.laneId,row);}
+  for(const extra of Array.isArray(entry.laneIds)?entry.laneIds:[])claim(extra,row);
+  if(text(entry.name))names[row]=entry.name;if(color(entry.color))colors[row]=color(entry.color);
+  defaults.set(row,entry.name===`Track ${entry.track}`&&!id(entry.laneId)&&!(Array.isArray(entry.laneIds)&&entry.laneIds.length));
+ }
+ // The default colour is the one most empty tracks share; a track with another colour was coloured by the user.
+ const counts=new Map();for(const [row,plain]of defaults)if(plain&&colors[row])counts.set(colors[row],(counts.get(colors[row])||0)+1);
+ const usual=[...counts].sort((a,b)=>b[1]-a[1])[0]?.[0]??null;
+ let last=-1;
+ for(let row=0;row<Math.max(rows.length,...[...defaults.keys()].map(key=>key+1));row++){
+  const plain=defaults.has(row)?defaults.get(row)&&(!colors[row]||colors[row]===usual):!rows[row]&&!names[row];
+  if(rows[row]||!plain)last=row;
+ }
+ const length=Math.max(last+1,keepRows);
+ const out=Array.from({length},(_,row)=>rows[row]??null);
+ for(const map of [names,colors])for(const key of Object.keys(map))if(Number(key)>=length)delete map[key];
+ return {rows:out,laneTrack,names,colors,channelLanes};
+}
+
+/** FL's pattern number for a pattern DTO, or null. */
+export function flPatternNumber(entry,project){
+ const content=entry?.pattern??entry?.data?.pattern,imported=content?.importSource;
+ if(record(imported)&&imported.format==='flp'&&imported.shape==='fl-v2'&&Number.isSafeInteger(imported.patternId))return imported.patternId;
+ const view=dawView(project),entryId=entry?.id??entry?.data?.id;
+ const listed=(Array.isArray(view?.patterns)?view.patterns:[]).find(item=>record(item)&&item.patternId===entryId);
+ return Number.isSafeInteger(listed?.number)?listed.number:null;
+}
+
+/** Patterns in FL's order (by FL pattern number); patterns without a number keep their order, after the numbered ones. */
+export function sortFlPatterns(entries,project){
+ const list=Array.isArray(entries)?entries:[];
+ const numbered=list.map((entry,index)=>({entry,index,number:flPatternNumber(entry,project)}));
+ if(!numbered.some(item=>item.number!=null))return list;
+ return numbered.sort((a,b)=>(a.number??Infinity)-(b.number??Infinity)||a.index-b.index).map(item=>item.entry);
+}
