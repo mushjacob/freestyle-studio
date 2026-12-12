@@ -1,0 +1,110 @@
+/** DAW mirror in Vegetable Studio's UI: the toolbar chip and Follow toggle, project binding, view follow, plug-in
+ *  video windows, live-note and record routing. The app passes its own functions in; this module owns no editor
+ *  state. Without `host.dawRoom` (tests, older hosts) it does nothing and every hook answers "not mirroring". */
+import {MirrorController,mirrorChipText,mirrorChipTitle} from './mirror-controller.js';
+import {followPlan,FollowState,flChannelIndex,flChannelName} from './mirror-view-follow.js';
+import {createVideoWindow} from './mirror-windows.js';
+import {isFlProject} from './fl-channel-ref.js';
+
+export function roomDawFor(project){
+ const raw=project?.cloud?.rawProject||project;
+ if(raw?.dawView?.daw==='fl')return 'fl';
+ try{if(isFlProject((project?.patterns||[]).map(p=>p.cloudRaw||p),raw?.lanes||[]))return 'fl';}catch{}
+ return null;
+}
+
+export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjectId=()=>'',anchor=null,document:doc=globalThis.document,dialog,decorate=null,toast=()=>{},
+ setStatus=()=>{},onPosition=()=>{},applyFollow=()=>{},playlistElement=null,recordButton=null,createController=options=>new MirrorController(options),log=(...args)=>console.warn('[daw-mirror]',...args)}={}){
+ const room=host?.dawRoom;
+ if(!room||typeof room.join!=='function')return null;
+ let controller=null,boundProject='',lastTakeUrl=null;
+ const follow=new FollowState({onChange:()=>paint()});
+ // Toolbar: status chip + Follow toggle (FL-like: on by default, local scrolling turns it off).
+ const chip=doc?.createElement?.('span'),followButton=doc?.createElement?.('button');
+ if(chip&&anchor?.parentNode){
+  chip.className='mirror-chip';chip.setAttribute('role','status');chip.setAttribute('aria-live','polite');
+  chip.style.cssText='display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;margin-right:8px;border-radius:11px;font:600 11px/1 inherit;white-space:nowrap;background:rgba(0,0,0,.28);color:#c9d3cf;align-self:center';
+  followButton.type='button';followButton.className='mirror-follow tool-square';followButton.textContent='Follow';followButton.hidden=true;
+  followButton.style.cssText='height:22px;margin-right:8px;padding:0 8px;align-self:center';
+  followButton.onclick=()=>{follow.toggle();if(follow.enabled&&controller?.layout)applyLayout(controller.layout);};
+  anchor.parentNode.insertBefore(chip,anchor);anchor.parentNode.insertBefore(followButton,anchor);
+ }
+ function paint(){
+  const status=controller?.status()||{state:'none'};
+  if(chip){
+   chip.textContent=mirrorChipText(status);chip.title=mirrorChipTitle(status);chip.dataset.state=status.state;
+   chip.style.color=status.state==='connected'?'#b5e664':status.state==='connecting'?'#f6c44b':'#c9d3cf';
+  }
+  if(followButton){
+   followButton.hidden=status.state!=='connected';
+   followButton.classList.toggle('lit',follow.enabled);followButton.setAttribute('aria-pressed',String(follow.enabled));
+   followButton.title=follow.enabled?'Following the host’s FL Studio view (pattern, editor, channel, Playlist scroll). Scroll yourself to stop following.':'Not following the host’s view. Click to follow it again.';
+  }
+  if(recordButton){const recording=controller?.recorder?.state==='recording';recordButton.classList.toggle('mirror-recording',!!controller?.recording);if(recording)recordButton.classList.add('recording');}
+ }
+ function applyLayout(layout){
+  if(!follow.enabled||!controller)return;
+  const project=getProject();if(!project)return;
+  const plan=followPlan(layout,{patterns:project.patterns,channels:project.channels,rawProject:project.cloud?.rawProject||project,ppq:controller.hello?.ppq||controller.pos?.ppq||96});
+  if(plan)follow.apply(()=>{try{applyFollow(plan);}catch(error){log('follow failed',error);}});
+ }
+ function showTake({wav,seconds}){
+  try{
+   if(lastTakeUrl)URL.revokeObjectURL(lastTakeUrl);
+   lastTakeUrl=URL.createObjectURL(new Blob([wav],{type:'audio/wav'}));
+   const name=`take-${new Date().toISOString().replace(/[:.]/g,'-')}.wav`;
+   if(typeof dialog==='function'){const d=dialog('Your take',`<p>A dry copy of your ${seconds.toFixed(1)} s take (your microphone only).</p><p><a class="mirror-take-download" download="${name}" href="${lastTakeUrl}">Download WAV</a></p>`,{modeless:true});d.classList.add('mirror-take-dialog');}
+  }catch(error){log('take download failed',error);}
+ }
+ function syncProject(){
+  const pid=String(getProjectId()||'');
+  if(controller&&boundProject===pid)return controller;
+  if(controller){controller.stop();controller=null;}
+  boundProject=pid;if(!pid||!room.available){paint();return null;}
+  controller=createController({room,monitor,roomDaw:roomDawFor(getProject()),log,
+   openWindow:typeof dialog==='function'?info=>createVideoWindow(info,{dialog,decorate}):null,
+   onChange:()=>paint(),
+   onPosition:pos=>{try{onPosition(pos);}catch(error){log('position failed',error);}},
+   onLayout:layout=>applyLayout(layout),
+   onRecordStatus:({text,problem})=>{setStatus(text);if(problem)toast(text);paint();},
+   onTake:take=>showTake(take)});
+  controller.start().catch(error=>log('mirror start failed',error));
+  paint();return controller;
+ }
+ // Autoplay policy: the mirror's audio context starts on a user gesture.
+ const gesture=()=>{controller?.resume();};
+ doc?.addEventListener?.('pointerdown',gesture,true);doc?.addEventListener?.('keydown',gesture,true);
+ monitor?.addEventListener?.('volume',event=>controller?.setVolume(event.detail?.volume));
+ // The user's own scroll / zoom in the Playlist turns Follow off.
+ if(playlistElement){
+  playlistElement.addEventListener('wheel',()=>follow.local(),{passive:true});
+  playlistElement.addEventListener('keydown',event=>{if(['PageUp','PageDown','Home','End','ArrowLeft','ArrowRight'].includes(event.key))follow.local();});
+  playlistElement.addEventListener('pointerdown',event=>{const el=event.currentTarget;if(el&&(event.offsetY>el.clientHeight||event.offsetX>el.clientWidth))follow.local();});
+ }
+ syncProject();
+ return {
+  syncProject,follow,
+  get controller(){return controller;},
+  /** The followed view moved because of the app's own navigator / zoom buttons. */
+  localNavigation(){follow.local();},
+  get drivesPlayhead(){return !!controller?.drivesPlayhead;},
+  positionAt(at){return controller?.drivesPlayhead?controller.positionAt(at):null;},
+  /** A voice lease that plays `pitch` on the desktop member's FL channel, or null (Mozart plays it). */
+  noteVoice(channel,pitch,velocity){
+   if(!controller?.canPlayNotes)return null;
+   const project=getProject(),index=flChannelIndex(channel,project?.patterns)??controller.noteChannel?.channel??null;
+   if(!Number.isSafeInteger(index))return null;
+   return controller.noteVoice(index,pitch,velocity,flChannelName(channel,project?.patterns)||controller.noteChannel?.name||null);
+  },
+  /** Clicking an FL channel while mirroring opens its plug-in window in FL (streamed back as video). */
+  openPlugin(channel){if(!controller?.canOpenWindows)return false;const index=flChannelIndex(channel,getProject()?.patterns);return Number.isSafeInteger(index)&&controller.openPlugin(index);},
+  /** Record while mirroring: section 8. True when the mirror handled the press. */
+  toggleRecord(){
+   if(!controller)return false;
+   if(controller.recording){controller.toggleRecord();paint();return true;}
+   if(!controller.canRecord){if(controller.connected&&!controller.viewer&&controller.hello?.caps?.record&&controller.hello?.recordReady===false){toast(`${controller.status().streamer?.name||'The host'}'s FL Studio is not ready to record (add the Freestyle Recording plug-in there).`);return true;}return false;}
+   controller.toggleRecord();paint();return true;
+  },
+  stop(){controller?.stop();controller=null;boundProject='';doc?.removeEventListener?.('pointerdown',gesture,true);doc?.removeEventListener?.('keydown',gesture,true);chip?.remove();followButton?.remove();},
+ };
+}

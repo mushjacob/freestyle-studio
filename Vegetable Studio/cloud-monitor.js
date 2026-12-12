@@ -77,8 +77,8 @@ export class CloudMonitor extends EventTarget {
     super();
     this.fetch=fetchImpl;
     this.peerFactory=peerFactory;
-    this.audio=audio;this._volume=1;this.now=now;this.timerFactory=timerFactory;this.timerCancel=timerCancel;this.turnCredentials=null;this.session=null;this.dawBaseUrl='';
-    this.audibility=new CloudAudibility({audible:false,getVolume:()=>this.volume,setTimer:timerFactory,clearTimer:timerCancel,apply:state=>{if(this.audio){this.audio.muted=state.muted||hostPlaysAudio();this.audio.volume=state.volume;}}});
+    this.audio=audio;this.mirrorMuted=false;this._volume=1;this.now=now;this.timerFactory=timerFactory;this.timerCancel=timerCancel;this.turnCredentials=null;this.session=null;this.dawBaseUrl='';
+    this.audibility=new CloudAudibility({audible:false,getVolume:()=>this.volume,setTimer:timerFactory,clearTimer:timerCancel,apply:state=>{if(this.audio){this.audio.muted=state.muted||hostPlaysAudio()||this.mirrorMuted;this.audio.volume=state.volume;}}});
     this.peer=null;
     this._state='idle';this.active=false;this.lastError=null;
     this.generation=0;this.sequence=0;
@@ -88,6 +88,9 @@ export class CloudMonitor extends EventTarget {
   /** Local listening level only; saved mixer gain and rendered exports are unchanged. */
   get volume(){return this._volume;}
   get audibilityEpoch(){return this.audibility.epoch;}
+  /** DAW mirror (PROTOCOL_DAW_MIRROR.md section 7): while a desktop member's DAW stream is playing, this monitor is
+   *  muted (independently of transport audibility) and restored when the mirror drops. */
+  setMirrorMuted(on){const next=!!on;if(next===this.mirrorMuted)return;this.mirrorMuted=next;this.audibility.refresh();dispatch(this,'mirror-muted',{muted:next});}
   holdAudibility(){return this.audibility.hold();}
   restoreAudibility(epoch=this.audibilityEpoch){return this.audibility.open(epoch);}
   silence(){return this.audibility.silence();}
