@@ -110,7 +110,10 @@ export class AudacityWorkspace {
    if(!audioFileId)throw new Error('Freestyle registered the sound without returning its audioFileId.');
    if((this.getProject().cloud?.projectId||this.engine.projectId||this.getProject().id)!==projectId)throw new Error('The cloud project changed before the sound was placed.');
    this.engine.onStatus?.(`Placing ${name} on the timeline…`);
-   const placed=unwrap(await this.engine.session.call('place_pattern_sample_on_timeline',{project_id:projectId,audio_file_id:audioFileId,startMs:Math.max(0,Math.round((Number(startSec)||0)*1000)),name,...laneId?{laneId}:{},idempotency_key:uid()}));
+   const request={audio_file_id:audioFileId,startMs:Math.max(0,Math.round((Number(startSec)||0)*1000)),name,...laneId?{laneId}:{}};
+   const raw=await this.engine.session.call('place_pattern_sample_on_timeline',{project_id:projectId,...request,idempotency_key:uid()}),placed=unwrap(raw);
+   // Undo: hand the server's Undo receipt to the pattern-clips history (the same sample-place entry the rack records).
+   if(!this.patternClips?.controller?.recordSamplePlace?.(projectId,request,placed))this.engine.onStatus?.(`${name} placed; Freestyle returned no Undo receipt for it.`);
    await this.engine.refresh();this.engine.onStatus?.(`${name} placed on the timeline.`);return placed;
   }finally{this.busy=false;document.body.classList.remove('au-cloud-busy');}
  }
