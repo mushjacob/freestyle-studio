@@ -12,10 +12,10 @@ export function nativeStereoOpusOffer(sdp){
  return value.replace(mapping,(_line,rtpmap,ending)=>`${rtpmap}${ending||'\r\n'}a=fmtp:${payload} ${format('')}${ending}`);
 }
 
-export function nativeAllowTailnetCandidates(environment=globalThis){
- try{return environment?.__FS_ICE_ALLOW_TAILNET===true||environment?.localStorage?.getItem?.('freestyle_ice_allow_tailnet')==='1';}catch{return false;}
+export function nativeAllowOverlayCandidates(environment=globalThis){
+ try{return environment?.__FS_ICE_ALLOW_OVERLAY===true||environment?.localStorage?.getItem?.('freestyle_ice_allow_overlay')==='1';}catch{return false;}
 }
-function tailnetAddress(address){
+function overlayAddress(address){
  let value=String(address||'').trim().toLowerCase();
  if(value.startsWith('[')&&value.includes(']'))value=value.slice(1,value.indexOf(']'));
  value=value.split('%')[0];if(value.startsWith('::ffff:')&&value.includes('.'))value=value.slice(7);
@@ -27,23 +27,23 @@ function tailnetAddress(address){
  const parts=value.split(':'),prefix=['fd7a','115c','a1e0'];
  return parts.length>=3&&prefix.every((part,index)=>/^[0-9a-f]{1,4}$/.test(parts[index])&&parts[index].replace(/^0+(?=.)/,'')===part);
 }
-function tailnetHost(line){
+function overlayHost(line){
  const candidate=/^(?:a=)?candidate:(\S+)\s+(\d+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(\d+)\s+typ\s+(\S+)/i.exec(line.trim());
- return !!candidate&&candidate[7].toLowerCase()==='host'&&(tailnetAddress(candidate[5])||/\b(?:utun\d*|tailscale\d*)\b/i.test(line));
+ return !!candidate&&candidate[7].toLowerCase()==='host'&&(overlayAddress(candidate[5])||/\b(?:utun\d*)\b/i.test(line));
 }
-/** A trickled ICE candidate line that is an unusable tailnet host (same rule as the SDP filter). */
-export function nativeTailnetHostCandidate(line){return tailnetHost(String(line||''));}
-/** Remove unusable tailnet hosts only when some other ICE route remains. */
-export function nativeFilterIceSdp(sdp,{allowTailnet=false}={}){
+/** A trickled ICE candidate line that is an unusable overlay host (same rule as the SDP filter). */
+export function nativeOverlayHostCandidate(line){return overlayHost(String(line||''));}
+/** Remove unusable overlay hosts only when some other ICE route remains. */
+export function nativeFilterIceSdp(sdp,{allowOverlay=false}={}){
  const value=String(sdp||''),lines=value.match(/[^\n]*\n|[^\n]+$/g)||[];
  let removed=0,kept=0;const filtered=[];
  for(const line of lines){
   if(/^a=candidate:/i.test(line)){
-   if(!allowTailnet&&tailnetHost(line)){removed++;continue;}
+   if(!allowOverlay&&overlayHost(line)){removed++;continue;}
    kept++;
   }
   filtered.push(line);
  }
- if(removed&&kept===0)return{sdp:value,removed:0,kept:0,allTailnet:true};
- return{sdp:removed?filtered.join(''):value,removed,kept,allTailnet:false};
+ if(removed&&kept===0)return{sdp:value,removed:0,kept:0,allOverlay:true};
+ return{sdp:removed?filtered.join(''):value,removed,kept,allOverlay:false};
 }

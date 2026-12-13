@@ -1,6 +1,6 @@
 /** Receive Freestyle's server-rendered audio. No local synthesizer or audio rendering. */
 import {CloudAudibility} from './cloud-audibility.js';
-import {nativeStereoOpusOffer,nativeFilterIceSdp,nativeAllowTailnetCandidates,nativeTailnetHostCandidate} from './cloud-monitor-sdp.js';
+import {nativeStereoOpusOffer,nativeFilterIceSdp,nativeAllowOverlayCandidates,nativeOverlayHostCandidate} from './cloud-monitor-sdp.js';
 import {selectedCandidatePair} from './remote-plugin.js';
 import {StudioApiClient} from './studio-api-client.js';
 import {hostFetch,freestyleHost} from './freestyle-host-transport.js';
@@ -255,7 +255,7 @@ export class CloudMonitor extends EventTarget {
       let wantTrickle=false;try{wantTrickle=this.trickleEnabled()===true;}catch{}
       const sendOffer=()=>this.request('/api/audio/offer',{method:'POST',body:JSON.stringify({
         ...requestContext(),client_id:this.clientId,mode:'daw',low_latency:playbackProfile.lowLatency,...wantTrickle?{trickle:true}:{},
-        quality_profile:playbackProfile.qualityProfile,sdp:nativeFilterIceSdp(pc.localDescription?.sdp||localOffer.sdp||offer.sdp,{allowTailnet:nativeAllowTailnetCandidates()}).sdp,turn_credentials:this.turnCredentials,
+        quality_profile:playbackProfile.qualityProfile,sdp:nativeFilterIceSdp(pc.localDescription?.sdp||localOffer.sdp||offer.sdp,{allowOverlay:nativeAllowOverlayCandidates()}).sdp,turn_credentials:this.turnCredentials,
       })});
       let result;
       try{result=await sendOffer();}catch(error){
@@ -270,7 +270,7 @@ export class CloudMonitor extends EventTarget {
       const answer=result.answer||(result.sdp?result:null);
       if(!answer?.sdp)throw new Error('Freestyle did not return a WebRTC audio answer.');
       this.adoptPeerGrant(result);this.offered={projectId,clientId:this.clientId,trackId:this.trackId};
-      await pc.setRemoteDescription({type:answer.type||'answer',sdp:nativeFilterIceSdp(answer.sdp,{allowTailnet:nativeAllowTailnetCandidates()}).sdp});
+      await pc.setRemoteDescription({type:answer.type||'answer',sdp:nativeFilterIceSdp(answer.sdp,{allowOverlay:nativeAllowOverlayCandidates()}).sdp});
       // The engine says whether it really answered early: only then are there later candidates to fetch.
       this.trickle={requested:wantTrickle,answered:result.trickle===true,polls:0,added:0,skipped:0,complete:result.trickle!==true,error:null};
       if(result.trickle===true)this.trickleCandidates(pc,generation,projectId,this.clientId,this.trickle).catch(()=>{});
@@ -309,7 +309,7 @@ export class CloudMonitor extends EventTarget {
       for(const item of candidates){
         if(generation!==this.generation||this.peer!==pc||pc.connectionState==='closed')return stats;
         const line=typeof item?.candidate==='string'?item.candidate:'';if(!line)continue;
-        if(!nativeAllowTailnetCandidates()&&nativeTailnetHostCandidate(line)){stats.skipped++;continue;}
+        if(!nativeAllowOverlayCandidates()&&nativeOverlayHostCandidate(line)){stats.skipped++;continue;}
         try{await pc.addIceCandidate({candidate:line,...typeof item.sdpMid==='string'?{sdpMid:item.sdpMid}:{sdpMid:'0'},...Number.isInteger(item.sdpMLineIndex)?{sdpMLineIndex:item.sdpMLineIndex}:{}});stats.added++;}catch{stats.skipped++;}
       }
       if(Number.isInteger(value?.next)&&value.next>=after)after=value.next;

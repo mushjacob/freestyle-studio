@@ -236,6 +236,23 @@ const READ_SLOTS=new Semaphore(6),BACKGROUND_READ_SLOTS=new Semaphore(4);
 const callDiagnostics=[];let callSequence=0;
 const NAME=/^[A-Za-z0-9_.-]{1,160}$/;
 
+// A snapshot read spans several GETs that must share one timeline revision; a
+// project still being written (a fresh DAW import, the engine's first session
+// load) moves it mid-read. Read-only plans retry a few times; writes never do.
+const READ_PLAN_KINDS=new Set(['project','request','sequence','merge_list']);
+const isReadPlan=plan=>READ_PLAN_KINDS.has(plan?.kind)&&(plan.kind==='project'?plan.request?.method==='GET':plan.kind==='request'?plan.method==='GET':Array.isArray(plan.requests)&&plan.requests.every(isReadPlan));
+const SNAPSHOT_RETRY_DELAYS_MS=[300,1000,2500,5000,8000];
+async function executeReadRetrying(plan,send,signal,diagnostic){
+ for(let attempt=0;;attempt++){
+  try{return await executePlan(plan,send);}
+  catch(error){
+   if(!(error instanceof StudioSnapshotConflict)||!isReadPlan(plan)||attempt>=SNAPSHOT_RETRY_DELAYS_MS.length||signal?.aborted)throw error;
+   diagnostic.snapshotRetries=attempt+1;
+   await new Promise(resolve=>setTimeout(resolve,SNAPSHOT_RETRY_DELAYS_MS[attempt]));
+  }
+ }
+}
+
 export async function bridgeCall(name,argumentsValue={},{idempotencyKey=null,ifMatch=null,priority=null,signal=null}={}){
  const started=now(),diagnostic={id:++callSequence,recordedAtUnixMs:Date.now(),operations:[],readSlotWaitMs:0,readSlotCount:0,...(priority==='background'?{priority:'background'}:{})};
  try{
@@ -254,7 +271,7 @@ export async function bridgeCall(name,argumentsValue={},{idempotencyKey=null,ifM
      return await slots.run(()=>{diagnostic.readSlotWaitMs+=now()-queued;diagnostic.readSlotCount++;return studioCall(payload,{signal});},signal);
     }finally{item.sendMs=round(now()-begin);if(diagnostic.operations.length<128)diagnostic.operations.push(item);else diagnostic.operationsTruncated=true;}
    };
-   t=now();try{return {structuredContent:await executePlan(plan,send),isError:false};}finally{diagnostic.executeMs=round(now()-t);}
+   t=now();try{return {structuredContent:await executeReadRetrying(plan,send,signal,diagnostic),isError:false};}finally{diagnostic.executeMs=round(now()-t);}
   }catch(error){
    if(error instanceof UnmappedStudioCall)throw new BridgeError(error.status,error.code,error.message,{code:error.code,stage:error.stage,name:error.toolName,...(typeof error.action==='string'&&NAME.test(error.action)?{action:error.action}:{})});
    if(error instanceof StudioSnapshotConflict)throw new BridgeError(error.status,error.code,error.message,{code:error.code,stage:error.stage});

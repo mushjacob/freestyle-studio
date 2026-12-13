@@ -44,13 +44,13 @@ export function studioOpusOfferSdp(sdp){
  * another candidate remains. This changes the outbound SDP, never the peer. */
 export function studioOutboundOfferSdp(sdp){
  const source=String(sdp||''),lines=source.match(/[^\n]*\n|[^\n]+$/g)||[];let kept=0,removed=0;
- const tailnet=address=>{
+ const overlay=address=>{
   let value=String(address||'').trim().toLowerCase();if(value.startsWith('[')&&value.includes(']'))value=value.slice(1,value.indexOf(']'));
   value=value.split('%')[0];if(value.startsWith('::ffff:')&&value.includes('.'))value=value.slice(7);
   if(!value.includes(':')){const match=/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);if(!match)return false;const octets=match.slice(1).map(Number);return octets.every(n=>n<=255)&&octets[0]===100&&octets[1]>=64&&octets[1]<=127;}
   const parts=value.split(':');return ['fd7a','115c','a1e0'].every((part,index)=>/^[0-9a-f]{1,4}$/.test(parts[index]||'')&&parts[index].replace(/^0+(?=.)/,'')===part);
  };
- const filtered=lines.filter(line=>{if(!/^a=candidate:/i.test(line))return true;const match=/^a=candidate:(\S+)\s+(\d+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(\d+)\s+typ\s+(\S+)/i.exec(line),drop=match&&match[7].toLowerCase()==='host'&&(tailnet(match[5])||/\b(?:utun\d*|tailscale\d*)\b/i.test(line));if(drop){removed++;return false;}kept++;return true;});
+ const filtered=lines.filter(line=>{if(!/^a=candidate:/i.test(line))return true;const match=/^a=candidate:(\S+)\s+(\d+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(\d+)\s+typ\s+(\S+)/i.exec(line),drop=match&&match[7].toLowerCase()==='host'&&(overlay(match[5])||/\b(?:utun\d*)\b/i.test(line));if(drop){removed++;return false;}kept++;return true;});
  return removed&&kept?filtered.join(''):source;
 }
 /** Native Studio uses per-sample delay deltas, smoothed 85/15, never network RTT. */
