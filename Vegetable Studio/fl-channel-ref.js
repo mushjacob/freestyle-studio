@@ -5,6 +5,8 @@
  * patterns. This module reads the explicit FL identity Freestyle sends and never guesses from names:
  *
  *  - `source.dawRef = {daw: "fl", channel, name?, group?}` (preferred: one per pattern source);
+ *  - `source.rackId = "fl:<channel>"` (the rack identity Freestyle gives an FL channel's source, also on sources
+ *    the live room creates without a dawRef);
  *  - a pattern's `importSource = {format: "flp", channel: {id, name}}` when that pattern holds exactly one
  *    source (the shape the FLP importer produces when it splits an FL pattern by channel);
  *  - `lane.dawRef = {daw: "fl", channel, name?, group?}` for an audio-clip channel kept as a lane.
@@ -22,9 +24,15 @@ function fromDawRef(ref){
  return {channel:ref.channel,name:text(ref.name),group:text(ref.group)};
 }
 
+/** `"fl:<channel>"`, Freestyle's rack identity for an FL channel's source. */
+function fromRackId(rackId){
+ const match=typeof rackId==='string'?/^fl:(\d{1,4})$/.exec(rackId):null;
+ return match?{channel:Number(match[1]),name:null,group:null}:null;
+}
+
 /** The FL channel a pattern source is, or null when Freestyle did not say. */
 export function flSourceRef(source,patternDto){
- const direct=fromDawRef(source?.dawRef);if(direct)return direct;
+ const direct=fromDawRef(source?.dawRef)??fromRackId(source?.rackId);if(direct)return direct;
  const imported=patternDto?.pattern?.importSource??patternDto?.importSource;
  const sources=patternDto?.pattern?.sources;
  if(!record(imported)||imported.format!=='flp'||!record(imported.channel)||!channelIndex(imported.channel.id))return null;
@@ -36,11 +44,12 @@ export function flSourceRef(source,patternDto){
  * the track's name, not the channel's, so it is not used. */
 export function flLaneRef(lane){const ref=fromDawRef(lane?.dawRef);if(ref&&lane.dawRef.track!=null)ref.name=null;return ref;}
 
-/** FL channels as Freestyle's `project.dawView.channels` lists them: Map channel -> {name, group, kind, color}. */
+/** FL channels as Freestyle's `project.dawView.channels` lists them: Map channel -> {name, group, kind, color, insert}.
+ *  `insert` is the mixer track the channel plays through (0 = Master), or null when Freestyle did not say. */
 export function flViewChannels(project){
  const view=project?.dawView,out=new Map();
  if(!record(view)||view.daw!=='fl'||!Array.isArray(view.channels))return out;
- for(const entry of view.channels)if(record(entry)&&channelIndex(entry.channel)&&!out.has(entry.channel))out.set(entry.channel,{name:text(entry.name),group:text(entry.group),kind:text(entry.kind),color:typeof entry.color==='string'&&/^#[0-9a-f]{6}$/i.test(entry.color)?entry.color:null});
+ for(const entry of view.channels)if(record(entry)&&channelIndex(entry.channel)&&!out.has(entry.channel))out.set(entry.channel,{name:text(entry.name),group:text(entry.group),kind:text(entry.kind),color:typeof entry.color==='string'&&/^#[0-9a-f]{6}$/i.test(entry.color)?entry.color:null,insert:Number.isSafeInteger(entry.insert)&&entry.insert>=0&&entry.insert<=999?entry.insert:null});
  return out;
 }
 
@@ -49,7 +58,7 @@ export function isFlProject(patterns=[],lanes=[]){
  for(const entry of Array.isArray(patterns)?patterns:[]){
   const raw=entry?.cloudRaw??entry,dto=raw?.data?.pattern?raw.data:raw,content=dto?.pattern;
   if(content?.importSource?.format==='flp')return true;
-  if(Array.isArray(content?.sources)&&content.sources.some(source=>fromDawRef(source?.dawRef)))return true;
+  if(Array.isArray(content?.sources)&&content.sources.some(source=>fromDawRef(source?.dawRef)||fromRackId(source?.rackId)))return true;
  }
  return (Array.isArray(lanes)?lanes:[]).some(lane=>fromDawRef(lane?.dawRef));
 }

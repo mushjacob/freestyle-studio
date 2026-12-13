@@ -132,6 +132,9 @@ export function projectRackView(project){
    const row=rowFor(groupKey,'audio',fl?{kind:'fl-channel',channel:fl.channel}:null);row.lane=clone(lane);row.fl={channel:fl?.channel??null,name:fl?.name??null,group:fl?.group??null};continue;
   }
   if(lane.kind!=='instrument')continue;
+  // An FL channel's own lane (dawRef.channel, not a Playlist track) belongs to that channel's row: FL lists it once.
+  const laneFl=flProject&&lane.dawRef?.track==null?flLaneRef(lane):null;
+  if(laneFl){const same=[...groups.values()].find(row=>row.fl?.channel===laneFl.channel);if(same){if(!same.lane)same.lane=clone(lane);continue;}}
   // FL projects: the importer gives each sample channel's pattern a playback lane (no plug-in, named after the
   // channel). It is a Playlist row, not a channel: FL's rack lists the channel once, from its sources.
   if(flProject&&lane.trackType==='pattern'&&Array.isArray(lane.pluginChain)&&lane.pluginChain.length===0&&!flLaneRef(lane)&&![...groups.values()].some(row=>row.memberships.some(member=>member.source?.laneId===lane.id)))continue;
@@ -145,7 +148,10 @@ export function projectRackView(project){
  // Display order only (marked inferred): identity and edits never depend on it.
  // Freestyle's FL channel list is the authority for names, filter groups and kinds.
  const viewChannels=flViewChannels(project.cloud?.rawProject??project);
- if(viewChannels.size)for(const row of rows){const entry=Number.isSafeInteger(row.fl?.channel)?viewChannels.get(row.fl.channel):null;if(!entry)continue;if(entry.name)row.fl.name=entry.name;if(entry.group)row.fl.group=entry.group;if(entry.kind)row.fl.kind=entry.kind;if(entry.color)row.fl.color=entry.color;}
+ // FL's rack lists every channel of the project, used in the shown pattern or not: a listed channel with no row
+ // yet gets one (no memberships; its sources arrive with the project as it is used).
+ if(flProject&&viewChannels.size){const have=new Set(rows.map(row=>row.fl?.channel).filter(Number.isSafeInteger));for(const [channel,entry]of viewChannels){if(have.has(channel))continue;const kind=entry.kind==='audio'?'audio':entry.kind==='sampler'||entry.kind==='sample'?'sample':'plugin',binding={kind:'fl-channel',channel},row=rowFor(key(['binding',binding]),kind,binding);row.fl={channel,name:null,group:null};rows.push(row);have.add(channel);}}
+ if(viewChannels.size)for(const row of rows){const entry=Number.isSafeInteger(row.fl?.channel)?viewChannels.get(row.fl.channel):null;if(!entry)continue;if(entry.name)row.fl.name=entry.name;if(entry.group)row.fl.group=entry.group;if(entry.kind)row.fl.kind=entry.kind;if(entry.color)row.fl.color=entry.color;if(entry.insert!=null)row.fl.insert=entry.insert;}
  if(flProject){const taken=new Set(rows.map(row=>row.fl?.channel).filter(Number.isSafeInteger));let next=0;for(const row of rows.filter(item=>item.kind==='audio'&&item.fl&&!Number.isSafeInteger(item.fl.channel))){while(taken.has(next))next++;if(next>Math.max(-1,...taken))break;row.fl.channel=next;row.fl.inferred=true;taken.add(next);}}
  for(const row of rows){
   row.memberships.sort((a,b)=>compare(key([a.patternId,String(a.sourceId)]),key([b.patternId,String(b.sourceId)])));
