@@ -103,7 +103,11 @@ export class AudacityWorkspace {
   const projectId=this.getProject().cloud?.projectId||this.engine.projectId||this.getProject().id,name=String(item.name||'Sample').trim().slice(0,60)||'Sample',uid=()=>globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`;
   this.busy=true;document.body.classList.add('au-cloud-busy');
   try{
-   await this.engine.flush();this.engine.onStatus?.(`Adding ${name} to the sample pool…`);
+   await this.engine.flush();
+   // Undo-tracked path: the pattern-clips controller records the server's Undo receipt (sample-place), like the rack drop.
+   const rack=this.patternClips?.controller;
+   if(rack&&typeof rack.placeLibrarySound==='function'){const placed=await rack.placeLibrarySound({...item,name},{atSec:Math.max(0,Number(startSec)||0),laneId:laneId||''});await this.engine.refresh();return placed;}
+   this.engine.onStatus?.(`Adding ${name} to the sample pool…`);
    const unwrap=result=>{const data=result?.structuredContent??result;return data?.response??data?.data??data;};
    const registered=unwrap(await this.engine.session.call('register_pattern_sample',{project_id:projectId,...handle,...!handle.name?{name}:{},idempotency_key:uid()}));
    const audioFileId=registered?.audioFileId||registered?.sample?.audioFileId||registered?.audio_file_id||registered?.sample?.audio_file_id;
