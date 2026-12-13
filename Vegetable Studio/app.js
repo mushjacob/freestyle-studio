@@ -4317,7 +4317,7 @@ Object.assign(window.vegetableStudio,{rackSampleUpload,samplePlacement,patternLe
 // channel), follows its view, shows its plug-in windows, plays notes and records into it. Mozart otherwise.
 var mirrorUi=null;
 try{
- mirrorUi=installMirrorUi({host:freestyleHost(),monitor:engine.monitor,getProject:()=>project,getProjectId:()=>engine.projectId||project?.cloud?.projectId||'',
+ mirrorUi=installMirrorUi({host:freestyleHost(),monitor:engine.monitor,getProject:()=>project,getProjectId:()=>{/* the host's project too: a project that failed to load (e.g. an empty FL project) can still be heard */let hosted='';try{hosted=String(freestyleHost()?.getProjectId?.()||'');}catch{}return engine.projectId||project?.cloud?.projectId||hosted;},
   anchor:$('#cloud'),dialog,decorate:(d,options)=>decoratePluginWindow(d,options),toast,playlistElement:$('#arrangement-scroll'),recordButton:$('#record'),
   setStatus:text=>{$('#status-message').textContent=text;$('#hint').textContent=text;},
   onPosition:pos=>{lastTickKey='';if(pos?.playing)startTransportFrames();else{if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;updateTick(mirrorUi?.positionAt(performance.now())||engine.positionAt());}},
