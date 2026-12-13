@@ -103,18 +103,17 @@ export class AudacityWorkspace {
   const projectId=this.getProject().cloud?.projectId||this.engine.projectId||this.getProject().id,name=String(item.name||'Sample').trim().slice(0,60)||'Sample',uid=()=>globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`;
   this.busy=true;document.body.classList.add('au-cloud-busy');
   try{
-   await this.engine.flush();
-   // Undo-tracked path: the pattern-clips controller records the server's Undo receipt (sample-place), like the rack drop.
-   const rack=this.patternClips?.controller;
-   if(rack&&typeof rack.placeLibrarySound==='function'){const placed=await rack.placeLibrarySound({...item,name},{atSec:Math.max(0,Number(startSec)||0),laneId:laneId||''});await this.engine.refresh();return placed;}
-   this.engine.onStatus?.(`Adding ${name} to the sample pool…`);
+   await this.engine.flush();this.engine.onStatus?.(`Adding ${name} to the sample pool…`);
    const unwrap=result=>{const data=result?.structuredContent??result;return data?.response??data?.data??data;};
    const registered=unwrap(await this.engine.session.call('register_pattern_sample',{project_id:projectId,...handle,...!handle.name?{name}:{},idempotency_key:uid()}));
    const audioFileId=registered?.audioFileId||registered?.sample?.audioFileId||registered?.audio_file_id||registered?.sample?.audio_file_id;
    if(!audioFileId)throw new Error('Freestyle registered the sound without returning its audioFileId.');
    if((this.getProject().cloud?.projectId||this.engine.projectId||this.getProject().id)!==projectId)throw new Error('The cloud project changed before the sound was placed.');
    this.engine.onStatus?.(`Placing ${name} on the timeline…`);
-   const placed=unwrap(await this.engine.session.call('place_pattern_sample_on_timeline',{project_id:projectId,audio_file_id:audioFileId,startMs:Math.max(0,Math.round((Number(startSec)||0)*1000)),name,...laneId?{laneId}:{},idempotency_key:uid()}));
+   const request={audio_file_id:audioFileId,startMs:Math.max(0,Math.round((Number(startSec)||0)*1000)),name,...laneId?{laneId}:{}};
+   const raw=await this.engine.session.call('place_pattern_sample_on_timeline',{project_id:projectId,...request,idempotency_key:uid()}),placed=unwrap(raw);
+   // Undo: hand the server's Undo receipt to the pattern-clips history (the same sample-place entry the rack records).
+   if(!this.patternClips?.controller?.recordSamplePlace?.(projectId,request,placed))this.engine.onStatus?.(`${name} placed; Freestyle returned no Undo receipt for it.`);
    await this.engine.refresh();this.engine.onStatus?.(`${name} placed on the timeline.`);return placed;
   }finally{this.busy=false;document.body.classList.remove('au-cloud-busy');}
  }

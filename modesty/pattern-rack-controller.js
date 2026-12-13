@@ -263,6 +263,11 @@ export class PatternRackController extends EventTarget {
     this.scheduleReconcile();this.changed();return result;
   }
 
+  /** Records a sample placed outside this controller (Modesty's track-area library drop) so Undo removes it. */
+  recordSamplePlace(projectId,request,raw){
+    const undo=body(raw)?.undo;if(!projectId||!undo?.clipId)return false;
+    this.push(projectId,{type:'sample-place',request:clone(request),undo,timing:timingOf(raw,request),label:`Place ${request.name||'Sample'}`});this.changed();return true;
+  }
   /** Library sound → Playlist: the Freestyle Studio registers a catalog row as a stored pattern
    * sample (no bytes re-uploaded), then places that audioFileId. */
   async placeLibrarySound(item,options={}){
