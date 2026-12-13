@@ -35,7 +35,7 @@ export class MirrorAudioPlayer{
  }={}){
   Object.assign(this,{createContext,createNode,createDecoder,createChunk,workletUrl,now,every,stopEvery,onPlaying,log});
   this.context=null;this.node=null;this.gain=null;this.lanes=new Map();this.cueTake=null;this.lastCueAt=-Infinity;this.lastMixAt=-Infinity;
-  this.mixEnded=false;this.playing=false;this.timer=null;this.opening=null;this.volume=1;this.closed=false;this.timestamp=0;this.stats={packets:0,decoded:0,late:0,recovered:0,dropped:0};
+  this.mixEnded=false;this.playing=false;this.timer=null;this.opening=null;this.volume=1;this.outputMuted=false;this.closed=false;this.timestamp=0;this.stats={packets:0,decoded:0,late:0,recovered:0,dropped:0};
  }
  /** Creates the AudioContext and the ring player (once). */
  open(){
@@ -45,7 +45,7 @@ export class MirrorAudioPlayer{
    if(this.closed)return context;
    const node=this.node=this.createNode(context);
    node.port.onmessage=event=>{if(event.data?.type==='late'){this.stats.late++;this.lanes.get(this.cueTake?'cue':'mix')?.timeline.underrun(context.currentTime);}};
-   const gain=this.gain=context.createGain();gain.gain.value=this.volume;node.connect(gain);gain.connect(context.destination);
+   const gain=this.gain=context.createGain();gain.gain.value=this.outputMuted?0:this.volume;node.connect(gain);gain.connect(context.destination);
    this.timer=this.every(()=>this.refreshPlaying(),250);
    return context;
   })();
@@ -54,7 +54,9 @@ export class MirrorAudioPlayer{
  get ready(){return !!this.node&&!this.closed;}
  outputLatency(){const c=this.context;const out=Number(c?.outputLatency);if(Number.isFinite(out)&&out>0)return out;const base=Number(c?.baseLatency);return Number.isFinite(base)&&base>0?base:0;}
  resume(){const c=this.context;if(c&&c.state==='suspended')return c.resume().catch(()=>{});return Promise.resolve();}
- setVolume(value){this.volume=Math.max(0,Math.min(1,Number(value)||0));if(this.gain)this.gain.gain.value=this.volume;}
+ setVolume(value){this.volume=Math.max(0,Math.min(1,Number(value)||0));if(this.gain)this.gain.gain.value=this.outputMuted?0:this.volume;}
+ /** Silences the output (the view is hidden) while decoding and the playhead keep running, so showing it again is instant. */
+ setOutputMuted(on){this.outputMuted=!!on;if(this.gain)this.gain.gain.value=this.outputMuted?0:this.volume;}
 
  lane(key){
   let lane=this.lanes.get(key);

@@ -31,16 +31,16 @@ export function mirrorChipTitle(status){
 }
 
 export class MirrorController{
- constructor({room,monitor=null,roomDaw=null,createMirror=options=>new DawMirror(options),createPlayer=options=>new MirrorAudioPlayer(options),createRecorder=options=>new MirrorRecorder(options),
+ constructor({room,monitor=null,hostAudio=null,shown=true,roomDaw=null,createMirror=options=>new DawMirror(options),createPlayer=options=>new MirrorAudioPlayer(options),createRecorder=options=>new MirrorRecorder(options),
   createNotes=options=>new MirrorNotes(options),openWindow=null,now=()=>performance.now(),
   onChange=()=>{},onPosition=()=>{},onLayout=()=>{},onNoteChannel=()=>{},onRecordStatus=()=>{},onTake=()=>{},log=()=>{}}={}){
-  Object.assign(this,{room,monitor,onChange,onPosition,onLayout,onNoteChannel,onRecordStatus,onTake,log,now});
+  Object.assign(this,{room,monitor,hostAudio,shown:!!shown,onChange,onPosition,onLayout,onNoteChannel,onRecordStatus,onTake,log,now});
   this.mirror=createMirror({room,roomDaw,log});
   this.player=createPlayer({onPlaying:()=>this.refreshMute(),log});
   this.recorder=createRecorder({mirror:this.mirror,player:this.player,streamerName:()=>this.mirror.status().streamer?.name||'the host',onStatus:status=>this.onRecordStatus(status),onTake:take=>this.onTake(take),log});
   this.notes=createNotes({send:(bytes,json)=>this.mirror.sendRec(bytes)||this.mirror.sendNotesSignal(json)});
   this.windows=openWindow?new MirrorWindows({openWindow,send:message=>this.mirror.sendMessage(message),isViewer:()=>this.mirror.viewer}):null;
-  this.hello=null;this.pos=null;this.layout=null;this.noteChannel=null;this.muted=false;this.smoother=new PlayheadSmoother();this.volume=1;
+  this.hello=null;this.pos=null;this.layout=null;this.noteChannel=null;this.muted=false;this.hostMuted=false;this.smoother=new PlayheadSmoother();this.volume=1;
   const m=this.mirror;
   this.off=[
    m.on('state',()=>this.stateChanged()),
@@ -64,11 +64,29 @@ export class MirrorController{
   this.recorder.abort();this.notes.releaseAll();this.player.reset();this.hello=null;this.pos=null;this.layout=null;this.noteChannel=null;this.smoother.reset();
   this.windows?.clear();this.refreshMute();this.emitChange();try{this.onPosition(null);}catch{}
  }
- /** Mozart's monitor is muted exactly while the mirror is connected and its audio is playing. */
+ /** Mozart's monitor (standalone) and the host's engine output (inside Freestyle, `host.audio`) are muted exactly
+  *  while the mirror is connected, its audio is playing and this view is on screen. */
  refreshMute(){
-  const on=this.connected&&this.player.playing;if(on===this.muted)return;this.muted=on;
+  const on=this.connected&&this.player.playing&&this.shown;
+  this.applyHostMute(on);
+  if(on===this.muted)return;this.muted=on;
   try{this.monitor?.setMirrorMuted?.(on);}catch(error){this.log('monitor mute failed',error);}
   this.emitChange();
+ }
+ /** `host.audio.setMuted` returns the state it applied: a hidden view's `true` is ignored, so ask again once shown. */
+ applyHostMute(on){
+  const audio=this.hostAudio;if(!audio||on===this.hostMuted)return;
+  try{const applied=audio.setMuted(on);this.hostMuted=typeof applied==='boolean'?applied:on;}catch(error){this.log('host audio mute failed',error);}
+ }
+ /** The host's `audio:muted` event: it restores its audio on its own (view change, project change, room gone). */
+ hostAudioChanged(muted){this.hostMuted=!!muted;}
+ /** The host switched views. Hidden: silence the mirror, end a take, release held notes (the host restores its own
+  *  audio). Shown again: unmute and take the host's engine output back. */
+ setShown(shown){
+  shown=!!shown;if(shown===this.shown)return;this.shown=shown;
+  this.player.setOutputMuted?.(!shown);
+  if(!shown){if(this.recorder.active)this.recorder.stop();this.notes.releaseAll();}
+  this.refreshMute();this.emitChange();
  }
  message(m){
   switch(m.t){
@@ -116,5 +134,6 @@ export class MirrorController{
   for(const off of this.off.splice(0))try{off();}catch{}
   this.recorder.abort();this.notes.dispose();this.mirror.stop();this.windows?.clear();this.player.close();
   if(this.muted){this.muted=false;try{this.monitor?.setMirrorMuted?.(false);}catch{}}
+  this.applyHostMute(false);
  }
 }

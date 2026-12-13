@@ -40,6 +40,7 @@ Freestyle) or `globalThis.__freestyleStudioHost` (standalone). See
 | `requestView(id)` | Ask Freestyle to switch views (standalone: `false`) |
 | `on(event, fn)` | Subscribe; returns an unsubscribe function. Events include `project`. |
 | `dawRoom` | The open project's live DAW room as a browser member (below). Lazy: no request and no socket until `join()`. |
+| `audio` | Inside Freestyle, when `capabilities.hostAudioMute` is `true`: `setMuted(bool)` (returns the state applied; `true` is ignored while your view is hidden), `isMuted()`, and the `audio:muted` event `{muted, reason}`. It silences the host's engine output while you play the DAW mirror. The host restores it on its own on a view or project change, on `dawRoom.leave()`, or when no DAW member is left. Vegetable Studio mutes it only while FL's stream plays on screen; when hidden (`view` event) it silences the mirror instead. Standalone: absent. |
 
 ## Live DAW room: `dawRoom`
 

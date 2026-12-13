@@ -14,10 +14,18 @@ export function roomDawFor(project){
 }
 
 export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjectId=()=>'',anchor=null,document:doc=globalThis.document,dialog,decorate=null,toast=()=>{},
- setStatus=()=>{},onPosition=()=>{},applyFollow=()=>{},playlistElement=null,recordButton=null,createController=options=>new MirrorController(options),log=(...args)=>console.warn('[daw-mirror]',...args)}={}){
+ setStatus=()=>{},onPosition=()=>{},applyFollow=()=>{},playlistElement=null,recordButton=null,createController=options=>new MirrorController(options),viewId='vegetable-studio',log=(...args)=>console.warn('[daw-mirror]',...args)}={}){
  const room=host?.dawRoom;
  if(!room||typeof room.join!=='function')return null;
  let controller=null,boundProject='',lastTakeUrl=null;
+ // Inside Freestyle: the host's engine-output mute (capabilities.hostAudioMute) and which view is on screen.
+ const hostAudio=host?.capabilities?.hostAudioMute===true&&typeof host?.audio?.setMuted==='function'?host.audio:null;
+ let shown=true;try{if(typeof host?.getActiveView==='function')shown=String(host.getActiveView()||'default')===viewId;}catch{}
+ const hostOff=[];
+ if(typeof host?.on==='function'){
+  try{hostOff.push(host.on('view',id=>{shown=String(id||'default')===viewId;controller?.setShown(shown);}));}catch{}
+  if(hostAudio)try{hostOff.push(host.on('audio:muted',event=>controller?.hostAudioChanged(!!event?.muted)));}catch{}
+ }
  const follow=new FollowState({onChange:()=>paint()});
  // Toolbar: status chip + Follow toggle (FL-like: on by default, local scrolling turns it off).
  const chip=doc?.createElement?.('span'),followButton=doc?.createElement?.('button');
@@ -61,7 +69,7 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   if(controller&&boundProject===pid)return controller;
   if(controller){controller.stop();controller=null;}
   boundProject=pid;if(!pid||!room.available){paint();return null;}
-  controller=createController({room,monitor,roomDaw:roomDawFor(getProject()),log,
+  controller=createController({room,monitor,hostAudio,shown,roomDaw:roomDawFor(getProject()),log,
    openWindow:typeof dialog==='function'?info=>createVideoWindow(info,{dialog,decorate}):null,
    onChange:()=>paint(),
    onPosition:pos=>{try{onPosition(pos);}catch(error){log('position failed',error);}},
@@ -105,6 +113,6 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
    if(!controller.canRecord){if(controller.connected&&!controller.viewer&&controller.hello?.caps?.record&&controller.hello?.recordReady===false){toast(`${controller.status().streamer?.name||'The host'}'s FL Studio is not ready to record (add the Freestyle Recording plug-in there).`);return true;}return false;}
    controller.toggleRecord();paint();return true;
   },
-  stop(){controller?.stop();controller=null;boundProject='';doc?.removeEventListener?.('pointerdown',gesture,true);doc?.removeEventListener?.('keydown',gesture,true);chip?.remove();followButton?.remove();},
+  stop(){controller?.stop();controller=null;boundProject='';for(const off of hostOff.splice(0))try{off?.();}catch{}doc?.removeEventListener?.('pointerdown',gesture,true);doc?.removeEventListener?.('keydown',gesture,true);chip?.remove();followButton?.remove();},
  };
 }
