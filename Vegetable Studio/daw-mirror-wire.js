@@ -51,8 +51,9 @@ export function parseLiveAudioPacket(data){
  if(kind===KIND_END)return packet;
  if(b.length<18)return null;
  const view=new DataView(b.buffer,b.byteOffset,b.byteLength),time=view.getFloat64(8,false);
- // NaN or infinity from a peer would poison the jitter buffer (the desktop refuses them the same way).
- if(!Number.isFinite(time)||Math.abs(time)>=1e9)return null;
+ // NaN or infinity from a peer would poison the jitter buffer (the desktop refuses them the same way). `time` is the
+ // session clock in Unix seconds (~1.8e9), so the bound sits far above it.
+ if(!Number.isFinite(time)||Math.abs(time)>=1e11)return null;
  const prev=b[16]<<8|b[17];if(b.length<=18+prev)return null;
  packet.time=time;packet.previous=b.slice(18,18+prev);packet.current=b.slice(18+prev);
  return packet;

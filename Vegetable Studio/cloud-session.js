@@ -161,6 +161,15 @@ const ownField=(value,key)=>Object.prototype.hasOwnProperty.call(value||{},key);
 const patternSourceKey=(patternId,sourceId)=>JSON.stringify([String(patternId),String(sourceId)]);
 const sampleStepKey=(sourceId,tick)=>JSON.stringify([String(sourceId),Number(tick)]);
 const unpitchedSampleStep=event=>event?.type==='sample'&&event.durationTick==null&&event.tick!=null&&Number.isFinite(Number(event.tick));
+/** An FL Channel Rack step hit as Freestyle's live room writes it: `fl:<channel>:step-<n>`, a sample event on the step
+ *  grid at unity pitch (it also carries a nominal length). It is a Rack step, not a Piano roll note. */
+export function flRackStepHit(event,ppq=96){
+ if(event?.type!=='sample'||!/^fl:\d{1,4}:step-\d{1,5}$/.test(String(event.id)))return false;
+ const tick=Number(event.tick??event.startTick);
+ return Number.isInteger(tick/ppq*4)&&tick>=0&&Number(event.note??event.pitch??60)===60&&Number(event.playbackRate??1)===1;
+}
+/** A sample hit the Rack shows as a step: an unlengthened grid hit, or an FL step hit. */
+const rackStepHit=(event,ppq)=>event?.type==='sample'&&(event.durationTick==null||flRackStepHit(event,ppq));
 function protectedSampleStepKeys(events){return new Set(events.filter(event=>unpitchedSampleStep(event)&&event.velocity===0).map(event=>sampleStepKey(event.sourceId,event.tick)));}
 function setPatternField(object,key,value){Object.defineProperty(object,key,{value,writable:true,enumerable:true,configurable:true});}
 /** UI identities never replace the native source id sent to Freestyle. */
@@ -300,11 +309,11 @@ export function serializeCloudPattern(pattern,project) {
     steps.forEach((active,index)=>{
       const tick=index*ppq/4,retiredKey=retiredStepKey(pattern,sourceId,tick);
       // FL: a step toggled off and on again in this session keeps its event (id, pan, pitch…).
-      if(!active){if(source.kind==='sample'){const hits=oldEvents.filter(e=>e.type==='sample'&&String(e.sourceId)===String(sourceId)&&e.durationTick==null&&Number(e.tick)===tick&&!notes.some(note=>!isStepPianoNote(note)&&String(note.id)===String(e.id)));if(hits.length===1)retireSampleStep(retiredKey,hits[0]);}return;}
+      if(!active){if(source.kind==='sample'){const hits=oldEvents.filter(e=>rackStepHit(e,ppq)&&String(e.sourceId)===String(sourceId)&&Number(e.tick??e.startTick)===tick&&!notes.some(note=>!isStepPianoNote(note)&&String(note.id)===String(e.id)));if(hits.length===1)retireSampleStep(retiredKey,hits[0]);}return;}
       const velocity=typeof active==='number'?active:DEFAULT_STEP_VELOCITY;
       if(source.kind==='sample'&&protectedStepKeys.has(sampleStepKey(sourceId,tick)))throw Object.assign(new Error('This cell contains a canonical zero-velocity sample event that the step editor cannot replace. Edit that event in Freestyle before adding a step here.'),{code:'unsupported_zero_step_collision',sourceId,tick});
       if(source.kind==='plugin')events.push({id:`vegetable-step:${sourceId}:${tick}`,type:'midi',sourceId,note:60,startTick:tick,durationTick:ppq/4,velocity});
-      else {const originals=oldEvents.filter(e=>!notes.some(note=>!isStepPianoNote(note)&&String(note.id)===String(e.id))&&e.type==='sample'&&String(e.sourceId)===String(sourceId)&&e.durationTick==null&&Number(e.tick)===tick),oldEvent=originals.at(-1);
+      else {const originals=oldEvents.filter(e=>!notes.some(note=>!isStepPianoNote(note)&&String(note.id)===String(e.id))&&rackStepHit(e,ppq)&&String(e.sourceId)===String(sourceId)&&Number(e.tick??e.startTick)===tick),oldEvent=originals.at(-1);
         if(originals.length&&active===(oldEvent.velocity??true))events.push(...originals);
         else {if(originals.length>1)throw new Error('This Rack cell contains several canonical hits. Edit them in Freestyle before changing its velocity.');// QA round 23: the Piano step projection reuses the retired id for its entry, so a step-piano id equal to it is the same hit.
           const pianoId=stepPianoEventId(pattern,channel.id,index),retired=!oldEvent?retiredSampleStep(retiredKey,oldEvents):null,base=oldEvent||(retired&&(pianoId==null||String(pianoId)===String(retired.id))?retired:null);events.push({...(base || {}),id:base?.id || stepPianoEventId(pattern,channel.id,index) || uid(),type:'sample',sourceId,tick,velocity});}}
@@ -499,6 +508,7 @@ export function normalizeCloudProject(project,state={},context={}) {
       const steps=Array(Math.max(16,Math.ceil(patternLengthBeats(pattern)*4))).fill(false),notes=[];
       for(const event of array(content.events).filter(e=>String(e.sourceId)===sourceId)) {
         if(unpitchedSampleStep(event)&&protectedStepKeys.has(sampleStepKey(event.sourceId,event.tick)))continue;
+        if(flRackStepHit(event,ppq)){const position=Number(event.tick??event.startTick)/ppq*4;if(position<steps.length){steps[position]=event.velocity ?? true;pattern.cloudMappedEventIds.push(event.id);continue;}}
         if(['midi','sample'].includes(event.type)&&event.startTick!=null&&event.durationTick!=null){notes.push({id:String(event.id),pitch:numeric(event.note ?? event.pitch,60),start:numeric(event.startTick)/ppq,duration:numeric(event.durationTick)/ppq,velocity:numeric(event.velocity,.8),...(event.muted===true?{muted:true}:{}),...(event.slide===true?{slide:true}:{}),cloudRaw:event});pattern.cloudMappedEventIds.push(event.id);}
         else if(event.type==='sample'&&event.tick!=null&&Number.isFinite(Number(event.tick))){const position=Number(event.tick)/ppq*4;if(Number.isInteger(position)&&position>=0&&position<steps.length){steps[position]=event.velocity ?? true;pattern.cloudMappedEventIds.push(event.id);}}
       }
