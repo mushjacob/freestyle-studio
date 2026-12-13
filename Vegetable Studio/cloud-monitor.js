@@ -1,6 +1,6 @@
 /** Receive Freestyle's server-rendered audio. No local synthesizer or audio rendering. */
 import {CloudAudibility} from './cloud-audibility.js';
-import {nativeStereoOpusOffer,nativeFilterIceSdp,nativeAllowTailnetCandidates} from './cloud-monitor-sdp.js';
+import {nativeStereoOpusOffer,nativeFilterIceSdp,nativeAllowOverlayCandidates} from './cloud-monitor-sdp.js';
 import {hostFetch,freestyleHost} from './freestyle-host-transport.js';
 /** The host plays this engine session's audio itself (capability hostAudio): this peer stays muted
  * (control, clock and stats only), so switching views never gaps or doubles the sound. */
@@ -199,7 +199,7 @@ export class CloudMonitor extends EventTarget {
       if(generation!==this.generation)return false;
       const result=await this.request('/api/audio/offer',{method:'POST',body:JSON.stringify({
         ...requestContext(),client_id:this.clientId,mode:'daw',low_latency:playbackProfile.lowLatency,
-        quality_profile:playbackProfile.qualityProfile,sdp:nativeFilterIceSdp(pc.localDescription?.sdp||localOffer.sdp||offer.sdp,{allowTailnet:nativeAllowTailnetCandidates()}).sdp,turn_credentials:this.turnCredentials,
+        quality_profile:playbackProfile.qualityProfile,sdp:nativeFilterIceSdp(pc.localDescription?.sdp||localOffer.sdp||offer.sdp,{allowOverlay:nativeAllowOverlayCandidates()}).sdp,turn_credentials:this.turnCredentials,
         // Issue #7: the engine answers without waiting for its relay candidate; later candidates come from fetchLateCandidates.
         ...(this.trickle!==false?{trickle:true}:{}),
       })});
@@ -207,7 +207,7 @@ export class CloudMonitor extends EventTarget {
       if(_recovery&&!this.recoveryAllowed(_recovery))throw Object.assign(new Error('The recovering monitor context is no longer eligible.'),{name:'AbortError',code:'monitor_recovery_cancelled'});
       const answer=result.answer||(result.sdp?result:null);
       if(!answer?.sdp)throw new Error('Freestyle did not return a WebRTC audio answer.');
-      await pc.setRemoteDescription({type:answer.type||'answer',sdp:nativeFilterIceSdp(answer.sdp,{allowTailnet:nativeAllowTailnetCandidates()}).sdp});
+      await pc.setRemoteDescription({type:answer.type||'answer',sdp:nativeFilterIceSdp(answer.sdp,{allowOverlay:nativeAllowOverlayCandidates()}).sdp});
       this.trickleStats={trickle:result.trickle===true,polls:0,candidates:0,complete:false,answeredAt:this.now()};
       if(result.trickle===true)this.fetchLateCandidates(pc,generation).catch(error=>dispatch(this,'warning',{code:'monitor_candidates_failed',message:error.message}));
       this.startStats(generation);

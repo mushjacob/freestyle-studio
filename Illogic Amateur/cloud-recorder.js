@@ -5,7 +5,7 @@ import {hostFetch} from './freestyle-host-transport.js';
  * finalizeRecording, as the Freestyle Studio uses them):
  *  - sendonly audio offering Opus as the ONLY audio codec (setCodecPreferences plus
  *    SDP munging, mono Opus fmtp like Pro: useinbandfec=1;stereo=0;maxaveragebitrate≥96k),
- *    tailnet host candidates filtered as Pro does;
+ *    overlay host candidates filtered as Pro does;
  *  - negotiated, ordered data channel id 200 labelled mozart-live-ingest;
  *  - {type:'keepalive', id} every 5 s from channel open (answered keepalive_ack);
  *  - optional `arm` hook (startRecording, count-in) BEFORE take_start; take_start
@@ -14,7 +14,7 @@ import {hostFetch} from './freestyle-host-transport.js';
  *  - optional `finalize` hook (finalizeRecording) runs while the uplink is still open.
  * Microphone permission is requested first, inside the Record gesture.
  */
-import {nativeFilterIceSdp,nativeAllowTailnetCandidates} from './cloud-monitor-sdp.js';
+import {nativeFilterIceSdp,nativeAllowOverlayCandidates} from './cloud-monitor-sdp.js';
 const NATIVE_STUN={urls:['stun:stun.l.google.com:19302','stun:stun.cloudflare.com:3478']};
 export const LIVE_INGEST_CHANNEL_LABEL='mozart-live-ingest';
 export const LIVE_INGEST_CHANNEL_ID=200;
@@ -92,8 +92,8 @@ export class CloudRecorder extends EventTarget {
    * {songStartSec?, takeStart?, transportStarted?, captureOnly?, disarm?};
    * finalize({target,takeId,laneId,songStartSec,songEndSec,signal}) → receipt.
    */
-  constructor({fetch:fetchImpl=(...args)=>hostFetch(...args),peerFactory=config=>new RTCPeerConnection(config),mediaDevices=globalThis.navigator?.mediaDevices,MediaRecorder:Recorder=globalThis.MediaRecorder,offerIngest=null,closeIngest=null,iceServers=null,keepaliveIntervalMs=KEEPALIVE_INTERVAL_MS,keepaliveTimeoutMs=KEEPALIVE_TIMEOUT_MS,interval=(fn,ms)=>setInterval(fn,ms),clearInterval:clear=id=>clearInterval(id),now=()=>performance.now(),codecCapabilities=()=>globalThis.RTCRtpSender?.getCapabilities?.('audio')?.codecs||[],allowTailnet=()=>nativeAllowTailnetCandidates()}={}) {
-    super();Object.assign(this,{fetch:fetchImpl,peerFactory,mediaDevices,Recorder,offerIngest,closeIngest,iceServersFor:iceServers,keepaliveIntervalMs,keepaliveTimeoutMs,interval,clearTimer:clear,now,codecCapabilities,allowTailnet});this._state='idle';this.generation=0;this.attempt=null;
+  constructor({fetch:fetchImpl=(...args)=>hostFetch(...args),peerFactory=config=>new RTCPeerConnection(config),mediaDevices=globalThis.navigator?.mediaDevices,MediaRecorder:Recorder=globalThis.MediaRecorder,offerIngest=null,closeIngest=null,iceServers=null,keepaliveIntervalMs=KEEPALIVE_INTERVAL_MS,keepaliveTimeoutMs=KEEPALIVE_TIMEOUT_MS,interval=(fn,ms)=>setInterval(fn,ms),clearInterval:clear=id=>clearInterval(id),now=()=>performance.now(),codecCapabilities=()=>globalThis.RTCRtpSender?.getCapabilities?.('audio')?.codecs||[],allowOverlay=()=>nativeAllowOverlayCandidates()}={}) {
+    super();Object.assign(this,{fetch:fetchImpl,peerFactory,mediaDevices,Recorder,offerIngest,closeIngest,iceServersFor:iceServers,keepaliveIntervalMs,keepaliveTimeoutMs,interval,clearTimer:clear,now,codecCapabilities,allowOverlay});this._state='idle';this.generation=0;this.attempt=null;
   }
   get state(){return this._state;}
   get recording(){return this._state==='recording';}
@@ -173,8 +173,8 @@ export class CloudRecorder extends EventTarget {
       const offer=await pc.createOffer();this.check(attempt);
       await pc.setLocalDescription(offer);this.check(attempt);
       await this.waitForIce(pc,attempt);this.check(attempt);this.mark(attempt,'ice_gathered');
-      const allowTailnet=!!this.allowTailnet();
-      const sdp=opusOnlyOfferSdp(nativeFilterIceSdp(pc.localDescription.sdp,{allowTailnet}).sdp);
+      const allowOverlay=!!this.allowOverlay();
+      const sdp=opusOnlyOfferSdp(nativeFilterIceSdp(pc.localDescription.sdp,{allowOverlay}).sdp);
       const payload={clientId,lane_id:laneId,profile:'regional_music',offer:{type:pc.localDescription.type||'offer',sdp}};
       attempt.offerDispatched=true;attempt.offerPending=true;attempt.offerDone=new Promise(resolve=>{attempt.finishOffer=resolve;});
       let result;
@@ -182,7 +182,7 @@ export class CloudRecorder extends EventTarget {
       finally{attempt.offerPending=false;attempt.finishOffer();}
       this.check(attempt);this.mark(attempt,'offer_answered');
       const answer=result?.answer||result?.response?.answer;if(!answer?.sdp)throw new Error('Freestyle did not return a microphone ingest answer.');
-      await pc.setRemoteDescription({type:answer.type||'answer',sdp:nativeFilterIceSdp(answer.sdp,{allowTailnet}).sdp});this.check(attempt);
+      await pc.setRemoteDescription({type:answer.type||'answer',sdp:nativeFilterIceSdp(answer.sdp,{allowOverlay}).sdp});this.check(attempt);
       await this.waitForChannel(channel,15000,attempt);this.check(attempt);this.mark(attempt,'channel_open');
       this.startKeepalive(attempt);
       await sender.replaceTrack(track);this.check(attempt);

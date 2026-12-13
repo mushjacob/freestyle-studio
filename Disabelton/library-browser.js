@@ -356,7 +356,8 @@ export class CloudLibraryBrowser{
   else if(this.prepareMedia&&!prepared){try{url=await this.prepareMedia(directUrl,item);}catch(error){if(generation!==this.previewGeneration||scope!==this.soundScope())return false;throw error;}}
   if(generation!==this.previewGeneration||scope!==this.soundScope())return false;
   if(typeof url!=='string'||!url.trim())throw new Error('The cloud media bridge did not return a playback URL.');
-  try{const parsed=new URL(url,globalThis.location?.origin||'http://localhost');if(!['http:','https:','blob:'].includes(parsed.protocol)||url.startsWith('//'))throw new Error();}catch{throw new Error('The cloud media bridge returned an invalid playback URL.');}
+  // Never location.origin: inside the host's frame it reads "null", which no URL accepts as a base.
+  try{const parsed=new URL(url,freestyleOrigin()+'/');if(!['http:','https:','blob:'].includes(parsed.protocol)||url.startsWith('//'))throw new Error();}catch{throw new Error('The cloud media bridge returned an invalid playback URL.');}
   // Preserve same-origin opaque bridge paths; they are not paths on freestyle.audio.
   const audio=this.audioFactory();this.audio=audio;audio.preload='auto';audio.controls=true;this.applyPreviewVolume(audio);audio.loop=this.previewLoop;audio.src=url;this.previewId=item.id;this.previewName=item.name||'Preview';this.previewScope=scope;this.previewHandled=null;
   // The play rejection and media error event can describe the same failed GET.

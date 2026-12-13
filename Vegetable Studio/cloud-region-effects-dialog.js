@@ -1,4 +1,6 @@
 import {CloudRegionEffects,regionEffectPreviewUrl,regionEffectRenderPending} from './cloud-region-effects.js';
+// Inside the host's frame location.origin reads "null"; resolve against the Freestyle page.
+import {freestyleOrigin} from './freestyle-host-transport.js';
 const clone=value=>value==null?value:structuredClone(value);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const projectId=project=>project?.cloud?.projectId||project?.id;
@@ -58,7 +60,7 @@ export class CloudRegionEffectsDialog{
  async preview(){
   const entry=this.active,d=this.dialog,generation=++this.previewGeneration,scope=entry.controller.capture();entry.error=null;this.audio?.pause();const payload=await entry.controller.preview(entry.clipId,this.options());if(this.destroyed||this.active!==entry||this.dialog!==d||!d?.isConnected||generation!==this.previewGeneration)return false;entry.controller.assertCurrent(scope);
   const url=await this.prepareMedia(regionEffectPreviewUrl(payload));if(this.active!==entry||this.dialog!==d||generation!==this.previewGeneration)return false;
-  entry.controller.assertCurrent(scope);if(typeof url!=='string'||!url)throw new Error('The region preview bridge returned no playback URL.');let parsed;try{parsed=new URL(url,globalThis.location?.origin||'http://localhost');}catch{throw new Error('The region preview bridge returned an invalid playback URL.');}if(!['http:','https:'].includes(parsed.protocol)||url.startsWith('//')||parsed.username||parsed.password)throw new Error('The region preview bridge returned an unsafe playback URL.');const audio=this.audioFactory();this.audio=audio;audio.preload='none';audio.controls=true;audio.src=url;audio.onerror=()=>{entry.error='The region preview could not be streamed. Render another preview or check media authorization.';this.render();};if(audio.nodeType)d.querySelector('.region-effect-player').replaceChildren(audio);
+  entry.controller.assertCurrent(scope);if(typeof url!=='string'||!url)throw new Error('The region preview bridge returned no playback URL.');let parsed;try{parsed=new URL(url,freestyleOrigin()+'/');}catch{throw new Error('The region preview bridge returned an invalid playback URL.');}if(!['http:','https:'].includes(parsed.protocol)||url.startsWith('//')||parsed.username||parsed.password)throw new Error('The region preview bridge returned an unsafe playback URL.');const audio=this.audioFactory();this.audio=audio;audio.preload='none';audio.controls=true;audio.src=url;audio.onerror=()=>{entry.error='The region preview could not be streamed. Render another preview or check media authorization.';this.render();};if(audio.nodeType)d.querySelector('.region-effect-player').replaceChildren(audio);
   await audio.play();if(generation!==this.previewGeneration){audio.pause();return false;}this.render();return clone(payload);
  }
  async apply(){const entry=this.active;

@@ -92,6 +92,28 @@ export class AudacityWorkspace {
  beat(seconds){return seconds*this.getProject().bpm/60;}
  seconds(beats){return beats*60/this.getProject().bpm;}
  quantize(seconds){if(!this.snap)return Math.max(0,seconds);const grid=Number(document.querySelector('#au-snap-grid').value);return Math.max(0,Math.round(this.beat(seconds)/grid)*grid*60/this.getProject().bpm);}
+ /** Sound Library row dropped on the tracks → registered as a pattern sample and placed on the timeline at
+  * startSec (on laneId when the drop landed on an audio track): registerPatternSample, then
+  * placePatternSampleOnTimeline, the same Studio API operations the other views use. */
+ async placeLibrarySound(item,{startSec=0,laneId=null}={}){
+  if(!this.engine.ready){if(this.engine.loading)throw new Error('Connecting the Freestyle engine… Edits unlock when the live session is ready.');return this.connect();}
+  const handle=item?.register,ids=['track_id','audio_file_id','preset_pack_item_id','sound_pack_item_id','catalog_sound_id'];
+  if(!item?.id||item.materializable===false||item.canAdd===false||!handle||typeof handle!=='object'||Array.isArray(handle)||Object.keys(handle).filter(key=>ids.includes(key)).length!==1)throw new Error('This library sound cannot be added to a project.');
+  this.assertOwnedEditsSettled();if(this.busy)throw new Error('Wait for the current cloud edit to finish.');
+  const projectId=this.getProject().cloud?.projectId||this.engine.projectId||this.getProject().id,name=String(item.name||'Sample').trim().slice(0,60)||'Sample',uid=()=>globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  this.busy=true;document.body.classList.add('au-cloud-busy');
+  try{
+   await this.engine.flush();this.engine.onStatus?.(`Adding ${name} to the sample pool…`);
+   const unwrap=result=>{const data=result?.structuredContent??result;return data?.response??data?.data??data;};
+   const registered=unwrap(await this.engine.session.call('register_pattern_sample',{project_id:projectId,...handle,...!handle.name?{name}:{},idempotency_key:uid()}));
+   const audioFileId=registered?.audioFileId||registered?.sample?.audioFileId||registered?.audio_file_id||registered?.sample?.audio_file_id;
+   if(!audioFileId)throw new Error('Freestyle registered the sound without returning its audioFileId.');
+   if((this.getProject().cloud?.projectId||this.engine.projectId||this.getProject().id)!==projectId)throw new Error('The cloud project changed before the sound was placed.');
+   this.engine.onStatus?.(`Placing ${name} on the timeline…`);
+   const placed=unwrap(await this.engine.session.call('place_pattern_sample_on_timeline',{project_id:projectId,audio_file_id:audioFileId,startMs:Math.max(0,Math.round((Number(startSec)||0)*1000)),name,...laneId?{laneId}:{},idempotency_key:uid()}));
+   await this.engine.refresh();this.engine.onStatus?.(`${name} placed on the timeline.`);return placed;
+  }finally{this.busy=false;document.body.classList.remove('au-cloud-busy');}
+ }
  async run(fn){try{return await fn();}catch(e){if(e.name!=='AbortError')this.onError(e);}}
  async action(name,args,options={}){if(!this.engine.ready){if(this.engine.loading)throw new Error('Connecting the Freestyle engine… Edits unlock when the live session is ready.');return this.connect();}this.assertOwnedEditsSettled();if(this.busy)throw new Error('Wait for the current cloud edit to finish.');this.busy=true;document.body.classList.add('au-cloud-busy');try{await this.engine.flush();this.engine.onStatus('Sending '+name.replaceAll('_',' ')+' to Freestyle…');await this.engine.session.action(name,args,options);this.verifyTrackAction(name,args);this.engine.onStatus('Cloud command completed; project state refreshed');}finally{this.busy=false;document.body.classList.remove('au-cloud-busy');}}
  async cloudTool(name,args){if(!this.engine.ready)return this.connect();if(this.busy)throw new Error('Wait for the current cloud edit to finish.');const projectId=this.getProject().cloud?.projectId||this.getProject().id;this.busy=true;document.body.classList.add('au-cloud-busy');try{await this.engine.flush();if((this.getProject().cloud?.projectId||this.getProject().id)!==projectId)throw new Error('The cloud project changed before the edit was sent.');await this.engine.session.call(name,{...args,project_id:projectId});if((this.getProject().cloud?.projectId||this.getProject().id)!==projectId)throw new Error('The cloud project changed while the edit was completing.');await this.engine.refresh();const actual=(this.getProject().audioClips||[]).find(c=>(c.cloudId||c.id)===args.clip_id);if(name==='set_clip_appearance'&&!actual)throw new Error('The clip is no longer present in the refreshed cloud project.');if(name==='set_clip_appearance'&&args.color!==undefined&&this.clipColor(actual)?.toLowerCase()!==args.color.toLowerCase())throw new Error('Freestyle accepted the color change, but its refreshed clip metadata does not match.');if(name==='set_clip_appearance'&&args.name!==undefined&&actual&&this.clipName(actual)!==args.name)throw new Error('Freestyle accepted the name change, but its refreshed clip metadata does not match.');this.engine.onStatus('Cloud clip appearance updated');}finally{this.busy=false;document.body.classList.remove('au-cloud-busy');}}

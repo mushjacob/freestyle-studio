@@ -106,3 +106,10 @@ OpenAPI: `https://freestyle.audio/api/v1/openapi.json`.
 If a feature needs something this contract or the public API does not offer,
 file an **Engine/API request** issue. Do not work around it
 with private or undocumented endpoints.
+
+### URLs inside an embedded view
+
+When Freestyle hosts a view in its frame, `location.origin` reads `"null"`
+(Chromium and WebKit), and `new URL(x, "null")` throws even for an absolute
+`x`. Resolve or validate URLs against the host origin (each view's
+`freestyleOrigin()`), never `location.origin`.

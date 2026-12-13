@@ -1,6 +1,6 @@
 /** Receive Freestyle's server-rendered audio. No local synthesizer or audio rendering. */
 import {CloudAudibility} from './cloud-audibility.js';
-import {nativeStereoOpusOffer,nativeFilterIceSdp,nativeAllowTailnetCandidates} from './cloud-monitor-sdp.js';
+import {nativeStereoOpusOffer,nativeFilterIceSdp,nativeAllowOverlayCandidates} from './cloud-monitor-sdp.js';
 import {hostFetch,freestyleHost} from './freestyle-host-transport.js';
 /** The host plays this engine session's audio itself (capability hostAudio): this peer stays muted
  * (control, clock and stats only), so switching views never gaps or doubles the sound. */
@@ -232,7 +232,7 @@ export class CloudMonitor extends EventTarget {
       await pc.setLocalDescription(localOffer);
       await this.waitForIce(pc,8000);
       if(generation!==this.generation)return false;
-      const offerSdp=nativeFilterIceSdp(pc.localDescription?.sdp||localOffer.sdp||offer.sdp,{allowTailnet:nativeAllowTailnetCandidates()}).sdp;
+      const offerSdp=nativeFilterIceSdp(pc.localDescription?.sdp||localOffer.sdp||offer.sdp,{allowOverlay:nativeAllowOverlayCandidates()}).sdp;
       let result,rotatedClientId=false;
       for(let attempt=0;;attempt++){
         try{
@@ -257,7 +257,7 @@ export class CloudMonitor extends EventTarget {
       if(_recovery&&!this.recoveryAllowed(_recovery))throw Object.assign(new Error('The recovering monitor context is no longer eligible.'),{name:'AbortError',code:'monitor_recovery_cancelled'});
       const answer=result.answer||(result.sdp?result:null);
       if(!answer?.sdp)throw new Error('Freestyle did not return a WebRTC audio answer.');
-      await pc.setRemoteDescription({type:answer.type||'answer',sdp:nativeFilterIceSdp(answer.sdp,{allowTailnet:nativeAllowTailnetCandidates()}).sdp});
+      await pc.setRemoteDescription({type:answer.type||'answer',sdp:nativeFilterIceSdp(answer.sdp,{allowOverlay:nativeAllowOverlayCandidates()}).sdp});
       this.adoptPeerGrant(result,generation);
       this.trickleStats={offered:true,answered:result.trickle===true,polls:0,added:0,complete:false,failures:0};
       if(result.trickle===true)this.trickleCandidates(pc,generation,requestContext).catch(()=>{});

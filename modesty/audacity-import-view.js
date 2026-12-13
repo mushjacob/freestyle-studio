@@ -3,6 +3,9 @@ import {TRACK_GUTTER_PX} from './audacity-layout.js';
 import {validateAudioFile,createCloudAudioTrack,reconcileCloudAudioImport,reconcileCloudAudioTrack} from './cloud-audio-import.js';
 import {bridgeFetch} from './freestyle-host-transport.js';
 const pendingPhases=new Set(['queued','awaiting-connection','awaiting-project','awaiting-gesture']);
+/** Sound Library row drag payload (library-browser.js soundRow). */
+const LIBRARY_SOUND_MIME='application/vegetable-library-sound';
+const isLibrarySound=event=>Array.from(event.dataTransfer?.types||[]).includes(LIBRARY_SOUND_MIME);
 const isFiles=event=>Array.from(event.dataTransfer?.types||[]).includes('Files')||Array.from(event.dataTransfer?.items||[]).some(item=>item.kind==='file');
 /** Exact duration from the file's own header (WAV/RF64 'fmt '+'data', AIFF/AIFC
  * 'COMM'); other formats use the browser's audio metadata. null when unknown. */
@@ -37,9 +40,11 @@ export class AudacityImportView{
  status(message){this.w.engine.onStatus?.(message);}
  bind(root=this.w.root){
   if(this.bound===root)return this;if(this.bound)this.destroy();this.bound=root;
-  this.dragOver=event=>{if(!isFiles(event))return;event.preventDefault();event.stopPropagation();if(event.dataTransfer)event.dataTransfer.dropEffect='copy';root.classList.add('au-file-drop');};
+  this.dragOver=event=>{if(isLibrarySound(event)&&typeof this.w.placeLibrarySound==='function'){event.preventDefault();event.stopPropagation();if(event.dataTransfer)event.dataTransfer.dropEffect='copy';root.classList.add('au-file-drop');return;}if(!isFiles(event))return;event.preventDefault();event.stopPropagation();if(event.dataTransfer)event.dataTransfer.dropEffect='copy';root.classList.add('au-file-drop');};
   this.dragLeave=event=>{if(!root.contains(event.relatedTarget))root.classList.remove('au-file-drop');};
-  this.drop=event=>{if(!isFiles(event)&&!event.dataTransfer?.files?.length)return;event.preventDefault();event.stopImmediatePropagation();root.classList.remove('au-file-drop');let target={};try{target=this.dropTarget(event);}catch{}this.importFiles(event.dataTransfer.files,{source:'drop',...target}).catch(error=>this.w.onError(error));};
+  this.drop=event=>{if(isLibrarySound(event)&&typeof this.w.placeLibrarySound==='function'){// A Sound Library row dropped on the tracks: placed on the timeline at the drop point (an audio track keeps its lane).
+  event.preventDefault();event.stopImmediatePropagation();root.classList.remove('au-file-drop');let item=null,target={};try{item=JSON.parse(event.dataTransfer.getData(LIBRARY_SOUND_MIME));}catch{}try{target=this.dropTarget(event);}catch{}if(!item?.id){this.w.onError(new Error('Choose a sound returned by the cloud library.'));return;}Promise.resolve().then(()=>this.w.placeLibrarySound(item,{startSec:target.startSec||0,laneId:target.laneId||null})).catch(error=>this.w.onError(error));return;}
+  if(!isFiles(event)&&!event.dataTransfer?.files?.length)return;event.preventDefault();event.stopImmediatePropagation();root.classList.remove('au-file-drop');let target={};try{target=this.dropTarget(event);}catch{}this.importFiles(event.dataTransfer.files,{source:'drop',...target}).catch(error=>this.w.onError(error));};
   this.resumeGesture=()=>{if(this.resumeScheduled)return;this.resumeScheduled=true;queueMicrotask(()=>{this.resumeScheduled=false;if(this.bound&&!this.blocked()&&this.records.some(record=>record.phase==='awaiting-gesture'))this.resumePending().catch(error=>this.w.onError(error));});};
   const doc=root.ownerDocument;doc.addEventListener('pointerup',this.resumeGesture,true);doc.addEventListener('pointercancel',this.resumeGesture,true);doc.defaultView.addEventListener('blur',this.resumeGesture);root.addEventListener('dragenter',this.dragOver);root.addEventListener('dragover',this.dragOver);root.addEventListener('dragleave',this.dragLeave);root.addEventListener('drop',this.drop,true);return this;
  }

@@ -8,7 +8,7 @@
  * returned canonical envelope. History entries hold before/after envelope
  * snapshots; Undo of a creation deletes the envelope.
  *
- * Modesty additions required by HANDOFF invariants: the write is captured with
+ * Modesty additions: the write is captured with
  * its idempotency key before dispatch; an ambiguous outcome locks the key and
  * may only be recovered by replaying the exact captured request; definite
  * rejections adopt the server's envelope; the acknowledgement must match the
