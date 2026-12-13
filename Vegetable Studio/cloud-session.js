@@ -1,4 +1,5 @@
 import {applyLaneRowHints,laneRowHints} from './playlist-row-hints.js';
+import {flPlaylistLayout,sortFlPatterns} from './fl-playlist-rows.js';
 import {resolvedStepPianoPattern,isStepPianoNote,stepPianoEventId,retiredStepKey,retireSampleStep,retiredSampleStep} from './step-piano.js';
 /** Authoritative Freestyle cloud DAW session; no local instruments or audio rendering. */
 import {patternLengthBeats} from './pattern-preview.js';
@@ -479,7 +480,8 @@ export function normalizeCloudProject(project,state={},context={}) {
     channels.push({id:runtimeId,laneId:live.db_track_id || live.label,cloudTrackId:live.db_track_id || live.label,engineTrackId:live.id,name:live.label || `Track ${live.id}`,cloudName:live.label,type:live.kind || 'cloud',volume:numeric(live.gain,1),pan:numeric(live.pan,0),mute:!!live.muted,solo:!!live.soloed,effects:{},plugins:array(live.plugins),cloudRaw:live});
   }
   const laneChannels=channels.slice();
-  const sourcePatterns=array(state.patterns?.patterns || state.patterns).length ? array(state.patterns?.patterns || state.patterns) : array(project.patterns);
+  // FL projects list patterns in FL's numbering (Pattern 1, 2, 3...), as FL's pattern picker does.
+  const sourcePatterns=sortFlPatterns(array(state.patterns?.patterns || state.patterns).length ? array(state.patterns?.patterns || state.patterns) : array(project.patterns),project);
   assertCompleteCanonicalData(sourcePatterns);
   const prepared=sourcePatterns.map((entry,index)=>{const dto=assertCompletePattern(entry),content=patternContent(entry),id=String(entry.id??dto.id??entry.pattern_id??`cloud-pattern-${index}`),seen=new Set();for(const source of content.sources){const key=String(source.id);if(!key||seen.has(key))throw new Error('Freestyle returned duplicate or empty source identities within a pattern. Reload its canonical sources before editing.');seen.add(key);}return{entry,dto,content,id};});
   const owners=new Map(),reserved=new Set(channels.map(channel=>channel.id)),channelIds=new Map();
@@ -511,22 +513,29 @@ export function normalizeCloudProject(project,state={},context={}) {
   // which lanes currently hold clips or on placement displayOrder hints, so a
   // Delete/Undo, clone or move cannot reorder rows or shift other clips.
   const hosted=new Set([...placements.map(placement=>placement.laneId || placement.lane_id),...takes.map(take=>take.laneId)].filter(Boolean));
-  const rowLanes=lanes.map((lane,index)=>({lane,index})).filter(({lane})=>lane&&typeof lane.id==='string'&&lane.id&&(['audio','vocal','instrument'].includes(lane.kind)||hosted.has(lane.id))).sort((a,b)=>{const x=Number(a.lane.order),y=Number(b.lane.order),ax=Number.isFinite(x)?x:Infinity,by=Number.isFinite(y)?y:Infinity;return ax===by?a.index-b.index:ax-by;});
-  const orderedLaneIds=rowLanes.map(({lane})=>lane.id);
+  // An FL-shaped project has FL's own Playlist tracks: row N is FL's Track N+1, empty tracks included, and
+  // lanes that are only FL channels (Channel Rack / mixer identities) are not rows.
+  const flLayout=flPlaylistLayout(project);
+  const rowLanes=flLayout?[]:lanes.map((lane,index)=>({lane,index})).filter(({lane})=>lane&&typeof lane.id==='string'&&lane.id&&(['audio','vocal','instrument'].includes(lane.kind)||hosted.has(lane.id))).sort((a,b)=>{const x=Number(a.lane.order),y=Number(b.lane.order),ax=Number.isFinite(x)?x:Infinity,by=Number.isFinite(y)?y:Infinity;return ax===by?a.index-b.index:ax-by;});
+  const orderedLaneIds=flLayout?[...flLayout.rows]:rowLanes.map(({lane})=>lane.id);
+  if(flLayout)for(const lane of lanes)if(typeof lane?.id==='string'&&lane.id&&!flLayout.laneTrack.has(lane.id)&&!flLayout.channelLanes.has(lane.id)&&['audio','vocal','instrument'].includes(lane.kind)&&!orderedLaneIds.includes(lane.id))orderedLaneIds.push(lane.id);
   // A clip on a saved lane of another kind (or a lane missing from the read)
   // still gets a stable row, after the ordered lanes, in first-seen order.
-  for(const laneId of [...placements.map(placement=>placement.laneId || placement.lane_id),...takes.map(take=>take.laneId)])if(laneId&&!orderedLaneIds.includes(laneId))orderedLaneIds.push(laneId);
+  for(const laneId of [...placements.map(placement=>placement.laneId || placement.lane_id),...takes.map(take=>take.laneId)])if(laneId&&!orderedLaneIds.includes(laneId)&&!flLayout?.laneTrack.has(laneId))orderedLaneIds.push(laneId);
   // A lane the client created by dropping onto an empty row keeps that row
   // (presentation-only hint; nothing is written back).
-  const timelineLaneIds=applyLaneRowHints(orderedLaneIds,laneRowHints(context.projectId || project.id));
-  const clips=placements.map((placement,index)=>{const laneId=placement.laneId || placement.lane_id,track=Math.max(0,timelineLaneIds.indexOf(laneId)),duration=numeric(placement.durationMs ?? placement.duration_ms,2000),window=numeric(placement.windowMs,0),totalMs=window>0?window:Math.max(50,duration*Math.max(1,numeric(placement.repeatCount,1))-Math.max(0,numeric(placement.offsetMs,0)));return {id:String(placement.id || placement.placement_id || `placement-${index}`),cloudId:placement.id || placement.placement_id,patternId:String(placement.patternId || placement.pattern_id),name:placement.name,start:numeric(placement.startMs ?? placement.start_ms)/1000*bpm/60,length:totalMs/1000*bpm/60,track,laneId,cloudTrackIndex:track,cloudRaw:placement};});
-  const audioClips=takes.map(take=>normalizeCloudAudioClip(take,state,bpm,Math.max(0,timelineLaneIds.indexOf(take.laneId))));
-  const trackNames=Object.fromEntries(timelineLaneIds.flatMap((laneId,index)=>{if(!laneId)return [];const lane=lanes.find(l=>l.id===laneId),placement=placements.find(p=>(p.laneId || p.lane_id)===laneId);return [[index,lane?.name || placement?.laneName || placement?.name || `Track ${index+1}`]];}));
+  // FL tracks are fixed by FL; row hints only place lanes the client created that FL has not numbered yet.
+  const rowHints=laneRowHints(context.projectId || project.id);if(flLayout)for(const laneId of [...rowHints.keys()])if(flLayout.laneTrack.has(laneId))rowHints.delete(laneId);
+  const timelineLaneIds=applyLaneRowHints(orderedLaneIds,rowHints);
+  const rowOf=laneId=>{const at=timelineLaneIds.indexOf(laneId);return at>=0?at:flLayout?.laneTrack.get(laneId)??-1;};
+  const clips=placements.map((placement,index)=>{const laneId=placement.laneId || placement.lane_id,track=Math.max(0,rowOf(laneId)),duration=numeric(placement.durationMs ?? placement.duration_ms,2000),window=numeric(placement.windowMs,0),totalMs=window>0?window:Math.max(50,duration*Math.max(1,numeric(placement.repeatCount,1))-Math.max(0,numeric(placement.offsetMs,0)));return {id:String(placement.id || placement.placement_id || `placement-${index}`),cloudId:placement.id || placement.placement_id,patternId:String(placement.patternId || placement.pattern_id),name:placement.name,start:numeric(placement.startMs ?? placement.start_ms)/1000*bpm/60,length:totalMs/1000*bpm/60,track,laneId,cloudTrackIndex:track,cloudRaw:placement};});
+  const audioClips=takes.map(take=>normalizeCloudAudioClip(take,state,bpm,Math.max(0,rowOf(take.laneId))));
+  const trackNames=Object.fromEntries(timelineLaneIds.flatMap((laneId,index)=>{if(flLayout?.names[index])return [[index,flLayout.names[index]]];if(!laneId)return [];const lane=lanes.find(l=>l.id===laneId),placement=placements.find(p=>(p.laneId || p.lane_id)===laneId);return [[index,lane?.name || placement?.laneName || placement?.name || `Track ${index+1}`]];}));
   // A placement's mute is independent of its lane's M switch. Muting every
   // clip on a lane must not synthesize a lane mute or a later lane write.
   const mutedTracks=timelineLaneIds.flatMap((laneId,index)=>laneId&&lanes.find(l=>l.id===laneId)?.muted?[index]:[]);
   const master=array(state.buses?.buses).find(b=>b.bus_id==='master'||b.id==='master');
-  return {id:project.id || context.projectId,title:project.title || 'Freestyle project',name:project.title || 'Freestyle project',bpm,master:numeric(studioApi?project.masterGain:master?.gain,1),channels,patterns,clips,audioClips,trackNames,mutedTracks,selectedPattern:patterns[0]?.id || '',loop:!!state.transport?.loop_enabled,metronome:!!state.transport?.metronome,cloud:{projectId:context.projectId || project.id,trackId:context.trackId,studioUrl:project.studioUrl || project.projectUrl,patternLaneId:placements[0]?.laneId || placements[0]?.lane_id || lanes.find(l=>l.kind==='pattern')?.id,timelineLaneIds,rawProject:project,rawState:state,warnings:[]}};
+  return {id:project.id || context.projectId,title:project.title || 'Freestyle project',name:project.title || 'Freestyle project',bpm,master:numeric(studioApi?project.masterGain:master?.gain,1),channels,patterns,clips,audioClips,trackNames,...(flLayout?{trackColors:{...flLayout.colors}}:{}),mutedTracks,selectedPattern:patterns[0]?.id || '',loop:!!state.transport?.loop_enabled,metronome:!!state.transport?.metronome,cloud:{projectId:context.projectId || project.id,trackId:context.trackId,studioUrl:project.studioUrl || project.projectUrl,patternLaneId:placements[0]?.laneId || placements[0]?.lane_id || lanes.find(l=>l.kind==='pattern')?.id,timelineLaneIds,rawProject:project,rawState:state,warnings:[]}};
 }
 /** Rebuild a complete saved REST snapshot without treating an old transport
  * payload, saved gain, or lane UUID as a fresh native engine observation. */

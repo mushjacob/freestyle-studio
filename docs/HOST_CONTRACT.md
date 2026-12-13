@@ -34,11 +34,53 @@ Freestyle) or `globalThis.__freestyleStudioHost` (standalone). See
 | `getDawBaseUrl(projectId)` | Engine origin for the project's monitor |
 | `getTurnCredentials({forceRefresh})` | TURN credentials for the WebRTC peer |
 | `ensureEngineSession()` | Make sure the project's engine session is open |
-| `waitForIceGathering(pc)` | ICE gathering policy (first relay candidate, bounded wait) |
+| `waitForIceGathering(pc, {signal})` | Promise resolved when an offer may be sent: Freestyle Studio's desktop policy (first relay candidate / `complete` / 4 s cap / 2.5 s exit when no candidate at all). Use it instead of waiting for `complete` (~8 s). |
 | `openProject(id)` | Switch project; emits `project` |
 | `showProjectPicker()` | Standalone project picker |
 | `requestView(id)` | Ask Freestyle to switch views (standalone: `false`) |
 | `on(event, fn)` | Subscribe; returns an unsubscribe function. Events include `project`. |
+| `dawRoom` | The open project's live DAW room as a browser member (below). Lazy: no request and no socket until `join()`. |
+| `audio` | Inside Freestyle, when `capabilities.hostAudioMute` is `true`: `setMuted(bool)` (returns the state applied; `true` is ignored while your view is hidden), `isMuted()`, and the `audio:muted` event `{muted, reason}`. It silences the host's engine output while you play the DAW mirror. The host restores it on its own on a view or project change, on `dawRoom.leave()`, or when no DAW member is left. Vegetable Studio mutes it only while FL's stream plays on screen; when hidden (`view` event) it silences the mirror instead. Standalone: absent. |
+
+## Live DAW room: `dawRoom`
+
+A view joins the project's `daw-sync` room (where Freestyle for Mac members' DAWs are) as a member with no DAW, to
+see who is there and to signal a WebRTC peer to a desktop member (the DAW mirror; media is peer to peer, the server
+relays signalling only).
+
+```js
+host.dawRoom = {
+  available,                      // boolean getter: a project is open, signed in, WebSocket exists
+  join(),                         // Promise<{peerId, role, peers, iceServers, iceExpiresAt, code}>
+  leave(),                        // closes the socket; presence listeners get []
+  onPresence(cb),                 // cb(peers) on every roster change -> unsubscribe
+  sendSignal(to, data),           // {"type":"signal","to","data"}; false when not joined
+  onSignal(cb),                   // cb(from, data) -> unsubscribe
+  iceServers(), peers(), onState(cb)  // latest TURN servers (auto-refreshed), roster, {joined, ...}
+}
+```
+
+- `join()` POSTs `/api/v1/realtime/daw-sync-sessions {project_id, origin}`, opens
+  `wss://<Freestyle origin>/api/ws/daw-sync?ticket=<socket_ticket>` (the ticket is single-use, lasts 60 s and is
+  bound to the page origin; loopback is allowed) and sends
+  `{"type":"join","room":<code>,"peerId":"web-<device>","daw":"Freestyle Studio","dawConnected":false}`. It resolves
+  on `welcome`; an `error` before it (e.g. `project_access_denied`, `origin_mismatch`) or a refused POST (`404`,
+  `403`) rejects with `error.code`.
+- `peers[]` entries are the room's presence: `id`, `name`, `role` (`owner`/`editor`/`viewer`), `daw`,
+  `dawConnected`, and when sent `liveEdits`, `unsynced`, `media`, `file`.
+- `iceServers` are the room's TURN credentials, valid in the browser (`new RTCPeerConnection({iceServers})`);
+  refreshed before `iceExpiresAt`.
+- `data` is relayed untouched; the DAW mirror uses `{"mirror": {...}}` and live notes `{"notes": {...}}`.
+- Never send edits through the room: Studio data and edits stay on the Studio API. A viewer's `ops` / `snapshot` /
+  `transport` / `status.file` are refused with `editor_required`.
+- A dropped socket reconnects with a fresh ticket (1 s doubling to 15 s); switching project or unloading the view
+  leaves the room.
+- Inside Freestyle there is one membership per tab, shared with the host itself (it joins while a desktop DAW member
+  is live): a view's `join()` resolves with that membership and its `leave()` only drops the view's hold, so presence
+  may already be flowing before a view calls `join()`.
+- Standalone (`daw-room-client.js`): the ticket POST goes through the bridge (`/fs/api/v1/...`), the socket opens
+  directly from the page to the Freestyle origin that `/api/status` names (`freestyleOrigin`); the bridge never
+  relays the socket. The page pings every 5 s and asks for fresh ICE (`{"type":"ice"}`) a minute before it expires.
 
 ## Standalone mapping onto the public API
 
@@ -53,6 +95,7 @@ Freestyle) or `globalThis.__freestyleStudioHost` (standalone). See
 | TURN refresh | `GET /api/v1/realtime/turn-credentials` |
 | Server push (other people's edits) | Interactive-session WebSocket, ticket bound to the page origin |
 | Close the peer on exit | `DELETE /api/v1/projects/{id}/monitor?client_id=...` |
+| Live DAW room (`dawRoom`) | `POST /api/v1/realtime/daw-sync-sessions {project_id, origin}`, then the page's own `wss://<origin>/api/ws/daw-sync?ticket=...` |
 
 Public references: [Studio API v1](https://freestyle.audio/docs/studio-api.html) ·
 [Realtime: sessions & audio](https://freestyle.audio/docs/realtime.html) ·

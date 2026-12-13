@@ -53,6 +53,8 @@ export class MixerStripView{
  status(error){try{this.onStatus(error instanceof Error?error.message:String(error));}catch{}}
  scope(){const scope=clone(this.getScope());if(!record(scope)||!Object.keys(scope).length)throw new Error('The mixer project scope is unavailable.');return scope;}
  rows(){const model=this.getModel();return Array.isArray(model?.rows)?model.rows:[];}
+ /** The rows drawn as strips: FL-shaped projects leave out lanes FL routes to Master (see mixer-model markFlInserts). */
+ shownRows(){return this.rows().filter(row=>!row.flHidden);}
  currentRow(key){const matches=this.rows().filter(row=>row.key===key);return matches.length===1?matches[0]:null;}
  position(gain){const result=this.levelScale?this.levelScale.toPosition(gain):gain;if(!finite(result))throw new Error('Mixer fader position is unavailable.');return result;}
  gain(input){try{const position=value(input),bounds=input._mixerUIBounds;if(position===null||!bounds||position<bounds.min||position>bounds.max)return null;const result=this.levelScale?this.levelScale.toGain(position):position;return finite(result)?result:null;}catch{return null;}}
@@ -117,11 +119,24 @@ export class MixerStripView{
  /** FL: M/S on one of several selected strips applies to every selected lane, as one step. */
  groupRows(row,control){if(typeof this.onToggleMany!=='function')return null;const keys=this.selectedKeys();if(keys.length<2||!keys.includes(row.key))return null;const rows=keys.map(key=>this.currentRow(key)).filter(item=>item?.kind==='lane'&&this.enabled(item,control));return rows.length>1&&rows.some(item=>item.key===row.key)?rows:null;}
  render(){
-  if(this.destroyed)return;this.cancel();for(const knob of this.panKnobs)knob.destroy();this.panKnobs=[];this.typeControls=[];const model=this.getModel(),rows=Array.isArray(model?.rows)?model.rows.slice().sort((a,b)=>Number(b.kind==='bus'&&b.id==='master')-Number(a.kind==='bus'&&a.id==='master')):[],document=this.document,fragment=document.createDocumentFragment();let renderScope=null,insertOrdinal=0;try{renderScope=this.scope();}catch{}
+  if(this.destroyed)return;this.cancel();for(const knob of this.panKnobs)knob.destroy();this.panKnobs=[];this.typeControls=[];const model=this.getModel(),flMode=Array.isArray(model?.rows)&&model.rows.some(row=>row.fl||row.flHidden),insertRank=row=>row.kind==='bus'&&row.id==='master'?-1:Number.isSafeInteger(row.fl?.insert)?row.fl.insert:Infinity,rows=Array.isArray(model?.rows)?model.rows.filter(row=>!row.flHidden).map((row,index)=>({row,index})).sort((a,b)=>Number(b.row.kind==='bus'&&b.row.id==='master')-Number(a.row.kind==='bus'&&a.row.id==='master')||(flMode?insertRank(a.row)-insertRank(b.row):0)||a.index-b.index).map(item=>item.row):[],document=this.document,fragment=document.createDocumentFragment();let renderScope=null,insertOrdinal=0;try{renderScope=this.scope();}catch{}
+  // FL bank: an unassigned insert is drawn as an inert placeholder strip.
+  const placeholder=ordinal=>{
+   // FL draws an unassigned insert like any other (LED, pan knob, fader, arrow); here every part is a plain shape: no control, no target.
+   const strip=append(document,fragment,'div','mixer-strip placeholder');strip.setAttribute('aria-hidden','true');strip.inert=true;strip.dataset.placeholder=String(ordinal);strip.title=`Insert ${ordinal} (unassigned)`;
+   // QA round 24: the SAME elements real strips use (so brightness, knob pointer, fader cap
+   // at unity and tick scale match exactly), but inert: a disabled, untabbable range shape
+   // inside an inert, aria-hidden strip with no listeners and no mixer target.
+   append(document,strip,'div','strip-number',String(ordinal));append(document,strip,'div','strip-name',`Insert ${ordinal}`);const group=append(document,strip,'div','meter-and-fader');append(document,group,'div','meter');const track=append(document,group,'div','fader-track'),shape=append(document,track,'input');shape.type='range';shape.disabled=true;shape.tabIndex=-1;shape.className='placeholder-fader';
+   try{this.applyUIBounds(shape,this.uiBounds({min:0,max:4,step:.01},1));shape.value=String(this.position(1));}catch{shape.style.visibility='hidden';}
+   const scale=append(document,track,'span','fader-scale');scale.setAttribute('aria-hidden','true');shape._mixerScale=scale;shape._mixerScaleLabels=false;try{this.renderLevelScale(shape);}catch{}
+   append(document,strip,'span','placeholder-led');append(document,strip,'span','small-knob placeholder-knob');const route=append(document,strip,'div','strip-route','▲');route.dataset.state='idle';
+  };
   if(!rows.length){const message=append(document,fragment,'div','mixer-empty','No persisted mixer lanes or buses are available.');message.setAttribute('role','status');this.element.replaceChildren(fragment);return;}
   for(const row of rows){
+   if(flMode&&Number.isSafeInteger(row.fl?.insert))while(insertOrdinal+1<row.fl.insert)placeholder(++insertOrdinal);
    const strip=append(document,fragment,'div',`mixer-strip${row.kind==='bus'&&row.id==='master'?' master':''}`);strip.dataset.mixerRow=row.key;strip.dataset.mixer=row.id;strip.dataset.mixerKind=row.kind;strip.tabIndex=0;strip.setAttribute('role','group');strip.setAttribute('aria-label',`${row.name||row.id} ${row.kind}`);
-   const masterStrip=row.kind==='bus'&&row.id==='master',ordinal=masterStrip?null:++insertOrdinal,number=append(document,strip,'div','strip-number',masterStrip?'M':String(ordinal));number.title=masterStrip?'Master output':`Mixer insert ${ordinal} · ${row.kind}`;const name=append(document,strip,'div','strip-name',row.name||row.id);name.title=`${row.kind}: ${row.id}`;
+   const masterStrip=row.kind==='bus'&&row.id==='master',ordinal=masterStrip?null:flMode&&Number.isSafeInteger(row.fl?.insert)?(insertOrdinal=Math.max(insertOrdinal,row.fl.insert),row.fl.insert):++insertOrdinal,number=append(document,strip,'div','strip-number',masterStrip?'M':String(ordinal));number.title=masterStrip?'Master output':`Mixer insert ${ordinal} · ${row.kind}`;const name=append(document,strip,'div','strip-name',row.fl?.name||row.name||row.id);name.title=`${row.kind}: ${row.id}`;
    strip.addEventListener('click',event=>{if(event.target.closest('input,button'))return;this.select(row,{toggle:event.ctrlKey||event.metaKey,range:event.shiftKey});});strip.addEventListener('keydown',event=>{if(event.target===strip&&event.key==='Enter'){event.preventDefault();this.select(row);}});
    const group=append(document,strip,'div','meter-and-fader'),meter=append(document,group,'div','meter'),fill=append(document,meter,'div','meter-fill'),bound=row.runtime?.status==='bound'&&(row.kind==='bus'?typeof row.id==='string'&&row.id.length>0:row.kind==='lane'&&Number.isInteger(row.runtime.trackId)&&row.runtime.trackId>=0),meterKnown=bound&&row.meter?.known===true&&finite(row.meter.value)&&row.meter.value>=0;
    if(typeof this.getMeter==='function'){let reading=null;try{reading=this.getMeter(row);}catch{}paintMixerMeter(meter,fill,row,reading);}
@@ -158,17 +173,7 @@ export class MixerStripView{
    const route=append(document,strip,'div','strip-route');route.setAttribute('aria-hidden','true');const output=masterStrip?null:row.kind==='bus'?'master':row.output?.runtime?.id??row.output?.persisted?.id??null;if(output!=null)route.dataset.output=output;route.dataset.routeKind=masterStrip?'master':row.kind;if(this.onStripRendered)try{this.onStripRendered(strip,row);}catch(error){this.status(error);}
   }
   // FL 2026 strip bank: inserts up to 16 shown as inert placeholders (nothing is routed there).
-  for(let ordinal=insertOrdinal+1;ordinal<=MIXER_BANK_SIZE;ordinal++){
-   // FL draws an unassigned insert like any other (LED, pan knob, fader, arrow); here every part is a plain shape: no control, no target.
-   const strip=append(document,fragment,'div','mixer-strip placeholder');strip.setAttribute('aria-hidden','true');strip.inert=true;strip.dataset.placeholder=String(ordinal);strip.title=`Insert ${ordinal} (unassigned)`;
-   // QA round 24: the SAME elements real strips use (so brightness, knob pointer, fader cap
-   // at unity and tick scale match exactly), but inert: a disabled, untabbable range shape
-   // inside an inert, aria-hidden strip with no listeners and no mixer target.
-   append(document,strip,'div','strip-number',String(ordinal));append(document,strip,'div','strip-name',`Insert ${ordinal}`);const group=append(document,strip,'div','meter-and-fader');append(document,group,'div','meter');const track=append(document,group,'div','fader-track'),shape=append(document,track,'input');shape.type='range';shape.disabled=true;shape.tabIndex=-1;shape.className='placeholder-fader';
-   try{this.applyUIBounds(shape,this.uiBounds({min:0,max:4,step:.01},1));shape.value=String(this.position(1));}catch{shape.style.visibility='hidden';}
-   const scale=append(document,track,'span','fader-scale');scale.setAttribute('aria-hidden','true');shape._mixerScale=scale;shape._mixerScaleLabels=false;try{this.renderLevelScale(shape);}catch{}
-   append(document,strip,'span','placeholder-led');append(document,strip,'span','small-knob placeholder-knob');const route=append(document,strip,'div','strip-route','▲');route.dataset.state='idle';
-  }
+  for(let ordinal=insertOrdinal+1;ordinal<=MIXER_BANK_SIZE;ordinal++)placeholder(ordinal);
   // FL's big left "C" column: the master output peak meter with its dB scale.
   const master=rows.find(row=>row.kind==='bus'&&row.id==='master');
   if(master){const peak=document.createElement('div');peak.className='mixer-peak';peak.dataset.mixerPeak=master.key;append(document,peak,'div','strip-number','C').title='Master output peak';const meter=append(document,peak,'div','meter mixer-peak-meter'),fill=append(document,meter,'div','meter-fill'),scale=append(document,peak,'div','mixer-peak-scale');scale.setAttribute('aria-hidden','true');for(const label of PEAK_SCALE)append(document,scale,'span','',label);
@@ -231,7 +236,7 @@ export class MixerStripView{
   * model. Returns false when the strips no longer match the model (caller re-renders).
   * Keeping the DOM stable means a press can never land on a node being replaced. */
  syncControls(){
-  if(this.destroyed)return false;let scope=null;try{scope=this.scope();}catch{}const model=this.getModel(),rows=Array.isArray(model?.rows)?model.rows:[],strips=[...this.element.querySelectorAll('[data-mixer-row]')];
+  if(this.destroyed)return false;let scope=null;try{scope=this.scope();}catch{}const model=this.getModel(),rows=Array.isArray(model?.rows)?model.rows.filter(row=>!row.flHidden):[],strips=[...this.element.querySelectorAll('[data-mixer-row]')];
   if(!same(scope,this.renderedScope)||strips.length!==rows.length||strips.some(strip=>!rows.some(row=>row.key===strip.dataset.mixerRow)))return false;
   for(const strip of strips){const row=rows.find(item=>item.key===strip.dataset.mixerRow);
    for(const control of ['mute','solo']){const button=strip.querySelector(`.strip-controls button.${control}`);if(button)this.paintToggle(button,row,control,scope);}

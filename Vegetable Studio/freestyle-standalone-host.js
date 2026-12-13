@@ -10,7 +10,9 @@
 //                      the mozart-control / mozart-editor data channels exactly
 //                      like the Freestyle Studio, and engine_clock is pushed.
 //   * push          -> interactive-session WebSocket (ticket bound to this origin).
+//   * dawRoom       -> the project's live DAW room (daw-room-client.js): ticket through the bridge, socket from the page.
 // Inside Freestyle (a parent host exists) this module does nothing.
+import {createDawRoom} from './daw-room-client.js';
 const VIEW_ID = 'vegetable-studio';
 const APP_NAME = 'Vegetable Studio';
 
@@ -159,6 +161,20 @@ function install() {
     });
   }
 
+  // The live DAW room (DAW mirror): lazy, nothing happens until a view calls join().
+  const dawRoom = createDawRoom({
+    apiFetch,
+    getProjectId: () => String(state.project?.id || ''),
+    deviceId: () => deviceId,
+    pageOrigin: () => location.origin,
+    freestyleOrigin: async () => {
+      if (state.status?.freestyleOrigin) return state.status.freestyleOrigin;
+      const status = await fetch('/api/status').then((r) => r.json()).catch(() => null);
+      return status?.freestyleOrigin || 'https://freestyle.audio';
+    },
+    log: (...args) => console.warn('[standalone-host]', ...args),
+  });
+
   async function openProject(projectId) {
     const id = String(projectId || '');
     if (!id) return false;
@@ -167,6 +183,7 @@ function install() {
     openMonitor(id).catch(() => null);
     const project = await apiJson('GET', `/api/v1/projects/${encodeURIComponent(id)}`).catch(() => null);
     if (!project) return false;
+    if (state.project?.id && state.project.id !== (project.id || id)) dawRoom.reset();
     state.project = { ...project, id: project.id || id };
     try { await fetch('/api/workspace', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: id, trackId: '' }) }); } catch { /* best effort */ }
     hideOverlay();
@@ -196,6 +213,7 @@ function install() {
     requestView: () => false,
     openProject,
     showProjectPicker: () => showPicker(),
+    dawRoom,
     on(event, fn) { if (!listeners.has(event)) listeners.set(event, new Set()); listeners.get(event).add(fn); return () => listeners.get(event)?.delete(fn); },
   });
   Object.defineProperty(globalThis, '__freestyleStudioHost', { value: host, configurable: true });
