@@ -1,6 +1,7 @@
 /** Choose a source configuration for an empty score, never another score's
  * identity or events. Project rack projection remains the binding authority.
  */
+import {flSourceRef} from './fl-channel-ref.js';
 const record=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const text=value=>typeof value==='string'&&value.length>0&&value.trim()===value;
 const sourceId=value=>text(value)||typeof value==='number'&&Number.isFinite(value);
@@ -28,9 +29,30 @@ function bindingOf(source){
  }else fail('This channel has no supported explicit instrument binding.');
  return Object.fromEntries(fields.map(key=>[key,clone(source[key])]));
 }
+/** An FL channel (`binding.kind === 'fl-channel'`): FL keeps one channel for the whole project, so its score in a
+ * new pattern takes the channel's source from another pattern as it is (FL identity included). A plug-in channel no
+ * pattern uses yet gets a source that carries only its FL identity; Freestyle binds it to the channel's lane. */
+function flChannelTemplate(model){
+ const channel=model.binding.channel;
+ if(!Number.isSafeInteger(channel)||channel<0||channel>9999)fail('Reload this channel: its FL channel number is missing.');
+ if(model.current&&model.current.status!=='missing')fail('This channel already has a score or an ambiguous membership in this pattern.');
+ const name=typeof model.fl?.name==='string'&&model.fl.name.trim()?model.fl.name:typeof model.name==='string'&&model.name.trim()?model.name:null;
+ const group=typeof model.fl?.group==='string'&&model.fl.group.trim()?model.fl.group:null;
+ for(const member of model.memberships){
+  if(!record(member)||!record(member.source)||!sourceId(member.source.id))continue;
+  const ref=flSourceRef(member.source);if(!ref||ref.channel!==channel)continue;
+  if(member.source.kind!=='sample'&&member.source.kind!=='plugin')continue;
+  const {id,...configuration}=member.source;canonical(configuration);
+  if(!text(configuration.rackId))configuration.rackId=`fl:${channel}`;
+  return clone(configuration);
+ }
+ if(model.kind==='plugin')return{kind:'plugin',rackId:`fl:${channel}`,dawRef:{daw:'fl',channel,...name?{name}:{},...group?{group}:{}},...name?{name}:{}};
+ fail('This FL channel has no sound in Freestyle yet. Add a step or a note to it in FL Studio first.');
+}
 function template(row){
  const model=row?.model??row;
  if(!record(model)||!record(model.binding)||!Array.isArray(model.memberships))fail('This channel needs its original instrument binding before it can be used.');
+ if(model.binding.kind==='fl-channel')return flChannelTemplate(model);
  if(model.current&&model.current.status!=='missing')fail('This channel already has a score or an ambiguous membership in this pattern.');
  if(!Array.isArray(model.diagnostics??[]))fail('Reload the channel binding diagnostics before adding its score.');
  if((model.diagnostics??[]).some(item=>/binding_(?:conflict|incomplete)$/.test(item?.code??'')||item?.code==='rack_membership_ambiguous'))fail('Reload this channel: its instrument binding is incomplete or conflicting.');

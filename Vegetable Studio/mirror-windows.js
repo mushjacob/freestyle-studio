@@ -24,7 +24,16 @@ export function inputMessage(windowId,event,point){
  }
 }
 
+/** What the browser says in place of a plug-in window it must not show. */
+export const WINDOW_UNAVAILABLE="This plug-in's window isn't available in the browser";
+/** Whether a `windows` entry is the plug-in's own picture: `scope: "window"` (its own detached window) or
+ *  `scope: "crop"` (cut out of FL's window). An entry without `scope` comes from a desktop that streams FL's whole
+ *  window, so its video is never shown. */
+export const ownPicture=info=>info?.scope==='window'||info?.scope==='crop';
+
 /** Keeps streamed windows in step with `windows` lists and video tracks.
+ *  Only an entry that is the plug-in's own picture (`ownPicture`) gets a video; any other gets a window that says
+ *  it isn't available in the browser and sends no input.
  *  `openWindow({id, title, w, h, track, interactive, onInput, onClose})` builds a window and returns
  *  `{setTrack(track), setTitle(title), close()}`; `send(message)` sends JSON on `mirror`. */
 export class MirrorWindows{
@@ -32,17 +41,21 @@ export class MirrorWindows{
   if(typeof openWindow!=='function'||typeof send!=='function')throw new TypeError('Mirror windows need openWindow and send.');
   Object.assign(this,{openWindow,send,isViewer});this.tracks=new Map();this.windows=new Map();this.list=[];
  }
- track({mid,track}){if(mid==null||!track)return;this.tracks.set(String(mid),track);for(const [id,entry] of this.windows)if(String(entry.info.mid)===String(mid))entry.view.setTrack?.(track);track.addEventListener?.('ended',()=>{if(this.tracks.get(String(mid))===track)this.tracks.delete(String(mid));});}
+ track({mid,track}){if(mid==null||!track)return;this.tracks.set(String(mid),track);for(const [id,entry] of this.windows)if(entry.own&&String(entry.info.mid)===String(mid))entry.view.setTrack?.(track);track.addEventListener?.('ended',()=>{if(this.tracks.get(String(mid))===track)this.tracks.delete(String(mid));});}
  update(list){
   this.list=Array.isArray(list)?list.filter(w=>w&&w.id!=null):[];
   const seen=new Set();
   for(const info of this.list){
    const id=String(info.id);seen.add(id);const existing=this.windows.get(id),track=this.tracks.get(String(info.mid))||null;
-   if(existing){existing.info=info;existing.view.setTitle?.(info.title||'Plug-in');if(track)existing.view.setTrack?.(track);continue;}
+   const own=ownPicture(info);
+   // The same window changing between its own picture and not: build it again, never reuse the video.
+   if(existing&&existing.own!==own){this.windows.delete(id);existing.replaced=true;try{existing.view.close?.();}catch{}}
+   else if(existing){existing.info=info;existing.view.setTitle?.(info.title||'Plug-in');if(track&&own)existing.view.setTrack?.(track);continue;}
+   if(!own){const entry={info,own:false,view:null};entry.view=this.openWindow({id,title:info.title||'Plug-in',w:info.w,h:info.h,track:null,interactive:false,unavailable:WINDOW_UNAVAILABLE,onInput:()=>{},onClose:()=>{if(!entry.replaced&&this.windows.get(id)===entry)this.windows.delete(id);}});if(entry.view)this.windows.set(id,entry);continue;}
    const view=this.openWindow({id,title:info.title||'Plug-in',w:info.w,h:info.h,track,interactive:!this.isViewer(),
     onInput:message=>{if(!this.isViewer())this.send({t:'input',...message,window:info.id});},
-    onClose:()=>{this.windows.delete(id);if(!this.isViewer())this.send({t:'close',window:info.id});}});
-   if(view)this.windows.set(id,{info,view});
+    onClose:()=>{if(this.windows.get(id)?.view!==view)return;this.windows.delete(id);if(!this.isViewer())this.send({t:'close',window:info.id});}});
+   if(view)this.windows.set(id,{info,view,own:true});
   }
   for(const [id,entry] of [...this.windows])if(!seen.has(id)){this.windows.delete(id);try{entry.view.close?.();}catch{}}
  }
@@ -52,7 +65,16 @@ export class MirrorWindows{
 }
 
 /** Builds one streamed plug-in window as a modeless dialog with Vegetable's FL wrapper chrome. */
-export function createVideoWindow({id,title,w,h,track,interactive,onInput,onClose},{dialog,decorate,document:doc=globalThis.document,requestAnimationFrame:raf=fn=>globalThis.requestAnimationFrame(fn)}){
+export function createVideoWindow({id,title,w,h,track,interactive,unavailable=null,onInput,onClose},{dialog,decorate,document:doc=globalThis.document,requestAnimationFrame:raf=fn=>globalThis.requestAnimationFrame(fn)}){
+ if(unavailable){
+  // No video element at all: nothing of FL's window can end up on screen.
+  const d=dialog(title,'<p class="mirror-plugin-unavailable"></p>',{modeless:true,className:'mirror-plugin-window'});
+  d.dataset.mirrorWindow=String(id);d.dataset.mirrorUnavailable='1';{const note=d.querySelector('.mirror-plugin-unavailable');note.textContent=`${unavailable}.`;note.style.cssText='margin:0;padding:18px 16px;max-width:340px';}
+  try{decorate?.(d,{name:title});}catch{}
+  let closed=false;d.addEventListener('close',()=>{if(!closed){closed=true;onClose?.();}d.remove();});
+  if(!d.open)try{d.show();}catch{}
+  return {element:d,video:null,setTrack(){},setTitle(){},close:()=>{if(closed)return;closed=true;try{d.close();}catch{}d.remove();}};
+ }
  const d=dialog(title,'<div class="mirror-plugin-video"><video autoplay playsinline muted></video><p class="mirror-plugin-wait">Waiting for the window picture…</p></div>',{modeless:true,className:'mirror-plugin-window'});
  d.dataset.mirrorWindow=String(id);
  try{decorate?.(d,{name:title});}catch{}

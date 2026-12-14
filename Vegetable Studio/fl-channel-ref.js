@@ -44,6 +44,20 @@ export function flSourceRef(source,patternDto){
  * the track's name, not the channel's, so it is not used. */
 export function flLaneRef(lane){const ref=fromDawRef(lane?.dawRef);if(ref&&lane.dawRef.track!=null)ref.name=null;return ref;}
 
+/** The lane that carries an FL channel's volume, pan and mute in Freestyle (its "strip lane"): the one lane whose
+ * `dawRef` is that channel and not a Playlist track, else the lane `dawView.channels` names for it. Freestyle sends
+ * FL the channel's volume, pan and mute from this lane, never from a pattern source, so the Channel Rack writes
+ * here. Null when Freestyle names no such lane (or more than one). */
+export function flChannelStripLaneId(project,channel){
+ if(!channelIndex(channel))return null;
+ const lanes=(Array.isArray(project?.lanes)?project.lanes:[]).filter(lane=>record(lane)&&typeof lane.id==='string'&&lane.id);
+ const own=lanes.filter(lane=>lane.dawRef?.daw==='fl'&&lane.dawRef.track==null&&lane.dawRef.channel===channel);
+ if(own.length===1)return own[0].id;if(own.length>1)return null;
+ const view=project?.dawView,entries=record(view)&&view.daw==='fl'&&Array.isArray(view.channels)?view.channels.filter(entry=>record(entry)&&entry.channel===channel):[];
+ const named=entries.length===1&&typeof entries[0].laneId==='string'?entries[0].laneId:null;
+ return named&&lanes.some(lane=>lane.id===named&&!(lane.dawRef?.daw==='fl'&&lane.dawRef.track!=null))?named:null;
+}
+
 /** FL channels as Freestyle's `project.dawView.channels` lists them: Map channel -> {name, group, kind, color, insert}.
  *  `insert` is the mixer track the channel plays through (0 = Master), or null when Freestyle did not say. */
 export function flViewChannels(project){
