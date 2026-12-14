@@ -55,7 +55,6 @@ const PLACEMENT_WRITES=new Set(['create_pattern_placement','update_pattern_place
 // QA round 19: audio clip writes of one edit (shift then trim, erase) chain the
 // timeline revision each returns, like placement writes, instead of inheriting
 // the bridge's cached read tag (which a previous write of the same edit made stale).
-const FL_PATTERN_DELETE_SETTLE_MS=2000;
 const CHAINED_TIMELINE_WRITES=new Set(['shift_clip','trim_clip','delete_clip']);
 /** FL's default step velocity (100 of 128). */
 export const DEFAULT_STEP_VELOCITY=100/128;
@@ -1289,11 +1288,7 @@ export class CloudSession extends EventTarget {
         }
         if(sent){writes.push({name:'apply_pattern_placement_batch',args:{ops:redactPlacementBatchOps(batchOps)},result:sent});sent.createdIds.forEach((placementId,index)=>{const localId=batchCreated[index];this.lastApplyIdMap.placements[localId]=placementId;emit(this,'placement-created',{...expectedContext,localId,placementId});});}
       }
-      // FL-shaped project: FL Studio refuses to delete a pattern while it is still taking that pattern's clips off its
-      // Playlist (the delete mark then stays unapplied and FL keeps an unnamed pattern). The clips were deleted just
-      // above, so the pattern delete waits a moment for them.
-      const flClipsJustDeleted=(previous?.cloud?.rawProject??next?.cloud?.rawProject)?.dawView?.daw==='fl'&&writes.some(write=>write.name==='delete_pattern_placement'||write.name==='apply_pattern_placement_batch');
-      for(const pattern of previous.patterns)if(!next.patterns.some(p=>p.id===pattern.id)){if(flClipsJustDeleted)await new Promise(resolve=>setTimeout(resolve,FL_PATTERN_DELETE_SETTLE_MS));await run('delete_pattern',{pattern_id:pattern.cloudId || pattern.id},true);}
+      for(const pattern of previous.patterns)if(!next.patterns.some(p=>p.id===pattern.id))await run('delete_pattern',{pattern_id:pattern.cloudId || pattern.id},true);
       // No compose/name matcher fallback: every deletion was typed and scoped
       // before any project mutation, and targets one persisted lane identity.
       for(const removal of removals){

@@ -22,4 +22,5 @@
 #playlist .fl-automation-clip .fl-automation-trim{position:absolute;top:0;height:14px;width:7px;z-index:6;cursor:ew-resize;touch-action:none}
 #playlist .fl-automation-clip .fl-automation-trim-start{left:0}
 #playlist .fl-automation-clip .fl-automation-trim-end{right:0}
-#playlist .fl-automation-clip .fl-automation-trim:hover{background:rgba(255,255,255,.28)}
+#playlist .fl-automation-clip .fl-automation-trim{background:rgba(255,255,255,.16);border-radius:1px}
+#playlist .fl-automation-clip .fl-automation-trim:hover{background:rgba(255,255,255,.4)}
