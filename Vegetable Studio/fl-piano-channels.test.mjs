@@ -1,0 +1,92 @@
+/** The Piano roll's channel list and target in an FL Studio project (fl-piano-channels.js). */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {flPianoChannels,flPianoEntryFor,flPianoTarget} from './fl-piano-channels.js';
+import {projectRackView} from './project-rack-view.js';
+import {emptyRackSourceTemplate} from './rack-empty-score.js';
+
+// The shape of a real FL-shaped project (RecRig1213): FL's channel list in `dawView.channels`, one lane per channel,
+// one source per channel in each pattern that uses it, plus Playlist track lanes that are not channels.
+const flexSource=id=>({id,kind:'plugin',laneId:'flex-lane',instrumentType:'native',name:'Surge XT',rackId:'fl:4',dawRef:{daw:'fl',channel:4,name:'FLEX Bass'},order:0,volume:1,muted:false,solo:false,busId:'master'});
+const kickSource=id=>({id,kind:'sample',audioFileId:'asset-kick',name:'Basic 808 Kick.wav',rackId:'fl:0',dawRef:{daw:'fl',channel:0,name:'808 Kick'},order:0,volume:1,muted:false,solo:false,busId:'master',rootPitch:60,samplePlaybackMode:'one-shot'});
+const patternDto=(id,name,sources)=>({id,name,ppq:96,bars:1,lengthTicks:384,pattern:{version:1,sources,events:[]}});
+const project=(selectedPattern='new')=>({id:'project',selectedPattern,
+ dawView:{daw:'fl',channels:[
+  {channel:0,name:'808 Kick',group:'Unsorted',kind:'sampler',laneId:'kick-lane'},
+  {channel:1,name:'808 Clap',group:'Unsorted',kind:'sampler',laneId:'clap-lane'},
+  {channel:4,name:'FLEX Bass',group:'Unsorted',kind:'plugin',laneId:'flex-lane'},
+  {channel:5,name:'loop_E',group:'Audio',kind:'audio',laneId:'audio-lane'},
+  {channel:11,name:'Insert 7 - Volume',group:'Automation',kind:'automation',laneId:'auto-lane'}]},
+ lanes:[
+  {id:'audio-lane',kind:'audio',name:'loop_E',order:0,dawRef:{daw:'fl',channel:5,track:1}},
+  {id:'track-2',kind:'instrument',name:'Track 2',order:1,trackType:'pattern',pluginChain:[],dawRef:{daw:'fl',track:2}},
+  {id:'kick-lane',kind:'instrument',name:'808 Kick',order:2,trackType:'pattern',pluginChain:[],dawRef:{daw:'fl',channel:0}},
+  {id:'clap-lane',kind:'instrument',name:'808 Clap',order:3,trackType:'pattern',pluginChain:[],dawRef:{daw:'fl',channel:1}},
+  {id:'flex-lane',kind:'instrument',name:'FLEX Bass',order:4,instrumentType:'native',dawRef:{daw:'fl',channel:4}},
+  {id:'auto-lane',kind:'instrument',name:'Insert 7 - Volume',order:5,trackType:'pattern',pluginChain:[],dawRef:{daw:'fl',channel:11}}],
+ patterns:[
+  patternDto('boof','Boof',[flexSource('boof-flex'),kickSource('boof-kick')]),
+  patternDto('two','Boof #2',[flexSource('two-flex')]),
+  patternDto('new','Pattern 9',[])]});
+/** The Channel Rack's display rows as app.js builds them from the project rack view. */
+function rackRows(selectedPattern){
+ const input=project(selectedPattern);input.cloud={rawProject:input};
+ input.channels=input.patterns.flatMap(pattern=>pattern.pattern.sources.map(source=>({id:`${pattern.id}:${source.id}`,patternSource:true,patternId:pattern.id,sourceId:source.id,name:source.name})));
+ const view=projectRackView(input);
+ return view.rows.map(row=>({id:row.id,channel:row.current.status==='bound'?{id:row.current.membership.channelId??`${row.current.membership.patternId}:${row.current.membership.sourceId}`,name:row.current.membership.source.name}:null,model:row}));
+}
+
+test('the list is FL\'s instrument channels, once each, by FL name: no track lanes, audio, automation or per-pattern sources',()=>{
+ const entries=flPianoChannels(rackRows('new'));
+ assert.deepEqual(entries.map(entry=>[entry.channel,entry.name,entry.kind]).sort((a,b)=>a[0]-b[0]),[[0,'808 Kick','sample'],[1,'808 Clap','sample'],[4,'FLEX Bass','plugin']]);
+ assert.equal(entries.filter(entry=>entry.name==='FLEX Bass').length,1);
+ assert.ok(!entries.some(entry=>/Surge XT|Track 2|loop_E|Volume/.test(entry.name)));
+ assert.ok(entries.every(entry=>entry.channelId===null),'the new pattern uses no channel yet');
+});
+
+test('a channel is usable when it is in the pattern, is a plug-in, or has a source in another pattern',()=>{
+ const byChannel=Object.fromEntries(flPianoChannels(rackRows('new')).map(entry=>[entry.channel,entry]));
+ assert.equal(byChannel[4].usable,true);assert.equal(byChannel[0].usable,true,'a sampler another pattern uses');
+ assert.equal(byChannel[1].usable,false,'a sampler no pattern has used has no sound in Freestyle yet');
+ const inPattern=flPianoChannels(rackRows('boof')).find(entry=>entry.channel===4);
+ assert.equal(typeof inPattern.channelId,'string');assert.equal(inPattern.usable,true);
+});
+
+test('the entry picked for an unused channel is the rack row whose source carries the FL identity (the rack path)',()=>{
+ const rows=rackRows('new'),entry=flPianoChannels(rows).find(item=>item.name==='FLEX Bass'),row=rows.find(item=>item.id===entry.rowId);
+ const made=emptyRackSourceTemplate(row);
+ assert.equal(made.source.rackId,'fl:4');assert.deepEqual(made.source.dawRef,{daw:'fl',channel:4,name:'FLEX Bass'});assert.equal(made.source.laneId,'flex-lane');
+ assert.equal(Object.hasOwn(made.source,'id'),false,'the caller allocates a fresh source id, never the lane id');
+});
+
+test('a new pattern opens on an instrument channel, not on an audio channel or a lane',()=>{
+ const rows=rackRows('new');
+ for(const selected of ['audio-lane','track-2',undefined,null,'missing']){
+  const target=flPianoTarget(rows,selected);
+  assert.equal(target.name,'FLEX Bass',`selection ${selected}`);assert.equal(target.channelId,null);assert.equal(target.usable,true);
+ }
+ assert.equal(flPianoTarget(rows,'flex-lane').name,'FLEX Bass','the channel\'s own lane is that channel');
+ assert.equal(flPianoTarget(rows,'boof:boof-kick').name,'808 Kick','another pattern\'s source of a channel is that channel');
+ const kickRow=rows.find(row=>row.model.fl?.channel===0).id,clapRow=rows.find(row=>row.model.fl?.channel===1).id;
+ assert.equal(flPianoTarget(rows,'audio-lane',{selectedRow:kickRow}).name,'808 Kick','the Channel Rack\'s selected row wins');
+ assert.equal(flPianoTarget(rows,'audio-lane',{selectedRow:clapRow}).name,'FLEX Bass','an unusable selected row is skipped');
+});
+
+test('a pattern that has instrument channels keeps the Piano roll on one of them and adds nothing',()=>{
+ const rows=rackRows('boof'),entries=flPianoChannels(rows),flex=entries.find(entry=>entry.channel===4),kick=entries.find(entry=>entry.channel===0);
+ assert.equal(flPianoTarget(rows,flex.channelId),null,'a channel of this pattern is fine as it is');
+ assert.equal(flPianoTarget(rows,kick.channelId),null);
+ assert.equal(flPianoTarget(rows,'audio-lane').channelId!=null,true);
+ assert.equal(flPianoTarget(rows,'two:two-flex').channelId,flex.channelId,'the same FL channel in this pattern');
+ assert.equal(flPianoTarget(rows,'flex-lane').channelId,flex.channelId);
+ assert.equal(flPianoTarget(rackRows('two'),'boof:boof-kick').name,'FLEX Bass','an unused channel is not added while the pattern has another');
+});
+
+test('entry lookup and non-FL input',()=>{
+ const rows=rackRows('boof');
+ assert.equal(flPianoEntryFor(rows,'audio-lane'),null);assert.equal(flPianoEntryFor(rows,null),null);
+ assert.equal(flPianoEntryFor(rows,'flex-lane').name,'FLEX Bass');
+ assert.deepEqual(flPianoChannels(null),[]);assert.deepEqual(flPianoChannels([{id:'a',channel:{id:'a'},model:null}]),[]);
+ assert.equal(flPianoTarget([],'x'),null);
+ assert.deepEqual(flPianoChannels([{id:'r',channel:null,model:{binding:{kind:'plugin',laneId:'l'},kind:'plugin',memberships:[]}}]),[],'a Studio lane row is not an FL channel');
+});

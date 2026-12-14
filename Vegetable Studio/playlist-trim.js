@@ -10,7 +10,12 @@ function writeTiming(raw,timing){const next={...raw,...timing};for(const[alias,k
  * every pointer sample from the gesture's original clip, never from a prior trim.
  * Pattern phases use the same verified native formula as playback-view.
  */
-export function trimPlaylistClipStart(clip,{deltaBeats=0,snapBeats=.25,bpm=120,minLengthBeats,pattern}={}){
+/** A phase this close to the pattern's start is the start itself: a saved phase one millisecond short of a full
+ * cycle (seen: 2999 of 3000 ms after trimming in and back out) reads in FL Studio as the pattern's end. */
+export const SOURCE_START_TOLERANCE_MS=1.5;
+/** `stopAtSourceStart` (FL Studio projects): a pattern clip cannot start before its pattern's start, so the left edge
+ * stops where the clip's phase reaches 0 instead of wrapping into the previous cycle. */
+export function trimPlaylistClipStart(clip,{deltaBeats=0,snapBeats=.25,bpm=120,minLengthBeats,pattern,stopAtSourceStart=false}={}){
  if(!clip||!finite(clip.start)||clip.start<0||!finite(clip.length)||clip.length<=0||!finite(deltaBeats)||!finite(snapBeats)||snapBeats<0||!finite(bpm)||bpm<=0||minLengthBeats!==undefined&&(!finite(minLengthBeats)||minLengthBeats<=0))throw failure('Left trim needs the clip’s exact timing, a positive tempo and a valid snap.','playlist_trim_invalid_input');
  const minimum=minLengthBeats??.001*bpm/60,requested=snapBeats>0?Math.round(deltaBeats/snapBeats)*snapBeats:deltaBeats;
  if(requested===0)return clip;
@@ -34,6 +39,9 @@ export function trimPlaylistClipStart(clip,{deltaBeats=0,snapBeats=.25,bpm=120,m
  // mode and repeat count: incrementing the offset also shortens its total span.
  const legacy=timing.windowMs===null&&(offset>0||!near(loop,base));
  if(legacy)lower=Math.max(lower,-offset);
+ // FL Studio: the edge stops at the pattern's start. A saved phase within the tolerance of a whole cycle is the start.
+ const atStart=milliseconds=>milliseconds<=SOURCE_START_TOLERANCE_MS||timing.durationMs-milliseconds<=SOURCE_START_TOLERANCE_MS,flPhase=stopAtSourceStart===true&&!legacy&&offset===0&&near(loop,base);
+ if(flPhase)lower=Math.max(lower,atStart(timing.loopPhaseMs)?0:-timing.loopPhaseMs*msToBeat);
  const delta=Math.max(lower,Math.min(upper,requested));if(delta===0)return clip;
  const next={...clip,start:clip.start+delta,length:clip.length-delta};let changed;
  if(legacy){
@@ -45,6 +53,7 @@ export function trimPlaylistClipStart(clip,{deltaBeats=0,snapBeats=.25,bpm=120,m
   // through repeated cycles. Offset stays zero so source trimming is not mixed
   // into the tile modulo and the audible pitch/time scale stays unchanged.
   let loopPhaseMs=mod(timing.loopPhaseMs+delta*msPerBeat,timing.durationMs);if(near(loopPhaseMs,timing.durationMs)||near(loopPhaseMs,0))loopPhaseMs=0;
+  if(flPhase&&delta<0&&atStart(loopPhaseMs))loopPhaseMs=0;
   const windowMs=next.length*msPerBeat;changed={...timing,loopPhaseMs,windowMs,repeatCount:Math.max(1,Math.ceil((windowMs+loopPhaseMs)/timing.durationMs-1e-9))};
  }else{
   const cycle=loop<base-.002?loop:Math.max(50*msToBeat,base-offset),advance=mod(delta,cycle);

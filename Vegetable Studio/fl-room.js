@@ -177,6 +177,16 @@ export function flPatternClipOp({playlistTrack,placementId,patternNumber,startTi
  const offset=Math.max(0,Math.round(offsetTick));
  return{key:`pl/${playlistTrack}/s-${placementId}`,value:{p:patternNumber,s:Math.max(0,Math.round(startTick)),l:Math.max(1,Math.round(lengthTick)),...(offset?{o:offset}:{}),...(muted?{m:1}:{})}};
 }
+/** A saved pattern placement's trim as FL's clip offset (`o`, whole ticks from the pattern's start). A loop phase is
+ * a position inside one cycle of the pattern, so a phase that rounds to the cycle's full length (2999 ms of 3000 is
+ * tick 384 of 384) is the pattern's start: 0, never the pattern's end. */
+export function flPlacementOffsetTicks(placement,{bpm=120,ppq=96}={}){
+ const tick=60000/(Number(bpm)>0?Number(bpm):120)/(int(ppq)&&ppq>0?ppq:96),ms=value=>Number.isFinite(Number(value))&&Number(value)>0?Number(value):0;
+ const phase=ms(placement?.loopPhaseMs??placement?.loop_phase_ms),source=ms(placement?.offsetMs??placement?.offset_ms),offset=Math.round(Math.max(phase,source)/tick);
+ if(phase<=source)return offset;
+ const cycle=Math.round(ms(placement?.durationMs??placement?.duration_ms)/tick);
+ return cycle>0&&offset>=cycle?offset%cycle:offset;
+}
 
 /**
  * The page's membership of the FL room. `host.dawRoom` must offer `state`, `onOps` and `sendOps` (the standalone host
