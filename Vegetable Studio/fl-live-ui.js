@@ -12,7 +12,7 @@
  * Nothing is drawn or sent for a project that is not FL-shaped, and nothing is sent when the host's room cannot
  * carry ops: the person is told so instead.
  */
-import {createFlRoom,flEffectSlots,flEffectAddOps,flEffectRemoveOps,flEffectEnableOps,flEffectNames,flAutomationClips,flAutomationCreateOps,flAutomationClipOps,flAutomationClipDeleteOps,flAutomationPointsOps,flRoomPpq} from './fl-room.js';
+import {createFlRoom,flEffectSlots,flEffectAddOps,flEffectRemoveOps,flEffectEnableOps,flEffectNames,flAutomationClips,flAutomationCreateOps,flAutomationClipOps,flAutomationClipDeleteOps,flAutomationPointsOps,flRoomPpq,flRoomAudioClips} from './fl-room.js';
 
 const SVG='http://www.w3.org/2000/svg';
 const clamp=(value,min,max)=>Math.min(max,Math.max(min,value));
@@ -39,7 +39,7 @@ export function addPoint(points,tick,value){
  next.splice(index,0,[at,Math.round(clamp(value,0,1)*10000)/10000,0,0]);return{points:next,index};
 }
 
-export function installFlLive({getRoom,getRawProject,isFlProject,$,esc,menu,toast,fail,textDialog,uid,getBarWidth,getBeatsPerBar=()=>4,getSnapBeats=()=>0,getPlayheadBeat=()=>0,canEdit=()=>true,openEffectWindow=null,onRoomChange=()=>{},log=()=>{},document:doc=globalThis.document,later=(fn,ms)=>globalThis.setTimeout(fn,ms),confirmMs=6000}={}){
+export function installFlLive({getRoom,getRawProject,isFlProject,$,esc,menu,toast,fail,textDialog,uid,getBarWidth,getBeatsPerBar=()=>4,getSnapBeats=()=>0,getPlayheadBeat=()=>0,canEdit=()=>true,openEffectWindow=null,onRoomChange=()=>{},log=()=>{},document:doc=globalThis.document,later=(fn,ms)=>globalThis.setTimeout(fn,ms),confirmMs=6000,getPairedAudioKeys=null}={}){
  const room=createFlRoom({getRoom,log});
  let active=false,dragging=false,repaintWanted=false,effectsRow=null,lastPress=null;
  const state=()=>active?room.state():{};
@@ -111,8 +111,20 @@ export function installFlLive({getRoom,getRawProject,isFlProject,$,esc,menu,toas
  function paintAutomation(){
   const host=$('#track-lanes');if(!host)return;
   for(const old of host.querySelectorAll('.fl-automation-clip'))old.remove();
+  for(const old of host.querySelectorAll('.fl-take-clip'))old.remove();
   if(!active||!room.joined)return;
   const picture=state(),ppq=flRoomPpq(picture),perBar=getBeatsPerBar();
+  // Audio clips FL Studio has that the project has no clip for (a take recorded in FL): shown where FL has them, as a
+  // named block. Nothing is drawn until the caller knows which of FL's clips the project's own clips are.
+  const paired=getPairedAudioKeys?.();
+  if(paired)for(const clip of flRoomAudioClips(picture)){
+   if(paired.has(clip.key))continue;const lane=host.querySelector(`.lane-grid[data-track="${clip.track-1}"]`);if(!lane)continue;
+   const el=doc.createElement('div');el.className=`clip fl-take-clip${clip.muted?' muted-item':''}`;el.dataset.flTake=clip.key;el.dataset.flChannel=String(clip.channel);
+   el.style.left=`calc(${clip.start/ppq/perBar} * var(--bar))`;el.style.width=`calc(${clip.length/ppq/perBar} * var(--bar))`;
+   el.title=`${clip.name} · audio clip in FL Studio (recorded or added there). Freestyle has not stored it in the project yet, so it cannot be heard or edited here.`;
+   const title=doc.createElement('div');title.className='clip-title fl-take-title';title.textContent=`≋ ${clip.name}`;el.append(title);
+   const note=doc.createElement('div');note.className='fl-take-note';note.textContent='in FL Studio only';el.append(note);lane.append(el);
+  }
   for(const clip of flAutomationClips(picture)){
    const lane=host.querySelector(`.lane-grid[data-track="${clip.track-1}"]`);if(!lane)continue;
    const beats=automationClipBeats(clip,ppq),el=doc.createElement('div');

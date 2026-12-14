@@ -8,3 +8,13 @@
 #playlist .fl-automation-point{position:absolute;width:9px;height:9px;margin:-5px 0 0 -5px;border-radius:50%;background:#e9f3c5;border:1px solid #2d4844;cursor:move;z-index:5;touch-action:none}
 #playlist .fl-automation-point:hover{background:#fff}
 .fl-insert-channels{margin:6px 4px 0;font-size:10px;color:#8b979e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* The "Follow" button is a word, not an icon: a square tool button cut it to "Fol". */
+.mirror-follow.tool-square{width:auto!important;min-width:max-content;max-width:none;flex:none;padding:0 7px;font-size:11px;letter-spacing:.02em;white-space:nowrap;overflow:visible}
+/* A loaded FL effect slot reads as loaded: the plug-in's name in the bright text colour, upright (empty slots stay dim italic). */
+#effect-rack .effect-slot-loaded .cloud-plugin-slot[data-fl-slot] .effect-slot-name{color:#d6dde1;font-style:normal}
+#effect-rack .effect-slot-loaded.bypassed .cloud-plugin-slot[data-fl-slot] .effect-slot-name{color:#8d989d}
+/* An audio clip FL Studio has and the project does not (a take recorded in FL): a plain named block, not editable. */
+#playlist .fl-take-clip{position:absolute;top:1px;height:calc(var(--lane) - 3px);background:repeating-linear-gradient(135deg,#4a5560,#4a5560 6px,#434d57 6px,#434d57 12px);border:1px dashed #8fa0ad;border-radius:2px;overflow:hidden;z-index:2;box-sizing:border-box;cursor:default}
+#playlist .fl-take-clip .fl-take-title{color:#e3e9ed;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#playlist .fl-take-clip .fl-take-note{position:absolute;left:4px;bottom:3px;font-size:9px;color:#b9c4cb;white-space:nowrap}
+#playlist .fl-take-clip.muted-item{opacity:.5}

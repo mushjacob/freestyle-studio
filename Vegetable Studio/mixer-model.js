@@ -171,7 +171,11 @@ function flInsertRows(view,rows){
  const entries=new Map(view.inserts.filter(entry=>record(entry)&&Number.isSafeInteger(entry.insert)&&entry.insert>=1&&entry.insert<=FL_INSERT_MAX).map(entry=>[entry.insert,entry]));
  const channels=new Map();
  for(const row of rows){if(row.kind!=='lane')continue;const insert=row.fl?.insert;if(insert!=null){if(!channels.has(insert))channels.set(insert,[]);channels.get(insert).push({laneId:row.id,name:row.name});row.flHidden=true;}}
- const last=Math.min(FL_INSERT_MAX,Math.max(16,...entries.keys(),...channels.keys()));
+ // An FL Studio whose mixer is smaller than 125 inserts reports the rest as silent stubs (volume 0, muted, no name of
+ // their own, nothing routed). The run of such stubs at the end is not drawn: those inserts do not exist there.
+ const stub=insert=>{const entry=entries.get(insert);return !channels.has(insert)&&(!entry||entry.volume===0&&entry.muted===true&&!(Number(entry.pan)||0)&&(!Array.isArray(entry.laneIds)||!entry.laneIds.length)&&(typeof entry.name!=='string'||!entry.name.trim()||entry.name.trim()===`Insert ${insert}`));};
+ let highest=Math.max(0,...entries.keys(),...channels.keys());while(highest>0&&stub(highest))highest--;
+ const last=Math.min(FL_INSERT_MAX,Math.max(16,highest));
  const saved=(known,value,unit)=>{const persisted={known:true,value,field:'dawView.inserts',reported:known};return{value,known:true,origin:'persisted',unit,persisted,runtime:{known:false,value:null},mismatch:null,readUnknown:false};};
  for(let insert=1;insert<=last;insert++){
   const entry=entries.get(insert)||null,name=typeof entry?.name==='string'&&entry.name.trim()?entry.name:`Insert ${insert}`,target={kind:'flInsert',insert};

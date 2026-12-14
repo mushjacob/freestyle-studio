@@ -135,6 +135,9 @@ export function projectRackView(project){
   // An FL channel's own lane (dawRef.channel, not a Playlist track) belongs to that channel's row: FL lists it once.
   const laneFl=flProject&&lane.dawRef?.track==null?flLaneRef(lane):null;
   if(laneFl){const same=[...groups.values()].find(row=>row.fl?.channel===laneFl.channel);if(same){if(!same.lane)same.lane=clone(lane);continue;}}
+  // ...and when no pattern uses that channel yet (an audio take's or an automation clip's channel), the lane IS the
+  // channel's row: Freestyle's FL channel list names it, so it must not appear a second time as a lane of its own.
+  if(laneFl){const listed=flViewChannels(project.cloud?.rawProject??project).get(laneFl.channel);if(listed){const binding={kind:'fl-channel',channel:laneFl.channel},kind=listed.kind==='audio'?'audio':listed.kind==='sampler'||listed.kind==='sample'?'sample':'plugin',row=rowFor(key(['binding',binding]),kind,binding);row.fl={channel:laneFl.channel,name:laneFl.name??null,group:laneFl.group??null};row.lane=clone(lane);continue;}}
   // FL projects: the importer gives each sample channel's pattern a playback lane (no plug-in, named after the
   // channel). It is a Playlist row, not a channel: FL's rack lists the channel once, from its sources.
   if(flProject&&lane.trackType==='pattern'&&Array.isArray(lane.pluginChain)&&lane.pluginChain.length===0&&!flLaneRef(lane)&&![...groups.values()].some(row=>row.memberships.some(member=>member.source?.laneId===lane.id)))continue;

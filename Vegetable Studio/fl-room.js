@@ -44,7 +44,7 @@ export function flRoomChannelCount(state){
 export function flEffectSlots(state,mixerTrack){
  track(mixerTrack);
  return Array.from({length:FL_EFFECT_SLOTS},(_,index)=>{
-  const slot=index+1,value=state?.[`mx/${mixerTrack}/${slot}`],name=record(value)&&typeof value.n==='string'&&value.n.trim()?value.n:null,raw=state?.[`fx/${mixerTrack}/${index}/enabled`],enabled=Array.isArray(raw)?(raw[0]===name||typeof raw[0]!=='string'?raw[raw.length-1]:1):raw;
+  const slot=index+1,value=state?.[`mx/${mixerTrack}/${slot}`],name=record(value)&&typeof value.n==='string'&&value.n.trim()?value.n:null,raw=state?.[`fx/${mixerTrack}/${index}/enabled`],same=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.trim().toLowerCase()===b.trim().toLowerCase(),enabled=Array.isArray(raw)?(same(raw[0],name)||typeof raw[0]!=='string'?raw[raw.length-1]:1):raw;
   return{slot,name,mix:name&&finite(value.m)?clamp(value.m,0,1):1,enabled:name?!(enabled===0||enabled===false):false,wrapped:!!name&&/^Fruity Wrapper$/i.test(name)};
  });
 }
@@ -269,4 +269,17 @@ export function flAudioClipSync(state,tracked,clips,{ppq=flRoomPpq(state),bpm=12
  }
  for(const [id,entry] of tracked||[]){if(seen.has(id))continue;const value=state?.[entry.key];if(value&&typeof value==='object'&&value.a===entry.channel)ops.push([entry.key,null]);}
  return {ops,tracked:next,adopt};
+}
+
+/** Every audio clip on FL's Playlist as the room has it: `[{key, track, id, channel, start, length, muted, name}]`
+ * (ticks; `track` 1-based), in Playlist order. The name is the channel's (`ch/<a>/name`). */
+export function flRoomAudioClips(state){
+ const clips=[];
+ for(const [key,value]of Object.entries(state||{})){
+  const m=/^pl\/(\d+)\/([^/]+)$/.exec(key);if(!m||!record(value)||!int(value.a)||value.a<0)continue;
+  const track=Number(m[1]),start=Number(value.s),length=Number(value.l);if(track<1||track>500||!(start>=0)||!(length>0))continue;
+  const named=state[`ch/${value.a}/name`];
+  clips.push({key,track,id:m[2],channel:value.a,start,length,muted:value.m===1||value.m===true,name:typeof named==='string'&&named.trim()?named.trim():`Audio ${value.a+1}`});
+ }
+ return clips.sort((a,b)=>a.track-b.track||a.start-b.start||a.id.localeCompare(b.id));
 }
