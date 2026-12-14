@@ -125,6 +125,7 @@ import {ClipGesturePainter} from './clip-gesture-painter.js';
 import {ClipWaveformController,clipWaveformSvg} from './clip-waveform.js';
 import {attachCpuPanel,bindToolbarToggle} from './toolbar-panels.js';
 import {flChannelGroupOptions,filterRowsByGroup,FL_ALL_CHANNELS,flSourceRef,flChannelStripLaneId} from './fl-channel-ref.js';
+import {flPianoChannels,flPianoTarget} from './fl-piano-channels.js';
 import {creatableInstruments,generatorMenuItems,effectSlotPickItems,instrumentBlockReason} from './plugin-add-menus.js';
 import {patternPlaybackAt} from './playback-view.js';
 import {CloudLibraryBrowser} from './library-browser.js';
@@ -169,7 +170,7 @@ import {normalizeClipWaveform,clipWaveformRequest} from './clip-waveform.js';
 import {startEmbeddedStudio} from './freestyle-embed.js';
 import {setFlInsertMix,applyFlInsertAnswer} from './fl-insert-mix.js';
 import {installFlLive} from './fl-live-ui.js';
-import {flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync} from './fl-room.js';
+import {flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync,flPlacementOffsetTicks} from './fl-room.js';
 import {AutomationStore,paintAutomationTracks,createAutomationFromControl,automationHostClip,chooseAutomationHost,laneAutomationWindow,laneVolumeValue,lanePanValue,automationTargetKey,normalizeAutomationPoints,automationCurveSvg,clipDurationSec,laneAutomationClipId} from './automation-ui.js';
 import {automationPointsEditor} from './automation-points-edit.js';
 import {attachInlineAutomationEditor} from './automation-inline-edit.js';
@@ -1596,7 +1597,7 @@ function clipDrag(e,el){
  const viewport=$('#arrangement-scroll'),initialScroll={left:viewport.scrollLeft,top:viewport.scrollTop};let physicalPoint={clientX:startX,clientY:startY,pointerId:e.pointerId};const contentSample=event=>({...event,clientX:event.clientX+viewport.scrollLeft-initialScroll.left,clientY:event.clientY+viewport.scrollTop-initialScroll.top,pointerId:e.pointerId});
  let groupSample=null,groupStates=null;const resolveGroup=({deltaX,deltaY})=>{const snap=gestureSnap,key=[deltaX,trimmingStart||slipping?0:deltaY,barWidth,snap];if(!groupSample||key.some((value,index)=>value!==groupSample[index])){
   let states;
-  if(trimmingStart){const requested=snap>0?Math.round(deltaX/barWidth*4/snap)*snap:deltaX/barWidth*4,trim=(clip,delta)=>trimPlaylistClipStart(clip,{deltaBeats:delta,snapBeats:0,bpm:current.bpm,pattern:current.patterns.find(pattern=>pattern.id===clip.patternId)}),candidates=group.map(clip=>trim(clip,requested)),deltas=candidates.map((clip,index)=>clip.start-group[index].start),shared=requested>=0?Math.min(requested,...deltas):Math.max(requested,...deltas);states=group.map(clip=>trim(clip,shared));}
+  if(trimmingStart){const requested=snap>0?Math.round(deltaX/barWidth*4/snap)*snap:deltaX/barWidth*4,trim=(clip,delta)=>trimPlaylistClipStart(clip,{deltaBeats:delta,snapBeats:0,bpm:current.bpm,pattern:current.patterns.find(pattern=>pattern.id===clip.patternId),stopAtSourceStart:current.cloud?.rawProject?.dawView?.daw==='fl'}),candidates=group.map(clip=>trim(clip,requested)),deltas=candidates.map((clip,index)=>clip.start-group[index].start),shared=requested>=0?Math.min(requested,...deltas):Math.max(requested,...deltas);states=group.map(clip=>trim(clip,shared));}
   else if(slipping){const requested=snap>0?Math.round(deltaX/barWidth*4/snap)*snap:deltaX/barWidth*4,slip=(clip,delta)=>slipPlaylistClipContents(clip,{deltaBeats:delta,snapBeats:0,bpm:current.bpm,pattern:current.patterns.find(pattern=>pattern.id===clip.patternId)}),candidates=group.map(clip=>slip(clip,requested)),audioDeltas=candidates.flatMap((clip,index)=>clip.patternId?[]:[group[index].offset-clip.offset]),shared=requested>=0?Math.min(requested,...audioDeltas):Math.max(requested,...audioDeltas);states=group.map(clip=>slip(clip,shared));}
   else states=movePlaylistSelection(initial,selected,{deltaBeats:deltaX/barWidth*4,deltaTracks:Math.round(deltaY/rowHeight),snapBeats:snap,maxTrack}).clips;
   // Resolve and validate the whole group before publishing preview or commit.
@@ -2574,14 +2575,41 @@ let pianoScale=(()=>{try{return parseScaleChoice(localStorage.getItem(PIANO_SCAL
 function setPianoScale(next){pianoScale=normalizeScaleChoice({...pianoScale,...next});try{localStorage.setItem(PIANO_SCALE_STORAGE_KEY,serializeScaleChoice(pianoScale));}catch{}paintPianoScaleButton();renderPiano();}
 function paintPianoScaleButton(){const button=$('#piano-scale-snap');if(!button)return;const on=scaleActive(pianoScale);button.classList.toggle('selected',on);button.setAttribute('aria-pressed',String(on));}
 function selectPianoChannel(id){const c=project.channels.find(c=>c.id===id);if(!c)return;selectedChannel=id;selectedRackRow=rackRowForChannel(id);rackSelector.selection.focus(selectedRackRow);renderRack();renderPiano();}
-function pianoChannelMenu(){activePianoCancel?.();const button=$('#piano-channel'),bounds=button.getBoundingClientRect();menu({clientX:bounds.left,clientY:bounds.bottom},project.channels.map(c=>({label:c.name,checked:c.id===selectedChannel,run:()=>selectPianoChannel(c.id)})));}
+/* FL-shaped project: the Piano roll works on the Channel Rack's instrument channels (fl-piano-channels.js). Notes reach
+ * FL Studio only on a channel's FL source (`rackId "fl:<n>"`), so a channel the shown pattern does not use yet is taken
+ * into it exactly as a click on its name in the Channel Rack does, never as a source made from the channel's lane. */
+function flPianoRows(){if(project?.cloud?.rawProject?.dawView?.daw!=='fl')return null;try{return currentProjectRack()?rackDisplayRows():null;}catch{return null;}}
+function selectFlPianoEntry(entry){if(entry.channelId!=null)return selectPianoChannel(entry.channelId);if(!entry.usable)return toast(`${entry.name} has no sound in Freestyle yet. Add a step or a note to it in FL Studio first.`);return activateRackRow(entry.rowId,{direct:true});}
+const flPianoAdopted=new Map();
+/** Keeps the Piano roll on an instrument channel of the shown pattern. Returns the entry still being taken into the
+ * pattern (shown in the title meanwhile), else null. Adds a channel only to a pattern that has no instrument yet, and
+ * only while the Piano roll is open. */
+function ensureFlPianoChannel(){
+ const rows=flPianoRows();if(!rows)return null;
+ const target=flPianoTarget(rows,channel()?.id,{selectedRow:selectedRackRow});if(!target)return null;
+ if(target.channelId!=null){selectedChannel=target.channelId;selectedRackRow=target.rowId;return null;}
+ if($('#piano').classList.contains('hidden'))return target;
+ const key=JSON.stringify([engine.projectId,pattern().id,target.rowId]),now=Date.now();
+ if(now-(flPianoAdopted.get(key)??-Infinity)<5000)return target;
+ queueMicrotask(()=>{
+  if(!engine.ready||engine.loading||engine.interacting||workspaceBusy()||$('#piano').classList.contains('hidden')||JSON.stringify([engine.projectId,pattern().id,target.rowId])!==key)return;
+  const again=flPianoTarget(flPianoRows()||[],channel()?.id,{selectedRow:selectedRackRow});if(again?.rowId!==target.rowId||again.channelId!=null)return;
+  flPianoAdopted.set(key,Date.now());clientLog('fl-piano-channel-adopted',{row:target.rowId,channel:target.channel});
+  Promise.resolve().then(()=>activateRackRow(target.rowId,{direct:true})).catch(fail);
+ });
+ return target;
+}
+function pianoChannelMenu(){activePianoCancel?.();const button=$('#piano-channel'),bounds=button.getBoundingClientRect(),rows=flPianoRows(),entries=rows?flPianoChannels(rows):[];
+ if(entries.length)return menu({clientX:bounds.left,clientY:bounds.bottom},entries.map(entry=>({label:entry.name,checked:entry.channelId!=null&&entry.channelId===selectedChannel,disabled:!entry.usable,run:()=>selectFlPianoEntry(entry)})));
+ menu({clientX:bounds.left,clientY:bounds.bottom},project.channels.map(c=>({label:c.name,checked:c.id===selectedChannel,run:()=>selectPianoChannel(c.id)})));}
 function renderPiano(){applyPianoGeometry($('#piano'),{rowHeight:pianoRowHeight});noteProperties?.syncScope();
  activePianoCancel?.();
+ let flPending=null;try{flPending=ensureFlPianoChannel();}catch{}
  const c=channel(),p=pattern(),notes=projectStepPiano(p,c),target=p.id+':'+c.id,changedTarget=pianoTarget!==target;
  if(changedTarget){pianoZoomPrevious=null;clearPianoSelection();pianoCursor=0;pianoNeedsFocus=true;midiInput?.releaseAll();}
  const noteIds=new Set(notes.map(n=>n.id));for(const id of selectedNotes)if(!noteIds.has(id))selectedNotes.delete(id);
  // FL-shaped project: the channel's name as FL Studio's Channel Rack shows it, not the Studio instrument behind it.
- let pianoName=c.name;try{pianoName=rackDisplayRows().find(row=>row.channel?.id===c.id)?.model?.fl?.name||c.name;}catch{}
+ let pianoName=c.name;try{pianoName=flPending?.name||rackDisplayRows().find(row=>row.channel?.id===c.id)?.model?.fl?.name||c.name;}catch{}
  $('#piano-title').textContent=`Piano roll - ${pianoName}${selectedNotes.size?` (${selectedNotes.size} selected)`:''}`;
  {const rootSelect=$('#piano-scale-root'),typeSelect=$('#piano-scale-type');if(!rootSelect.options.length){rootSelect.innerHTML=PIANO_SCALE_ROOTS.map((name,i)=>`<option value="${i}">${name}</option>`).join('');typeSelect.innerHTML=`<option value="${PIANO_SCALE_NONE}">None</option>`+Object.entries(PIANO_SCALES).map(([id,def])=>`<option value="${id}">${esc(def.label)}</option>`).join('');rootSelect.onchange=()=>setPianoScale({root:+rootSelect.value});typeSelect.onchange=()=>setPianoScale({scale:typeSelect.value});$('#piano-channel').onclick=pianoChannelMenu;}rootSelect.value=String(pianoScale.root);typeSelect.value=pianoScale.scale;rootSelect.disabled=!scaleActive(pianoScale);}
  renderPianoRuler(Math.max(16,Math.ceil(patternLengthBeats(p)/4)+4));paintPianoMarkers();
@@ -2593,6 +2621,8 @@ function renderPiano(){applyPianoGeometry($('#piano'),{rowHeight:pianoRowHeight}
  grid.onpointerdown=e=>{
   if(e.target!==grid||![0,2].includes(e.button))return;
   if(pianoZoomRequest(e))return pianoZoom(e);
+  // FL-shaped project: notes go to an instrument channel of this pattern only (never to a lane, a take or another pattern's source).
+  {const flRows=flPianoRows(),flEntries=flRows?flPianoChannels(flRows):[];if(flEntries.length&&!flEntries.some(entry=>entry.channelId===c.id)&&!pianoScrubRequest(e)){e.preventDefault();engine.interacting=false;const next=flPianoTarget(flRows,c.id,{selectedRow:selectedRackRow});toast(next&&next.channelId==null?`Adding ${next.name} to this pattern…`:'Choose an instrument channel for this pattern first.');renderPiano();return;}}
   if(pianoScrubRequest(e))return pianoScrub(e);
   if(e.button===0&&pianoTool==='slice'&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey)return pianoSlice(e);
   if(e.button===2){if(e.ctrlKey||e.metaKey||e.altKey)return;return pianoStroke(e,{erase:true});}if(pianoTool==='erase'&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey)return pianoStroke(e,{erase:true});
@@ -4064,7 +4094,10 @@ function slicePlaylistAtCursor(){if(!playlistEditable())return;const beat=editCu
 function selectPlaylistClipsBySource(){const focus=findClip(selectedClip)||allClips().find(clip=>playlistSelection.has(clip.id)),patternId=focus?focus.patternId:pattern()?.id,matches=allClips().filter(clip=>focus&&!focus.patternId?!clip.patternId&&(clip.cloudRaw?.audioFileId??clip.name)===(focus.cloudRaw?.audioFileId??focus.name):clip.patternId===patternId);if(!matches.length)return toast(focus?'No other clip uses this source.':`${pattern()?.name||'The current pattern'} has no clips in the Playlist.`);activePlaylistCancel?.();playlistSelection.select(matches.map(clip=>clip.id));selectedClip=matches[0].id;paintPlaylistSelection();toast(`Selected ${matches.length} clip${matches.length===1?'':'s'} of the same source.`);}
 function quickQuantizePlaylistStarts(){if(!playlistEditable())return;const grid=Number($('#snap').value)||.25,ids=playlistSelection.ids.size?playlistSelection.ids:new Set(allClips().map(clip=>clip.id)),targets=allClips().filter(clip=>ids.has(clip.id)&&Math.abs(quantize(clip.start,grid)-clip.start)>1e-6);if(!targets.length)return toast('The clip start times are already on the snap grid.');if(targets.some(clip=>!clip.patternId))return toast('Quick quantize moves pattern clips: deselect audio clips, or drag them with snap on.');edit(()=>{for(const clip of targets)clip.start=quantize(clip.start,grid);});toast(`Quantized ${targets.length} clip start${targets.length===1?'':'s'}.`);}
 function togglePickerPanel(){const panel=$('#playlist .pattern-picker');if(!panel)return;const hidden=panel.classList.toggle('hidden');$('#playlist').classList.toggle('picker-hidden',hidden);renderTimelineGeometry();toast(hidden?'Picker panel hidden.':'Picker panel shown.');}
-function pianoSelectAdjacentChannel({direction,withNotes}){const list=project.channels,index=list.findIndex(c=>c.id===channel()?.id),p=pattern();for(let step=1;step<=list.length;step++){const candidate=list[index+direction*step];if(!candidate)break;if(withNotes&&!(p.notes[candidate.id]||[]).length)continue;selectPianoChannel(candidate.id);toast(`Piano roll: ${candidate.name}`);return;}toast(withNotes?`No channel ${direction<0?'above':'below'} has notes in this pattern.`:`No channel ${direction<0?'above':'below'}.`);}
+function pianoSelectAdjacentChannel({direction,withNotes}){
+ const flRows=flPianoRows(),flEntries=flRows?flPianoChannels(flRows):[];
+ if(flEntries.length){const index=flEntries.findIndex(entry=>entry.channelId!=null&&entry.channelId===channel()?.id),p=pattern();for(let step=1;step<=flEntries.length;step++){const candidate=flEntries[index+direction*step];if(!candidate)break;if(!candidate.usable||withNotes&&!(candidate.channelId!=null&&(p.notes[candidate.channelId]||[]).length))continue;selectFlPianoEntry(candidate);toast(`Piano roll: ${candidate.name}`);return;}toast(withNotes?`No channel ${direction<0?'above':'below'} has notes in this pattern.`:`No channel ${direction<0?'above':'below'}.`);return;}
+ const list=project.channels,index=list.findIndex(c=>c.id===channel()?.id),p=pattern();for(let step=1;step<=list.length;step++){const candidate=list[index+direction*step];if(!candidate)break;if(withNotes&&!(p.notes[candidate.id]||[]).length)continue;selectPianoChannel(candidate.id);toast(`Piano roll: ${candidate.name}`);return;}toast(withNotes?`No channel ${direction<0?'above':'below'} has notes in this pattern.`:`No channel ${direction<0?'above':'below'}.`);}
 function pianoSelectRandom(){const notes=pattern().notes[channel()?.id]||[];if(!notes.length)return toast('Draw notes in this channel first.');clearPianoSelection();for(const note of notes)if(Math.random()<.5)selectedNotes.add(note.id);if(!selectedNotes.size)selectedNotes.add(notes[0].id);renderPiano();}
 function pianoSpaceEdit(insert){const p=pattern(),id=channel()?.id,notes=p.notes[id]||[],chosen=notes.filter(note=>selectedNotes.has(note.id));if(!chosen.length)return toast(`Select notes first: the space ${insert?'inserted':'deleted'} equals the selection.`);const start=Math.min(...chosen.map(n=>n.start)),end=Math.max(...chosen.map(n=>n.start+n.duration)),width=end-start;edit(()=>{p.notes[id]=insert?notes.map(note=>note.start>=start-1e-9?{...note,start:note.start+width}:note):notes.filter(note=>!(note.start>=start-1e-9&&note.start<end-1e-9)).map(note=>note.start>=end-1e-9?{...note,start:note.start-width}:note);if(!insert)clearPianoSelection();growPatternForNotes(p,p.notes[id]);});}
 /** FL "Transpose…" (Patterns menu / Channel rack menu): shift the notes of the current pattern, or of one channel in it, by semitones. */
@@ -4413,7 +4446,7 @@ async function flPublishClipTrims(){
  for(const id of ids){try{
   const response=await freestyleHost().apiFetch(`/api/v1/projects/${encodeURIComponent(projectId)}/pattern-placements/${encodeURIComponent(id)}`,{method:'GET'});if(!response.ok||engine.projectId!==projectId)continue;
   const data=await response.json(),placement=data?.placement??data,state=flLive.state(),key=Object.keys(state).find(key=>key.startsWith('pl/')&&key.endsWith(`/s-${id}`)),current=key?state[key]:null;if(!current||typeof current!=='object'||!Number.isSafeInteger(current.p))continue;
-  const bpm=Number(project.bpm)||120,tick=60000/bpm/flRoomPpq(state),trim=Math.max(Number(placement.loopPhaseMs)||0,Number(placement.offsetMs)||0),offset=Math.round(trim/tick),muted=placement.muted===true;
+  const offset=flPlacementOffsetTicks(placement,{bpm:Number(project.bpm)||120,ppq:flRoomPpq(state)}),muted=placement.muted===true;
   if((Number(current.o)||0)===offset&&(current.m===1||current.m===true)===muted)continue;
   // FL Studio states both fields on every clip (`o:0`, `m:false`); a value without them leaves FL's clip as it was.
   flLive.send([[key,{...current,o:offset,m:muted}]]);clientLog('fl-clip-trim-published',{key,offset,muted});
