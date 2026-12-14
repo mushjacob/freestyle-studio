@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {flChannelStripLaneId,flSourceRef,flLaneRef,isFlProject,flRowGroup,flChannelGroupOptions,filterRowsByGroup,FL_DEFAULT_CHANNEL_GROUPS} from './fl-channel-ref.js';
+import {flChannelStripLaneId,flSourceRef,flLaneRef,isFlProject,flRowGroup,flChannelGroupOptions,filterRowsByGroup,FL_DEFAULT_CHANNEL_GROUPS,flViewProjectLists} from './fl-channel-ref.js';
+import {currentProjectFolders} from './library-browser.js';
 import {projectRackView,resolveRackMembership} from './project-rack-view.js';
 
 // The shape Freestyle's FLP import produces today: an FL pattern is split into one Freestyle pattern per
@@ -119,4 +120,24 @@ test('flChannelStripLaneId: the lane that carries an FL channel\'s volume, pan a
  assert.equal(flChannelStripLaneId(null,0),null);assert.equal(flChannelStripLaneId({},0),null);
  // The channel of a pattern source (dawRef, else rackId) leads to the same lane.
  assert.equal(flChannelStripLaneId(project,flSourceRef({rackId:'fl:1'}).channel),'strip-1');
+});
+
+test('an FL-shaped project counts its patterns and channels from dawView, for the footer and the Browser tree alike',()=>{
+ // The Studio's own lists hold more than FL has: per-channel and unnumbered patterns, and pattern sources.
+ const raw={patterns:[{id:'p1'},{id:'p2'},{id:'p2-hat'},{id:'studio-only'}],dawView:{daw:'fl',v:1,
+  patterns:[{name:'Boof',number:1,patternId:'p1'},{name:'',number:2,patternId:'p2'},{name:'Twice',number:2,patternId:'p2'},{number:3},null],
+  channels:[{channel:0,name:'808 Kick',kind:'sampler'},{channel:1,name:'Take',kind:'audio'},{channel:2,name:'Insert 7 - Volume',kind:'automation'},{channel:2,name:'again'},{channel:-1},'x']}};
+ const lists=flViewProjectLists(raw);
+ assert.deepEqual(lists.patterns,[{id:'p1',number:1,name:'Boof'},{id:'p2',number:2,name:null}]);
+ assert.deepEqual(lists.channels,[{channel:0,name:'808 Kick',kind:'sampler'},{channel:1,name:'Take',kind:'audio'},{channel:2,name:'Insert 7 - Volume',kind:'automation'}],'automation channels are Channel Rack channels');
+ assert.deepEqual(flViewProjectLists({dawView:{daw:'fl'}}),{patterns:[],channels:[]});
+ // Any other project keeps the Studio's own lists.
+ for(const other of [null,{},{dawView:null},{dawView:{daw:'logic',patterns:[{patternId:'p1'}],channels:[{channel:0}]}}])assert.equal(flViewProjectLists(other),null);
+ // The Browser tree lists what it is given, so its folder counts are the footer's numbers.
+ const project={patterns:[{id:'p1',name:'Boof'},{id:'p2',name:'Pattern 2'},{id:'p2-hat',name:'Pattern 2'},{id:'studio-only',name:'Sketch'}],channels:[{id:'a'},{id:'b'},{id:'c'},{id:'d'},{id:'e'}]};
+ const folders=currentProjectFolders(project,{patterns:lists.patterns.map(entry=>({id:entry.id,name:entry.name||project.patterns.find(item=>item.id===entry.id).name})),channels:lists.channels.map(entry=>({id:`fl:${entry.channel}`,name:entry.name}))});
+ assert.deepEqual(folders.patterns.map(row=>row.name),['Boof','Pattern 2']);
+ assert.equal(folders.patterns.length,lists.patterns.length);assert.equal(folders.channels.length,lists.channels.length);
+ assert.equal(currentProjectFolders(project).patterns.length,4,'without FL lists the tree keeps the Studio patterns');
+ assert.equal(currentProjectFolders(project).channels.length,5);
 });
