@@ -1,5 +1,5 @@
 import {applyLaneRowHints,laneRowHints} from './playlist-row-hints.js';
-import {flPlaylistLayout,sortFlPatterns} from './fl-playlist-rows.js';
+import {flPlaylistLayout,sortFlPatterns,flClipRow} from './fl-playlist-rows.js';
 import {resolvedStepPianoPattern,isStepPianoNote,stepPianoEventId,retiredStepKey,retireSampleStep,retiredSampleStep} from './step-piano.js';
 /** Authoritative Freestyle cloud DAW session; no local instruments or audio rendering. */
 import {patternLengthBeats} from './pattern-preview.js';
@@ -552,7 +552,9 @@ export function normalizeCloudProject(project,state={},context={}) {
   const timelineLaneIds=applyLaneRowHints(orderedLaneIds,rowHints);
   const rowOf=laneId=>{const at=timelineLaneIds.indexOf(laneId);return at>=0?at:flLayout?.laneTrack.get(laneId)??-1;};
   const clips=placements.map((placement,index)=>{const laneId=placement.laneId || placement.lane_id,track=Math.max(0,rowOf(laneId)),duration=numeric(placement.durationMs ?? placement.duration_ms,2000),window=numeric(placement.windowMs,0),totalMs=window>0?window:Math.max(50,duration*Math.max(1,numeric(placement.repeatCount,1))-Math.max(0,numeric(placement.offsetMs,0)));return {id:String(placement.id || placement.placement_id || `placement-${index}`),cloudId:placement.id || placement.placement_id,patternId:String(placement.patternId || placement.pattern_id),name:placement.name,start:numeric(placement.startMs ?? placement.start_ms)/1000*bpm/60,length:totalMs/1000*bpm/60,track,laneId,cloudTrackIndex:track,cloudRaw:placement};});
-  const audioClips=takes.map(take=>normalizeCloudAudioClip(take,state,bpm,Math.max(0,rowOf(take.laneId))));
+  // An audio clip Freestyle paired with FL's clip (`dawRef`) is on FL's Playlist track, not on its lane's row: FL
+  // Studio moves a clip to another track without touching the lane.
+  const audioClips=takes.map(take=>normalizeCloudAudioClip(take,state,bpm,(flLayout?flClipRow(take):null)??Math.max(0,rowOf(take.laneId))));
   const trackNames=Object.fromEntries(timelineLaneIds.flatMap((laneId,index)=>{if(flLayout?.names[index])return [[index,flLayout.names[index]]];if(!laneId)return [];const lane=lanes.find(l=>l.id===laneId),placement=placements.find(p=>(p.laneId || p.lane_id)===laneId);return [[index,lane?.name || placement?.laneName || placement?.name || `Track ${index+1}`]];}));
   // A placement's mute is independent of its lane's M switch. Muting every
   // clip on a lane must not synthesize a lane mute or a later lane write.
@@ -664,6 +666,26 @@ export class CloudSession extends EventTarget {
     if(next.patterns.some(pattern=>pattern.id===this.project?.selectedPattern))next.selectedPattern=this.project.selectedPattern;
     this.rawProject=nextRaw;this.rawState=nextState;this.project=next;this.projectedRevision=revision;this.lastClipTimingProjection={projected:true,writes:writes.length,revision};
     emit(this,'state',{project:next,raw:nextState,source:'clip-timing-receipt'});return true;
+  }
+  /** FL Studio's live room moved paired audio clips to other keys (a track change is the same id under another
+   * `pl/<T>/…`): each clip's `dawRef` follows (`key`, `track`), and `startMs` where the caller knows the new start, so
+   * the clip is drawn on FL's track at once. Freestyle saves the same on its side; the next read replaces this.
+   * `moves`: `[{id, key, track, startMs?}]`. Returns true when the shown project changed. */
+  projectFlClipRefs(moves){
+    const raw=this.rawProject,state=this.rawState||{};if(this.closed||!raw||raw.id!==this.projectId||!Array.isArray(raw.clips)||!Array.isArray(moves))return false;
+    const wanted=new Map(moves.filter(move=>move&&typeof move.id==='string'&&typeof move.key==='string'&&Number.isSafeInteger(move.track)&&move.track>=1).map(move=>[move.id,move]));let changed=false;
+    const clips=raw.clips.map(clip=>{
+      const move=wanted.get(clip?.id),ref=clip?.dawRef;if(!move||!ref||typeof ref!=='object'||ref.daw!=='fl')return clip;
+      const startMs=knownNumber(move.startMs)&&move.startMs>=0?Number(move.startMs):clip.startMs;if(ref.key===move.key&&ref.track===move.track&&startMs===clip.startMs)return clip;
+      changed=true;return {...clip,startMs,dawRef:{...ref,key:move.key,track:move.track}};
+    });
+    if(!changed)return false;
+    const savedClips=state.clips&&!Array.isArray(state.clips)&&state.clips.live===false,nextRaw={...raw,clips};
+    const nextState={...state,...state.project?{project:nextRaw}:{},...savedClips?{clips:{...state.clips,clips}}:{}};
+    let next;try{next=normalizeCloudProject(nextRaw,nextState,{projectId:this.projectId,trackId:this.trackId});}catch{return false;}
+    if(next.patterns.some(pattern=>pattern.id===this.project?.selectedPattern))next.selectedPattern=this.project.selectedPattern;
+    this.rawProject=nextRaw;this.rawState=nextState;this.project=next;
+    emit(this,'state',{project:next,raw:nextState,source:'fl-clip-refs'});return true;
   }
   /** Abort the in-flight background refresh (QA round 19: a 12.4 s background
    * snapshot delayed a user Undo). Returns true when one was aborted. */

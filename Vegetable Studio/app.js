@@ -170,7 +170,7 @@ import {normalizeClipWaveform,clipWaveformRequest} from './clip-waveform.js';
 import {startEmbeddedStudio} from './freestyle-embed.js';
 import {setFlInsertMix,applyFlInsertAnswer} from './fl-insert-mix.js';
 import {installFlLive} from './fl-live-ui.js';
-import {flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync,flPlacementOffsetTicks} from './fl-room.js';
+import {flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync,flPlacementOffsetTicks,flPairedClipMoves,flAudioClipTrackOps} from './fl-room.js';
 import {AutomationStore,paintAutomationTracks,createAutomationFromControl,automationHostClip,chooseAutomationHost,laneAutomationWindow,laneVolumeValue,lanePanValue,automationTargetKey,normalizeAutomationPoints,automationCurveSvg,clipDurationSec,laneAutomationClipId} from './automation-ui.js';
 import {automationPointsEditor} from './automation-points-edit.js';
 import {attachInlineAutomationEditor} from './automation-inline-edit.js';
@@ -1619,6 +1619,9 @@ function clipDrag(e,el){
  const movePointer=event=>{recordStream(event);if(event.pointerId!=null&&event.pointerId!==e.pointerId||!Number.isFinite(event.clientX)||!Number.isFinite(event.clientY))return;physicalPoint={clientX:event.clientX,clientY:event.clientY,pointerId:e.pointerId};clipGestureRecord('moves',{kind:gestureKind,reason:invalidReason()||'sample',dx:Math.round(event.clientX-startX),dy:Math.round(event.clientY-startY)});if(samplePainters())autoscroll.update(event,{enabled:painters.some(painter=>painter.moved)});};
  let finished=false;const finish=(cancel,event,reason=cancel?'cancel-request':'release')=>{if(finished||event?.pointerId!=null&&event.pointerId!==e.pointerId)return;finished=true;const invalid=invalidReason();clipGestureRecord(cancel?'cancel':'release',{kind:gestureKind,reason:invalid||reason,dx:Number.isFinite(event?.clientX)?Math.round(event.clientX-startX):0,dy:Number.isFinite(event?.clientY)?Math.round(event.clientY-startY):0});autoscroll.destroy();activePlaylistCancel=null;document.removeEventListener('pointermove',movePointer,true);document.removeEventListener('pointerup',releasePointer,true);document.removeEventListener('pointercancel',cancelPointer,true);el.onlostpointercapture=null;try{if(el.hasPointerCapture?.(e.pointerId))el.releasePointerCapture(e.pointerId);}catch{}const finalSample=Number.isFinite(event?.clientX)&&Number.isFinite(event?.clientY)?contentSample(event):contentSample(physicalPoint);let results;try{if(!cancel&&(trimmingStart||slipping)&&(painters.some(painter=>painter.moved)||Math.hypot(finalSample.clientX-startX,finalSample.clientY-startY)>=1.5))resolveGroup({deltaX:finalSample.clientX-startX,deltaY:0});results=painters.map(painter=>painter.finish(finalSample,{cancel}));}catch(error){results=painters.map(painter=>painter.finish(undefined,{cancel:true}));cancel=true;fail(error);}engine.interacting=false;if(project!==current||engine.loadVersion!==version)return;if(cancel||results.some(result=>result.cancelled)){clipGestureRecord('rejected',{kind:gestureKind,reason:invalid||reason});renderPlaylist();return;}if(results.some(result=>result.changed)){
   if(results.length===1&&findClip(results[0].state.id)?.patternId&&findClip(results[0].state.id)?.cloudId&&results[0].state.track!==findClip(results[0].state.id).track&&(project.cloud?.timelineLaneIds||[]).length>0&&!project.cloud.timelineLaneIds[results[0].state.track]&&engine.session.rawState?.studioApi===true){clipGestureRecord('queued',{kind:gestureKind,reason:'new-lane-move'});renderPlaylist();movePatternToNewRow(findClip(results[0].state.id),results[0].state).catch(fail);return;}
+  // FL-shaped project: an audio clip Freestyle paired with FL's clip (`dawRef`) dropped on another Playlist row is FL's
+  // track change, an edit of the live room. No Studio lane is made or changed for it.
+  const flTrackMoves=flPairedTrackMoves(results);if(flTrackMoves.length){clipGestureRecord('queued',{kind:gestureKind,reason:'fl-track-move'});renderPlaylist();flMovePairedClips(results,flTrackMoves);return;}
   if(results.some(result=>{const original=findClip(result.state.id),rows=project.cloud?.timelineLaneIds||[];return result.state.track!==original.track&&!rows[result.state.track]&&(!original.patternId||rows.length>0);})){const audio=results.some(result=>!findClip(result.state.id).patternId);clipGestureRecord('rejected',{kind:gestureKind,reason:'destination-lane'});clientLog('playlist-move-rejected',{reason:'lane_less_row',rows:results.map(result=>result.state.track)});renderPlaylist();toast(audio?'Choose existing cloud lanes for every selected audio clip.':'That Playlist row has no Freestyle track yet. Add a track there first (Add Track), then move the clip.');return;}
   for(const result of results)Object.assign(findClip(result.state.id),result.state);changed();clipGestureRecord('queued',{kind:gestureKind,reason:'edit-queued'});
  }else clipGestureRecord('rejected',{kind:gestureKind,reason:painters.some(painter=>painter.moved)?'snap-or-return':'no-motion'});};
@@ -4426,7 +4429,7 @@ Object.assign(window.vegetableStudio,{rackSampleUpload,samplePlacement,patternLe
 // PROTOCOL_DAW_MIRROR.md: with a desktop member's FL Studio in the project's live room, this page hears it (WebRTC data
 // channel), follows its view, shows its plug-in windows, plays notes and records into it. Mozart otherwise.
 var flLive=null;
-try{flLive=installFlLive({getPairedAudioKeys:()=>flAudioTracked.synced&&flAudioTracked.projectId===engine.projectId?new Set([...flAudioTracked.map.values()].map(entry=>entry.key)):null,getRoom:()=>freestyleHost()?.dawRoom,getRawProject:()=>project?.cloud?.rawProject,isFlProject:()=>project?.cloud?.rawProject?.dawView?.daw==='fl',$,esc,menu,toast,fail,textDialog,uid,getBarWidth:()=>barWidth,getBeatsPerBar:()=>project?.beatsPerBar||4,getSnapBeats:()=>+$('#snap').value||0,getPlayheadBeat:()=>automationPlayheadBeat(),canEdit:()=>!!engine.ready,openEffectWindow:(track,slot)=>{if(!mirrorUi?.openEffect?.(track,slot))toast('The plug-in window opens when FL Studio is mirrored in this session.');},onRoomChange:()=>{if(flLive?.mixerTrack(currentMixerRow())!=null)renderEffects();},log:(name,data)=>{try{clientLog(String(name),data instanceof Error?{error:String(data.message)}:data||{});}catch{}}});flLive.sync();}catch(error){console.warn('[fl-live] unavailable:',error?.message||error);}
+try{flLive=installFlLive({getPairedAudioKeys:()=>flAudioTracked.synced&&flAudioTracked.projectId===engine.projectId?new Set([...[...flAudioTracked.map.values()].map(entry=>entry.key),...flServerPairedKeys()]):null,getRoom:()=>freestyleHost()?.dawRoom,getRawProject:()=>project?.cloud?.rawProject,isFlProject:()=>project?.cloud?.rawProject?.dawView?.daw==='fl',$,esc,menu,toast,fail,textDialog,uid,getBarWidth:()=>barWidth,getBeatsPerBar:()=>project?.beatsPerBar||4,getSnapBeats:()=>+$('#snap').value||0,getPlayheadBeat:()=>automationPlayheadBeat(),canEdit:()=>!!engine.ready,openEffectWindow:(track,slot)=>{if(!mirrorUi?.openEffect?.(track,slot))toast('The plug-in window opens when FL Studio is mirrored in this session.');},onRoomChange:()=>{if(flLive?.mixerTrack(currentMixerRow())!=null)renderEffects();},log:(name,data)=>{try{clientLog(String(name),data instanceof Error?{error:String(data.message)}:data||{});}catch{}}});flLive.sync();}catch(error){console.warn('[fl-live] unavailable:',error?.message||error);}
 // What the Studio API does not publish to FL's room yet, the page says itself as a room member (fl-room.js): a new or
 // renamed pattern's name, and a Studio-made pattern clip's left trim and mute (`o`, `m`).
 const flClipQueue=new Set();let flClipTimer=null;
@@ -4439,8 +4442,38 @@ function flSavedAudioClips(){
  const lanes=new Map(raw.lanes.map(lane=>[lane.id,lane])),rows=new Map((project.audioClips||[]).map(clip=>[clip.cloudId,clip.track]));
  return raw.clips.map(clip=>{const channel=lanes.get(clip.laneId)?.dawRef?.channel,row=rows.get(clip.id);return{id:clip.id,channel,track:Number.isSafeInteger(row)?row+1:null,startMs:clip.startMs,durationSec:clip.durationSec,offsetSec:clip.audioOffsetSec??0,muted:clip.clipMuted===true};});
 }
+// The room keys of the clips Freestyle paired itself (`dawRef.key`), and the same keys as the room has them now.
+function flServerPairedKeys(){
+ const clips=project?.cloud?.rawProject?.clips;if(!Array.isArray(clips))return[];
+ let moved=[];try{moved=flPairedClipMoves(flLive.state(),clips);}catch{}
+ return[...clips.map(clip=>clip?.dawRef?.daw==='fl'?clip.dawRef.key:null),...moved.map(move=>move.key)].filter(key=>typeof key==='string');
+}
+// Paired clips follow FL's Playlist track: when the room holds a clip's id under another track, the clip is drawn there.
+function flFollowPairedClips(){
+ const moves=flPairedClipMoves(flLive.state(),engine.session.rawProject?.clips);if(!moves.length||!engine.session.projectFlClipRefs(moves))return false;
+ clientLog('fl-audio-clips-followed',{clips:moves.length,tracks:moves.map(move=>move.track).slice(0,8)});if(engine.project!==engine.session.project)engine.accept(engine.session.project);return true;
+}
+function flPairedTrackMoves(results){
+ if(project?.cloud?.rawProject?.dawView?.daw!=='fl')return[];
+ return results.filter(result=>{const original=findClip(result.state.id);return !!original&&!original.patternId&&original.cloudRaw?.dawRef?.daw==='fl'&&typeof original.cloudRaw.dawRef.key==='string'&&result.state.track!==original.track;});
+}
+function flMovePairedClips(results,moved){
+ if(results.some(result=>result.changed&&!moved.includes(result)))return toast('Move an FL Studio audio clip to another track on its own: the other selected clips stay on their tracks.');
+ try{
+  if(!flLive?.active)throw new Error('FL Studio’s live room is not connected. Try again in a moment.');
+  if(flLive.room.canSend!==true)flLive.send([]);
+  const state=flLive.state(),ppq=flRoomPpq(state),msPerBeat=60000/(Number(project.bpm)||120),ops=[],moves=[];
+  for(const {state:next} of moved){
+   const original=findClip(next.id),clipOps=flAudioClipTrackOps(state,original.cloudRaw.dawRef.key,{playlistTrack:next.track+1,...(next.start===original.start?{}:{startTick:Math.round(next.start*ppq)})}),[key,value]=clipOps[clipOps.length-1];
+   ops.push(...clipOps);moves.push({id:original.cloudId,key,track:next.track+1,...(next.start===original.start?{}:{startMs:value.s/ppq*msPerBeat})});
+  }
+  flLive.send(ops);clientLog('fl-audio-clip-track-move',{clips:moves.length,tracks:moves.map(move=>move.track)});
+  if(engine.session.projectFlClipRefs(moves)&&engine.project!==engine.session.project&&!engine.pending&&!engine.inFlight)engine.accept(engine.session.project);
+ }catch(error){clientLog('fl-audio-clip-track-move-failed',{code:error?.code??null});toast(error?.message||'FL Studio’s live room did not take the move.');}
+}
 function flSyncAudioClips(){
- flAudioTimer=null;if(!flLive?.active||!flLive.room.joined||!engine.projectId||project?.cloud?.projectId!==engine.projectId)return;if(engine.pending||engine.inFlight){flQueueAudioClips();return;}
+ flAudioTimer=null;if(!flLive?.active||!flLive.room.joined||!engine.projectId||project?.cloud?.projectId!==engine.projectId)return;if(engine.pending||engine.inFlight||engine.interacting||engine.applying||engine.loading){flQueueAudioClips();return;}
+ if(flFollowPairedClips())return; // the project was drawn again, which queues this once more
  const clips=flSavedAudioClips();if(!clips)return;if(flAudioTracked.projectId!==engine.projectId)flAudioTracked={projectId:engine.projectId,map:new Map()};
  const result=flAudioClipSync(flLive.state(),flAudioTracked.map,clips,{bpm:Number(project.bpm)||120}),firstSync=!flAudioTracked.synced,pairsBefore=flAudioTracked.map.size;flAudioTracked.map=result.tracked;flAudioTracked.synced=true;if(firstSync||pairsBefore!==result.tracked.size)try{flLive.paintAutomation();}catch{}
  // FL Studio moved or trimmed an audio clip: save that as this clip's place (once per change FL reports).
