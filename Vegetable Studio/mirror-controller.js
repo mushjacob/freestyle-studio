@@ -130,6 +130,8 @@ export class MirrorController{
  /** Clicking a channel whose plug-in lives in FL: ask FL to open its window (section 6 `open`). */
  get canOpenWindows(){return this.connected&&!this.viewer&&!!this.hello?.caps?.video&&!!this.windows;}
  openPlugin(flChannel){if(!this.canOpenWindows||!Number.isSafeInteger(flChannel))return false;return this.windows.open(flChannel);}
+ /** A mixer effect's window: FL mixer track (0 = Master) and effect slot, as FL numbers them. */
+ openEffect(mixerTrack,slot){if(!this.canOpenWindows||!Number.isSafeInteger(mixerTrack)||!Number.isSafeInteger(slot))return false;return this.windows.open({mixer_track:mixerTrack,slot});}
  setVolume(value){this.volume=Math.max(0,Math.min(1,Number(value)));if(!Number.isFinite(this.volume))this.volume=1;this.player.setVolume(this.volume);}
  /** A user gesture: let the mirror's audio start (autoplay policy). */
  resume(){return this.player.resume();}

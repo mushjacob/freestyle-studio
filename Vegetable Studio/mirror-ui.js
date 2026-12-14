@@ -107,6 +107,8 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   },
   /** Clicking an FL channel while mirroring opens its plug-in window in FL (streamed back as video). */
   openPlugin(channel){if(!controller?.canOpenWindows)return false;const index=flChannelIndex(channel,getProject()?.patterns);return Number.isSafeInteger(index)&&controller.openPlugin(index);},
+  /** Opens a mixer effect's window in FL (mixer track 0 = Master; slot as FL numbers it), streamed back as video. */
+  openEffect(mixerTrack,slot){return !!controller?.canOpenWindows&&controller.openEffect(mixerTrack,slot);},
   /** Record while mirroring: section 8. True when the mirror handled the press. */
   toggleRecord(){
    if(!controller)return false;
