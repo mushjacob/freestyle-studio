@@ -154,6 +154,44 @@ function markFlInserts(rawProject,rows){
   const output=row.output?.persisted?.id;if(typeof output==='string')used.add(output);
  }
  for(const row of rows)if(row.kind==='bus'&&row.id!=='master'&&!used.has(row.id)&&!rows.some(other=>other.kind==='lane'&&other.output?.persisted?.id===row.id))row.flHidden=true;
+ flInsertRows(view,rows);
+}
+/** Highest FL mixer insert a project can address (`PATCH /daw/inserts/{n}`, n 1..125). */
+export const FL_INSERT_MAX=125;
+/** FL mixer inserts as rows of their own (`kind: 'flInsert'`, id = the insert number as text).
+ *
+ * `dawView.inserts = [{insert, name, laneId, laneIds, volume, pan, muted}]` is FL's mixer: insert 0 is Master, 1..125
+ * the inserts. An insert's fader is not a channel's volume (that is the channel lane), so when the project lists its
+ * inserts every insert of the bank gets its own row and the channel lanes leave the Mixer (they stay in the model for
+ * the Channel Rack and the Playlist). `volume` is linear gain (1 = FL's default fader), `pan` -1..1; null means FL
+ * has not reported the control, which FL itself shows at its default. A project without `dawView.inserts` keeps the
+ * older picture (a routed channel lane shown at its insert). */
+function flInsertRows(view,rows){
+ if(!Array.isArray(view?.inserts))return;
+ const entries=new Map(view.inserts.filter(entry=>record(entry)&&Number.isSafeInteger(entry.insert)&&entry.insert>=1&&entry.insert<=FL_INSERT_MAX).map(entry=>[entry.insert,entry]));
+ const channels=new Map();
+ for(const row of rows){if(row.kind!=='lane')continue;const insert=row.fl?.insert;if(insert!=null){if(!channels.has(insert))channels.set(insert,[]);channels.get(insert).push({laneId:row.id,name:row.name});row.flHidden=true;}}
+ // An FL Studio whose mixer is smaller than 125 inserts reports the rest as silent stubs (volume 0, muted, no name of
+ // their own, nothing routed). The run of such stubs at the end is not drawn: those inserts do not exist there.
+ const stub=insert=>{const entry=entries.get(insert);return !channels.has(insert)&&(!entry||entry.volume===0&&entry.muted===true&&!(Number(entry.pan)||0)&&(!Array.isArray(entry.laneIds)||!entry.laneIds.length)&&(typeof entry.name!=='string'||!entry.name.trim()||entry.name.trim()===`Insert ${insert}`));};
+ let highest=Math.max(0,...entries.keys(),...channels.keys());while(highest>0&&stub(highest))highest--;
+ const last=Math.min(FL_INSERT_MAX,Math.max(16,highest));
+ const saved=(known,value,unit)=>{const persisted={known:true,value,field:'dawView.inserts',reported:known};return{value,known:true,origin:'persisted',unit,persisted,runtime:{known:false,value:null},mismatch:null,readUnknown:false};};
+ // FL's Master strip (insert 0): its pan and mute are FL's, saved with the inserts; its volume stays the master gain.
+ const master=rows.find(row=>row.kind==='bus'&&row.id==='master'),zero=view.inserts.find(entry=>record(entry)&&entry.insert===0);
+ if(master&&zero){const target={kind:'flInsert',insert:0},pan=typeof zero.pan==='number'&&Number.isFinite(zero.pan)&&zero.pan>=-1&&zero.pan<=1?zero.pan:null,muted=typeof zero.muted==='boolean'?zero.muted:null;
+  master.fl={...(master.fl||{}),insert:0};master.values={...master.values,pan:saved(pan!=null,pan??0,'signed-pan'),mute:saved(muted!=null,muted===true,'boolean')};
+  master.controls={...master.controls,pan:{supported:true,enabled:true,target,reason:null},mute:{supported:true,enabled:true,target,reason:null}};}
+ for(let insert=1;insert<=last;insert++){
+  const entry=entries.get(insert)||null,name=typeof entry?.name==='string'&&entry.name.trim()?entry.name:`Insert ${insert}`,target={kind:'flInsert',insert};
+  const number=(value,min,max,fallback)=>typeof value==='number'&&Number.isFinite(value)&&value>=min&&value<=max?value:fallback;
+  const gain=number(entry?.volume,0,4,null),pan=number(entry?.pan,-1,1,null),muted=typeof entry?.muted==='boolean'?entry.muted:null;
+  rows.push({key:mixerRowKey('flInsert',String(insert)),kind:'flInsert',id:String(insert),name,laneKind:null,persisted:!!entry,verified:true,runtime:{status:'rest',trackId:null},studioApi:true,
+   fl:{insert,name,channels:channels.get(insert)||[],laneIds:Array.isArray(entry?.laneIds)?entry.laneIds.filter(id):[]},
+   values:{gain:saved(gain!=null,gain??1,'linear-gain'),pan:saved(pan!=null,pan??0,'signed-pan'),mute:saved(muted!=null,muted===true,'boolean'),solo:{value:null,known:false,origin:null,unit:'boolean',persisted:{known:false,value:null},runtime:{known:false,value:null},mismatch:null,readUnknown:true,supported:false}},
+   controls:{gain:{supported:true,enabled:true,target,reason:null},pan:{supported:true,enabled:true,target,reason:null},mute:{supported:true,enabled:true,target,reason:null},solo:{supported:false,enabled:false,target:null,reason:'FL Studio does not report insert solo to Freestyle.'}},
+   meter:{known:false,value:null},plugins:{status:'fl',origin:'persisted',slots:[]},output:null,rawPersisted:clone(entry),rawRuntime:null});
+ }
 }
 export function buildMixerModel({project,persistedBuses,persistedBusProjectId,liveMix=null}={}){
  const diagnostics=[],rows=[],routes=[],rawProject=project?.cloud?.rawProject,state=project?.cloud?.rawState||{},projectId=project?.cloud?.projectId||rawProject?.id||null;

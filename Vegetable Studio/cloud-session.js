@@ -356,6 +356,19 @@ export function wholeMsPlacement(dto){
   for(const [key,value] of Object.entries(out))if(key.endsWith('Ms')&&typeof value==='number'&&Number.isFinite(value))out[key]=Math.max(PLACEMENT_MIN_ONE_MS.has(key)?1:0,Math.round(value));
   return out;
 }
+/** FL-shaped projects: the body that creates a pattern. It names no FL number (`importSource`), so Freestyle assigns
+ * the next unused one; a clone therefore never keeps its original's number. */
+export function flPatternCreateBody(dto){
+  if(!dto?.pattern||typeof dto.pattern!=='object'||!('importSource' in dto.pattern))return dto;
+  const {importSource,...content}=dto.pattern;return{...dto,pattern:content};
+}
+/** The FL number Freestyle gave a created pattern (`response.pattern.pattern.importSource.patternId`), or null. */
+export function flCreatedPatternNumber(made){
+  const imported=patternContent(made?.pattern).importSource,number=imported?.format==='flp'?imported.patternId:null;
+  return Number.isSafeInteger(number)&&number>=1?number:null;
+}
+/** Tell the host about an edit FL Studio needs told through the live room (`session.onFlEdit`); never throws. */
+function notifyFl(session,detail){try{session.onFlEdit?.(detail);}catch{}}
 export function serializeCloudPlacement(clip,project,patternIdMap={}) {
   const old=clip.cloudRaw || {},pattern=project.patterns.find(p=>p.id===clip.patternId),spb=60/numeric(project.bpm,120),pId=patternIdMap[clip.patternId] || pattern?.cloudId || clip.patternId;
   const movedLane=clip.cloudTrackIndex!=null && numeric(clip.track)!==numeric(clip.cloudTrackIndex);
@@ -1128,7 +1141,9 @@ export class CloudSession extends EventTarget {
       // QA round 22: always guard a pattern write by the confirmed base's revision, never the
       // bridge's cached read tag (typed channel writes and their undo descriptors move the
       // timeline without that cache: a stale tag was a 412 that rolled the step/swing back).
-      if(studioApi&&name==='update_pattern'&&placementRevision!==undefined&&requestOptions.ifMatch===undefined)requestOptions={...requestOptions,ifMatch:JSON.stringify(placementRevision)};
+      // A pattern delete follows the delete of its own clips in the same save, so it is guarded the same way
+      // (the cached tag was a 412 there: the clips went, the pattern stayed).
+      if(studioApi&&(name==='update_pattern'||name==='delete_pattern')&&placementRevision!==undefined&&requestOptions.ifMatch===undefined)requestOptions={...requestOptions,ifMatch:JSON.stringify(placementRevision)};
       if(placementWrite&&placementRevision===undefined)throw new Error('Read a fresh saved timeline revision before continuing placement edits; the previous write will not be repeated.');
       const chained=studioApi&&CHAINED_TIMELINE_WRITES.has(name)&&placementRevision!==undefined&&requestOptions.ifMatch===undefined;
       return this.action(name,args,{refresh:false,confirmedDestructive:confirmed,expectedContext,...requestOptions,
@@ -1218,9 +1233,15 @@ export class CloudSession extends EventTarget {
       for(const pattern of next.patterns){
         const old=previous.patterns.find(p=>p.id===pattern.id),dto=nextPatternDTOs.get(pattern);
         if(!old){
-          const made=await run('create_pattern',{pattern:dto});const id=made.pattern?.id || made.patternId || made.pattern_id || made.id;
+          // An FL-shaped project's new pattern is an FL pattern. Freestyle picks its FL number (the next one nobody
+          // used, under a project lock) when the request names none, and publishes its name; so a clone must not carry
+          // its original's `importSource`. The number comes back in the answer (onFlEdit tells the host).
+          const flShaped=(previous?.cloud?.rawProject??next?.cloud?.rawProject)?.dawView?.daw==='fl',body=flShaped?flPatternCreateBody(dto):dto;
+          const made=await run('create_pattern',{pattern:body});const id=made.pattern?.id || made.patternId || made.pattern_id || made.id;
+          const flNumber=flShaped?flCreatedPatternNumber(made):null;
+          if(Number.isSafeInteger(flNumber))notifyFl(this,{patternCreated:{id,localId:pattern.id,number:flNumber,name:body.name}});
           if(!id)throw new Error('Freestyle created a pattern without returning its ID. Refresh the project before adding placements.');idMap[pattern.id]=id;this.lastApplyIdMap.patterns[pattern.id]=id;
-        } else if(changed(previousPatternDTOs.get(old),dto))await run('update_pattern',{pattern_id:pattern.cloudId || pattern.id,pattern:dto});
+        } else if(changed(previousPatternDTOs.get(old),dto)){await run('update_pattern',{pattern_id:pattern.cloudId || pattern.id,pattern:dto});}
       }
       for(const clip of next.clips){
         const wholeMs=value=>studioApi?wholeMsPlacement(value):value;
@@ -1244,6 +1265,7 @@ export class CloudSession extends EventTarget {
           // received the complete placement body, so echo its unchanged saved
           // phase rather than risk a reset (a changed phase was refused above).
           if(studioApi&&(beforeDto.loopPhaseMs===dto.loopPhaseMs||!this.supportsPlacementPhase('update')))delete placement.loopPhaseMs;
+          notifyFl(this,{placement:clip.cloudId || clip.id});
           if(batchOps)batchOps.push(updatePlacementOp(clip.cloudId || clip.id,placement));
           else await run('update_pattern_placement',{placement_id:clip.cloudId || clip.id,placement});
         }}

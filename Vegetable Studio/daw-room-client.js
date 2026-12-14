@@ -5,7 +5,13 @@
  *  the single-use `socket_ticket` (bound to this page's origin; loopback is allowed), open
  *  `wss://<freestyle origin>/api/ws/daw-sync?ticket=...` directly from the page, send
  *  `{"type":"join","room":<code>,"peerId":"web-<device>","daw":"Freestyle Studio","dawConnected":false}` and resolve on
- *  `welcome`. A dropped socket reconnects with a fresh ticket (1 s doubling to 15 s). Lazy: nothing until join(). */
+ *  `welcome`. A dropped socket reconnects with a fresh ticket (1 s doubling to 15 s). Lazy: nothing until join().
+ *
+ *  The room's picture: `welcome.state` is every key the room holds (`{"mx/1/vol": 0.8, "pl/2/<id>": {...}, ...}`),
+ *  `{"type":"ops","from","seq","ops":[[key, value], ...]}` changes it (null removes a key) and `reset` replaces it.
+ *  `state()` is that picture, `onOps(cb)` hears every change (this page's own included, as the server echoes it), and
+ *  `sendOps(ops)` publishes changes as this member: the server relays them to every DAW in the room and records them
+ *  in the project. A viewer may not send. */
 export const BROWSER_DAW='Freestyle Studio';
 const PING_MS=5000,RECONNECT_MIN_MS=1000,RECONNECT_MAX_MS=15_000;
 const failure=(message,code,extra={})=>Object.assign(new Error(message),{code,...extra});
@@ -18,7 +24,11 @@ export function socketOriginFor(origin){const url=new URL(String(origin||'https:
 export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>globalThis.location?.origin,freestyleOrigin=()=>'https://freestyle.audio',
  WebSocket:Socket=globalThis.WebSocket,setTimeout:set=(fn,ms)=>globalThis.setTimeout(fn,ms),clearTimeout:clear=id=>globalThis.clearTimeout(id),
  setInterval:every=(fn,ms)=>globalThis.setInterval(fn,ms),clearInterval:stopEvery=id=>globalThis.clearInterval(id),now=()=>Date.now(),log=()=>{}}={}){
- const presenceListeners=new Set(),signalListeners=new Set(),stateListeners=new Set();
+ const presenceListeners=new Set(),signalListeners=new Set(),stateListeners=new Set(),opsListeners=new Set();
+ let picture=new Map(),pictureCopy=null;
+ const setPicture=value=>{picture=new Map(value&&typeof value==='object'&&!Array.isArray(value)?Object.entries(value):[]);pictureCopy=null;};
+ const validOps=ops=>Array.isArray(ops)?ops.filter(op=>Array.isArray(op)&&op.length===2&&typeof op[0]==='string'&&op[0].length>0&&op[0].length<=512&&op[1]!==undefined):[];
+ const applyOps=ops=>{for(const [key,value]of ops){if(value===null)picture.delete(key);else picture.set(key,value);}if(ops.length)pictureCopy=null;};
  const state={joined:false,peerId:null,role:null,peers:[],iceServers:[],iceExpiresAt:null,code:null,projectId:null,error:null};
  let socket=null,holds=0,pending=null,reconnectTimer=null,pingTimer=null,iceTimer=null,backoff=RECONNECT_MIN_MS,generation=0;
  const emit=(set,...args)=>{for(const fn of [...set]){try{fn(...args);}catch(error){log('dawRoom listener failed',error);}}};
@@ -63,11 +73,13 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
       Object.assign(state,{joined:true,peerId:m.peerId||browserPeerId(deviceId()),role:m.role||null,code,projectId,error:null});
       if(Array.isArray(m.iceServers))state.iceServers=m.iceServers;state.iceExpiresAt=m.iceExpiresAt??null;scheduleIce(m.iceExpiresAt);
       if(pingTimer!==null)stopEvery(pingTimer);pingTimer=every(()=>send({type:'ping',t0:now()/1000}),PING_MS);
-      setPeers(m.peers);emit(stateListeners,snapshot());
+      setPicture(m.state);setPeers(m.peers);emit(stateListeners,snapshot());emit(opsListeners,[],{from:null,seq:m.seq??null,reset:true});
       resolve({peerId:state.peerId,role:state.role,peers:state.peers.slice(),iceServers:state.iceServers,iceExpiresAt:state.iceExpiresAt,code});
       return;
      }
      case 'presence':setPeers(m.peers);return;
+     case 'ops':{const ops=validOps(m.ops);if(!ops.length)return;applyOps(ops);emit(opsListeners,ops,{from:typeof m.from==='string'?m.from:null,seq:m.seq??null,own:m.from===state.peerId});return;}
+     case 'reset':setPicture(m.state);emit(opsListeners,[],{from:typeof m.from==='string'?m.from:null,seq:m.seq??null,reset:true});return;
      case 'signal':if(typeof m.from==='string')emit(signalListeners,m.from,m.data);return;
      case 'ice':if(Array.isArray(m.iceServers))state.iceServers=m.iceServers;state.iceExpiresAt=m.iceExpiresAt??state.iceExpiresAt;scheduleIce(m.iceExpiresAt);return;
      case 'error':{
@@ -96,7 +108,7 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
  function close(){
   generation++;stopTimers();const ws=socket;socket=null;pending=null;
   if(ws){ws.onclose=null;ws.onmessage=null;try{ws.close(1000,'leave');}catch{}}
-  const was=state.joined;Object.assign(state,{joined:false,role:null,code:null,projectId:null});
+  const was=state.joined;Object.assign(state,{joined:false,role:null,code:null,projectId:null});if(picture.size){setPicture(null);emit(opsListeners,[],{from:null,seq:null,reset:true});}
   if(was||state.peers.length)setPeers([]);emit(stateListeners,snapshot());
  }
 
@@ -122,6 +134,12 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
   onPresence(cb){presenceListeners.add(cb);return()=>presenceListeners.delete(cb);},
   sendSignal(to,data){if(!state.joined||typeof to!=='string'||!to)return false;return send({type:'signal',to,data});},
   onSignal(cb){signalListeners.add(cb);return()=>signalListeners.delete(cb);},
+  /** The room's keys as a plain object (a copy that stays the same object until the room changes). */
+  state(){pictureCopy??=Object.freeze(Object.fromEntries(picture));return pictureCopy;},
+  /** cb(ops, {from, seq, own, reset}) on every change of the room's picture; `reset` when the whole picture was replaced. */
+  onOps(cb){opsListeners.add(cb);return()=>opsListeners.delete(cb);},
+  /** Publish `[[key, value], ...]` (null removes). False when not joined, a viewer, or nothing valid to send. */
+  sendOps(ops){const valid=validOps(ops);if(!state.joined||state.role==='viewer'||!valid.length||valid.length!==(Array.isArray(ops)?ops.length:0))return false;if(!send({type:'ops',ops:valid}))return false;applyOps(valid);emit(opsListeners,valid,{from:state.peerId,seq:null,own:true,local:true});return true;},
   iceServers:()=>state.iceServers,
   peers:()=>state.peers.slice(),
   onState(cb){stateListeners.add(cb);return()=>stateListeners.delete(cb);},
