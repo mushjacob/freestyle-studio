@@ -19,14 +19,24 @@ const clamp=(value,min,max)=>Math.min(max,Math.max(min,value));
 
 /** Playlist geometry of an automation clip, in beats: pure, for the painter and its tests. */
 export function automationClipBeats(clip,ppq){return{start:clip.start/ppq,length:clip.length/ppq};}
-/** SVG path (viewBox 0 0 1000 100) through the clip's points; the last value holds to the clip's end. */
-export function automationPath(points,length){
+/** SVG path (viewBox 0 0 1000 100) of the part of the envelope the clip plays: from `offset` ticks into it, `length`
+ * ticks long. It starts and ends at the envelope's value there; past the last point the value holds. */
+export function automationPath(points,length,offset=0){
  if(!points.length||!(length>0))return'';
- const x=tick=>Math.round(clamp(tick/length,0,1)*10000)/10,y=value=>Math.round((1-clamp(value,0,1))*1000)/10;
- let path=`M0 ${y(points[0][1])}`;
- for(const point of points){if(point[0]>length)break;path+=` L${x(point[0])} ${y(point[1])}`;}
- const last=points.filter(point=>point[0]<=length).pop()||points[0];
- return `${path} L1000 ${y(last[1])}`;
+ const from=Math.max(0,Number(offset)||0),to=from+length,x=tick=>Math.round(clamp((tick-from)/length,0,1)*10000)/10,y=value=>Math.round((1-clamp(value,0,1))*1000)/10;
+ const at=tick=>{if(tick<=points[0][0])return points[0][1];for(let i=1;i<points.length;i++)if(tick<=points[i][0]){const [t0,v0]=points[i-1],[t1,v1]=points[i];return t1===t0?v1:v0+(v1-v0)*(tick-t0)/(t1-t0);}return points[points.length-1][1];};
+ let path=`M0 ${y(at(from))}`;
+ for(const point of points){if(point[0]<=from)continue;if(point[0]>=to)break;path+=` L${x(point[0])} ${y(point[1])}`;}
+ return `${path} L1000 ${y(at(to))}`;
+}
+/** A trimmed automation clip, in ticks. `edge` 'end': the right edge moved by `delta` (length only). 'start': the left
+ * edge moved by `delta`: start and offset move with it and the length shrinks or grows; the edge cannot pass the
+ * envelope's first tick, tick 0 of the Playlist, or the other edge. Returns `{start, length, offset}`. */
+export function trimAutomationClip(clip,edge,delta,minimum=1){
+ const start=clip.start,length=clip.length,offset=clip.offset||0,least=Math.max(1,Math.round(minimum));
+ if(edge==='end')return{start,length:Math.max(least,Math.round(length+delta)),offset};
+ const moved=Math.round(clamp(delta,-Math.min(offset,start),length-least));
+ return{start:start+moved,length:length-moved,offset:offset+moved};
 }
 /** A moved point: its tick stays between its neighbours (the first stays at 0) and inside the value range. */
 export function movePoint(points,index,tick,value){
@@ -130,24 +140,35 @@ export function installFlLive({getRoom,getRawProject,isFlProject,$,esc,menu,toas
    const beats=automationClipBeats(clip,ppq),el=doc.createElement('div');
    el.className=`clip fl-automation-clip${clip.muted?' muted-item':''}`;el.dataset.flAutomation=clip.key;el.dataset.flChannel=String(clip.channel);
    el.style.left=`calc(${beats.start/perBar} * var(--bar))`;el.style.width=`calc(${beats.length/perBar} * var(--bar))`;el.style.touchAction='none';
-   el.title=`${clip.name} · automation clip in FL Studio · drag to move, double-click the curve to add a point, right-click for options. Its length is set in FL Studio: the clip there does not follow the last point`;
+   el.title=`${clip.name} · automation clip in FL Studio · drag to move, drag an edge of its title to trim, double-click the curve to add a point, right-click for options`;
    const title=doc.createElement('div');title.className='clip-title fl-automation-title';title.textContent=`⌁ ${clip.name}`;el.append(title);
    const body=doc.createElement('div');body.className='fl-automation-body';
    const svg=doc.createElementNS(SVG,'svg');svg.setAttribute('viewBox','0 0 1000 100');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('class','fl-automation-curve');
-   const line=doc.createElementNS(SVG,'path');line.setAttribute('d',automationPath(clip.points,clip.length));line.setAttribute('class','fl-automation-line');line.setAttribute('vector-effect','non-scaling-stroke');svg.append(line);body.append(svg);
+   const line=doc.createElementNS(SVG,'path');line.setAttribute('d',automationPath(clip.points,clip.length,clip.offset));line.setAttribute('class','fl-automation-line');line.setAttribute('vector-effect','non-scaling-stroke');svg.append(line);body.append(svg);
    clip.points.forEach((point,index)=>{
-    if(point[0]>clip.length)return;const handle=doc.createElement('span');handle.className='fl-automation-point';handle.dataset.flPoint=String(index);handle.style.left=`${point[0]/clip.length*100}%`;handle.style.top=`${(1-point[1])*100}%`;handle.title=`Point ${index+1}: ${Math.round(point[1]*100)}% · drag to move, right-click to delete`;
-    handle.onpointerdown=event=>{if(!canEdit())return;let points=clip.points;gesture(event,{move:e=>{const r=body.getBoundingClientRect();points=movePoint(clip.points,index,(e.clientX-r.left)/r.width*clip.length,1-(e.clientY-r.top)/r.height);handle.style.left=`${points[index][0]/clip.length*100}%`;handle.style.top=`${(1-points[index][1])*100}%`;line.setAttribute('d',automationPath(points,clip.length));},end:()=>{if(JSON.stringify(points)!==JSON.stringify(clip.points))send(flAutomationPointsOps(clip.channel,points));}});};
+    if(point[0]<clip.offset||point[0]>clip.offset+clip.length)return;const handle=doc.createElement('span');handle.className='fl-automation-point';handle.dataset.flPoint=String(index);handle.style.left=`${(point[0]-clip.offset)/clip.length*100}%`;handle.style.top=`${(1-point[1])*100}%`;handle.title=`Point ${index+1}: ${Math.round(point[1]*100)}% · drag to move, right-click to delete`;
+    handle.onpointerdown=event=>{if(!canEdit())return;let points=clip.points;gesture(event,{move:e=>{const r=body.getBoundingClientRect();points=movePoint(clip.points,index,clip.offset+(e.clientX-r.left)/r.width*clip.length,1-(e.clientY-r.top)/r.height);handle.style.left=`${(points[index][0]-clip.offset)/clip.length*100}%`;handle.style.top=`${(1-points[index][1])*100}%`;line.setAttribute('d',automationPath(points,clip.length,clip.offset));},end:()=>{if(JSON.stringify(points)!==JSON.stringify(clip.points))send(flAutomationPointsOps(clip.channel,points));}});};
     handle.oncontextmenu=event=>{event.preventDefault();event.stopPropagation();if(clip.points.length<=2)return toast('An automation clip keeps two points.');guarded(()=>send(flAutomationPointsOps(clip.channel,clip.points.filter((_,i)=>i!==index))))();};
     body.append(handle);
    });
    el.append(body);
+   // Trim handles sit on the title strip's two ends (never over a point). The right one writes the clip's length,
+   // the left one its start and the offset into the envelope, as on a pattern clip.
+   for(const edge of ['start','end']){
+    const grip=doc.createElement('span');grip.className=`fl-automation-trim fl-automation-trim-${edge}`;grip.dataset.flTrim=edge;grip.title=edge==='end'?'Drag to change the clip\'s length':'Drag to trim the clip\'s start';
+    grip.onpointerdown=event=>{
+     if(event.button!==0||!canEdit())return;const startX=event.clientX;let next={start:clip.start,length:clip.length,offset:clip.offset};
+     gesture(event,{move:e=>{const delta=Math.round(snap((e.clientX-startX)/pxPerBeat())*ppq),step=Math.max(1,Math.round((getSnapBeats()||0)*ppq));next=trimAutomationClip(clip,edge,delta,step);el.style.left=`calc(${next.start/ppq/perBar} * var(--bar))`;el.style.width=`calc(${next.length/ppq/perBar} * var(--bar))`;},
+      end:()=>{if(next.start!==clip.start||next.length!==clip.length||next.offset!==clip.offset)send(flAutomationClipOps(clip,next));}});
+    };
+    el.append(grip);
+   }
    for(const type of ['click','mousedown','mouseup'])el.addEventListener(type,event=>event.stopPropagation());
    el.onpointerdown=event=>{
-    if(event.target.closest?.('.fl-automation-point'))return;if(event.button!==0)return;if(!canEdit())return;
+    if(event.target.closest?.('.fl-automation-point,.fl-automation-trim'))return;if(event.button!==0)return;if(!canEdit())return;
     // A second press in the same place adds a point there (a prevented pointerdown gives no dblclick event).
     {const r=body.getBoundingClientRect(),now=event.timeStamp,twice=lastPress&&lastPress.key===clip.key&&now-lastPress.time<450&&Math.abs(event.clientX-lastPress.x)<5&&Math.abs(event.clientY-lastPress.y)<5;lastPress={key:clip.key,time:now,x:event.clientX,y:event.clientY};
-     if(twice&&event.clientY>=r.top){lastPress=null;event.preventDefault();event.stopPropagation();const made=addPoint(clip.points,(event.clientX-r.left)/r.width*clip.length,1-(event.clientY-r.top)/r.height);try{send(flAutomationPointsOps(clip.channel,made.points));}catch(error){fail(error);}return;}}
+     if(twice&&event.clientY>=r.top){lastPress=null;event.preventDefault();event.stopPropagation();const made=addPoint(clip.points,clip.offset+(event.clientX-r.left)/r.width*clip.length,1-(event.clientY-r.top)/r.height);try{send(flAutomationPointsOps(clip.channel,made.points));}catch(error){fail(error);}return;}}
     const startX=event.clientX;let start=clip.start,track=clip.track,moved=false;
     gesture(event,{move:e=>{if(Math.abs(e.clientX-startX)>2)moved=true;const startBeats=Math.max(0,snap(beats.start+(e.clientX-startX)/pxPerBeat()));start=Math.round(startBeats*ppq);el.style.left=`calc(${startBeats/perBar} * var(--bar))`;const over=laneAt(e.clientY);if(over){const next=Number(over.dataset.track)+1;if(next!==track){track=next;moved=true;}el.style.transform=`translateY(${over.getBoundingClientRect().top-lane.getBoundingClientRect().top}px)`;}},
      end:()=>{if(moved&&(start!==clip.start||track!==clip.track))send(flAutomationClipOps(clip,{start,playlistTrack:track}));}});

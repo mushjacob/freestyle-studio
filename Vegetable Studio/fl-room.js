@@ -84,20 +84,20 @@ export function flAutomationTargetLabel(state,target){
  return null;
 }
 /** Every automation clip on FL's Playlist: `[{key, track, id, channel, start, length, roomLength, muted, name, points,
- * target}]` (ticks; `track` is FL's 1-based Playlist track), in Playlist order. `length` (= `roomLength`) is the `l`
- * FL Studio reports: FL decides an automation clip's length itself, takes no `l` from the room, and (seen on FL 25
- * and 26) keeps it when the envelope's last point moves, so the view shows FL's length and offers no resize. */
+ * offset, target}]` (ticks; `track` is FL's 1-based Playlist track), in Playlist order. `length` (= `roomLength`) is
+ * the clip's `l` and `offset` its `o`: the ticks trimmed off the envelope's start (0 when the key has none). The
+ * clip's length is its own: it does not follow the envelope's last point. */
 export function flAutomationClips(state){
  const clips=[];
  for(const [key,value]of Object.entries(state||{})){
   const m=/^pl\/(\d+)\/([^/]+)$/.exec(key);if(!m||!record(value)||!int(value.au)||value.au<0)continue;
   const playlistTrack=Number(m[1]),start=Number(value.s),length=Number(value.l);if(playlistTrack<1||playlistTrack>500||!(start>=0)||!(length>0))continue;
   const channel=value.au,target=record(state[`at/${channel}`])?state[`at/${channel}`]:null,named=state[`ch/${channel}/name`],points=flAutomationPoints(state[`am/${channel}`]),last=points.length?points[points.length-1][0]:0;
-  clips.push({key,track:playlistTrack,id:m[2],channel,start,length,roomLength:length,muted:value.m===1||value.m===true,name:typeof named==='string'&&named.trim()?named:flAutomationTargetLabel(state,target)||`Automation ${channel+1}`,points,target});
+  clips.push({key,track:playlistTrack,id:m[2],channel,start,length,roomLength:length,offset:finite(value.o)&&value.o>0?Math.round(value.o):0,muted:value.m===1||value.m===true,name:typeof named==='string'&&named.trim()?named:flAutomationTargetLabel(state,target)||`Automation ${channel+1}`,points,target});
  }
  return clips.sort((a,b)=>a.track-b.track||a.start-b.start||a.id.localeCompare(b.id));
 }
-const clipValue=clip=>({au:clip.channel,s:Math.round(clip.start),l:Math.max(1,Math.round(clip.roomLength??clip.length)),...(clip.muted?{m:1}:{})});
+const clipValue=clip=>({au:clip.channel,s:Math.round(clip.start),l:Math.max(1,Math.round(clip.length)),...(clip.offset>0?{o:Math.round(clip.offset)}:{}),...(clip.muted?{m:1}:{})});
 /** Ops that make a new automation clip: its channel (the next free one), what it controls, its points and its
  * Playlist clip, in the order an FL Studio needs them. The channel's count, name and kind are FL's to report (it
  * names the clip itself), so they are not sent. `target` is `{channel, control}` or `{mixerTrack, control}`
@@ -114,11 +114,13 @@ export function flAutomationCreateOps(state,{target,playlistTrack,start,length,v
  const label=typeof name==='string'&&name.trim()?name.trim().slice(0,128):flAutomationTargetLabel(state,at);
  return{channel,key,label,ops:[[`at/${channel}`,at],[`am/${channel}`,[[0,level,0,0],[ticks,level,0,0]]],[key,{au:channel,s:begin,l:ticks}]]};
 }
-/** Ops for a moved, muted or re-tracked automation clip (a clip changing track is null at the old key plus the same
- * id at the new one, in one batch). Its length is not written: moving the last point makes the clip longer or shorter. */
-export function flAutomationClipOps(clip,{playlistTrack=clip.track,start=clip.start,muted=clip.muted}={}){
+/** Ops for a moved, trimmed, muted or re-tracked automation clip (a clip changing track is null at the old key plus
+ * the same id at the new one, in one batch). `length` is the clip's `l`; `offset` its `o`, the ticks trimmed off the
+ * envelope's start (a left trim moves `start` and `offset` together and shortens `length`); `o` is left out at 0. */
+export function flAutomationClipOps(clip,{playlistTrack=clip.track,start=clip.start,length=clip.roomLength??clip.length,offset=clip.offset??0,muted=clip.muted}={}){
  if(!int(playlistTrack)||playlistTrack<1||playlistTrack>500)throw fail('Choose a Playlist track for the automation clip.');
- const next=clipValue({channel:clip.channel,start:Math.max(0,start),roomLength:clip.roomLength??clip.length,muted}),key=`pl/${playlistTrack}/${clip.id}`;
+ if(!finite(length)||length<1)throw fail('An automation clip is at least one tick long.');
+ const next=clipValue({channel:clip.channel,start:Math.max(0,start),length,offset:finite(offset)?Math.max(0,offset):0,muted}),key=`pl/${playlistTrack}/${clip.id}`;
  return key===clip.key?[[key,next]]:[[clip.key,null],[key,next]];
 }
 export function flAutomationClipDeleteOps(clip){return[[clip.key,null]];}

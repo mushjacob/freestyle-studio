@@ -18,3 +18,8 @@
 #playlist .fl-take-clip .fl-take-title{color:#e3e9ed;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #playlist .fl-take-clip .fl-take-note{position:absolute;left:4px;bottom:3px;font-size:9px;color:#b9c4cb;white-space:nowrap}
 #playlist .fl-take-clip.muted-item{opacity:.5}
+/* Trim grips of an automation clip: the two ends of its title strip, clear of the envelope's points. */
+#playlist .fl-automation-clip .fl-automation-trim{position:absolute;top:0;height:14px;width:7px;z-index:6;cursor:ew-resize;touch-action:none}
+#playlist .fl-automation-clip .fl-automation-trim-start{left:0}
+#playlist .fl-automation-clip .fl-automation-trim-end{right:0}
+#playlist .fl-automation-clip .fl-automation-trim:hover{background:rgba(255,255,255,.28)}
