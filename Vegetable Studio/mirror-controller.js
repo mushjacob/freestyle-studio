@@ -5,7 +5,7 @@ import {DawMirror} from './daw-mirror.js';
 import {MirrorAudioPlayer} from './mirror-audio-player.js';
 import {MirrorRecorder} from './mirror-recorder.js';
 import {MirrorNotes} from './mirror-notes.js';
-import {MirrorWindows} from './mirror-windows.js';
+import {MirrorWindows,WINDOW_UNAVAILABLE} from './mirror-windows.js';
 import {parseRecordingControl} from './daw-mirror-wire.js';
 import {playheadTick} from './mirror-timeline.js';
 import {PlayheadSmoother} from './playhead-smoother.js';
@@ -33,8 +33,8 @@ export function mirrorChipTitle(status){
 export class MirrorController{
  constructor({room,monitor=null,hostAudio=null,shown=true,roomDaw=null,createMirror=options=>new DawMirror(options),createPlayer=options=>new MirrorAudioPlayer(options),createRecorder=options=>new MirrorRecorder(options),
   createNotes=options=>new MirrorNotes(options),openWindow=null,now=()=>performance.now(),
-  onChange=()=>{},onPosition=()=>{},onLayout=()=>{},onNoteChannel=()=>{},onRecordStatus=()=>{},onTake=()=>{},log=()=>{}}={}){
-  Object.assign(this,{room,monitor,hostAudio,shown:!!shown,onChange,onPosition,onLayout,onNoteChannel,onRecordStatus,onTake,log,now});
+  onChange=()=>{},onPosition=()=>{},onLayout=()=>{},onNoteChannel=()=>{},onRecordStatus=()=>{},onTake=()=>{},onNotice=()=>{},log=()=>{}}={}){
+  Object.assign(this,{room,monitor,hostAudio,shown:!!shown,onChange,onPosition,onLayout,onNoteChannel,onRecordStatus,onTake,onNotice,log,now});
   this.mirror=createMirror({room,roomDaw,log});
   this.player=createPlayer({onPlaying:()=>this.refreshMute(),log});
   this.recorder=createRecorder({mirror:this.mirror,player:this.player,streamerName:()=>this.mirror.status().streamer?.name||'the host',onStatus:status=>this.onRecordStatus(status),onTake:take=>this.onTake(take),log});
@@ -96,7 +96,10 @@ export class MirrorController{
    case 'windows':this.windows?.update(m.list);return;
    case 'note-channel':this.noteChannel=Number.isSafeInteger(m.channel)?{channel:m.channel,name:typeof m.name==='string'?m.name:null}:null;try{this.onNoteChannel(this.noteChannel);}catch{}return;
    case 'rec':this.recorder.receiveState(m);return;
-   case 'error':this.log('mirror error',m.code,m.message);return;
+   case 'error':this.log('mirror error',m.code,m.message);
+    // The host cannot show this plug-in's own picture: say so (it never falls back to FL's whole window).
+    if(m.code==='window_unavailable')try{this.onNotice(WINDOW_UNAVAILABLE,m);}catch(error){this.log('onNotice failed',error);}
+    return;
    default:return;
   }
  }
@@ -127,6 +130,8 @@ export class MirrorController{
  /** Clicking a channel whose plug-in lives in FL: ask FL to open its window (section 6 `open`). */
  get canOpenWindows(){return this.connected&&!this.viewer&&!!this.hello?.caps?.video&&!!this.windows;}
  openPlugin(flChannel){if(!this.canOpenWindows||!Number.isSafeInteger(flChannel))return false;return this.windows.open(flChannel);}
+ /** A mixer effect's window: FL mixer track (0 = Master) and effect slot, as FL numbers them. */
+ openEffect(mixerTrack,slot){if(!this.canOpenWindows||!Number.isSafeInteger(mixerTrack)||!Number.isSafeInteger(slot))return false;return this.windows.open({mixer_track:mixerTrack,slot});}
  setVolume(value){this.volume=Math.max(0,Math.min(1,Number(value)));if(!Number.isFinite(this.volume))this.volume=1;this.player.setVolume(this.volume);}
  /** A user gesture: let the mirror's audio start (autoplay policy). */
  resume(){return this.player.resume();}

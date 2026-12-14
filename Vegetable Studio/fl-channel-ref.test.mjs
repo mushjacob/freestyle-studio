@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {flSourceRef,flLaneRef,isFlProject,flRowGroup,flChannelGroupOptions,filterRowsByGroup,FL_DEFAULT_CHANNEL_GROUPS} from './fl-channel-ref.js';
+import {flChannelStripLaneId,flSourceRef,flLaneRef,isFlProject,flRowGroup,flChannelGroupOptions,filterRowsByGroup,FL_DEFAULT_CHANNEL_GROUPS} from './fl-channel-ref.js';
 import {projectRackView,resolveRackMembership} from './project-rack-view.js';
 
 // The shape Freestyle's FLP import produces today: an FL pattern is split into one Freestyle pattern per
@@ -97,4 +97,26 @@ test('FL imports: per-sample playback lanes are not channels; an unnumbered audi
 test('a lane with a plug-in in a project not from FL is still listed as an unused instrument',()=>{
  const view=projectRackView({id:'project',selectedPattern:'A',lanes:[{id:'pad',kind:'instrument',trackType:'pattern',pluginChain:[],name:'Pad'}],patterns:[{id:'A',name:'A',ppq:96,bars:1,lengthTicks:384,pattern:{version:1,sources:[],events:[]}}]});
  assert.deepEqual(view.rows.map(row=>row.name),['Pad']);
+});
+
+test('flChannelStripLaneId: the lane that carries an FL channel\'s volume, pan and mute',()=>{
+ const lanes=[
+  {id:'track-1',kind:'instrument',name:'Track 1',dawRef:{daw:'fl',track:1,name:'Track 1'}},
+  {id:'strip-0',kind:'instrument',name:'Kick',dawRef:{daw:'fl',channel:0,name:'Kick'}},
+  {id:'strip-1',kind:'instrument',name:'Clap',dawRef:{daw:'fl',channel:1}},
+  {id:'audio-track',kind:'audio',name:'Vocal',dawRef:{daw:'fl',channel:7,track:3}},
+  {id:'plain',kind:'instrument',name:'Plain'}];
+ const project={lanes,dawView:{daw:'fl',channels:[{channel:0,laneId:'strip-0'},{channel:5,laneId:'plain'},{channel:6,laneId:'gone'},{channel:7,laneId:'audio-track'},{channel:8,laneId:null}]}};
+ assert.equal(flChannelStripLaneId(project,0),'strip-0');
+ assert.equal(flChannelStripLaneId(project,1),'strip-1','a lane dawRef is enough, dawView need not name it');
+ assert.equal(flChannelStripLaneId(project,5),'plain','dawView names the lane when no lane carries the channel in dawRef');
+ assert.equal(flChannelStripLaneId(project,6),null,'a lane that is not in the project');
+ assert.equal(flChannelStripLaneId(project,7),null,'a Playlist track lane is never a channel strip');
+ assert.equal(flChannelStripLaneId(project,8),null);assert.equal(flChannelStripLaneId(project,9),null);
+ for(const bad of [undefined,null,-1,1.5,'0',10000])assert.equal(flChannelStripLaneId(project,bad),null);
+ assert.equal(flChannelStripLaneId({lanes:[...lanes,{id:'strip-0b',dawRef:{daw:'fl',channel:0}}],dawView:project.dawView},0),null,'two lanes claiming one channel: no guess');
+ assert.equal(flChannelStripLaneId({lanes:[{id:'x',dawRef:{daw:'logic',channel:0}}]},0),null);
+ assert.equal(flChannelStripLaneId(null,0),null);assert.equal(flChannelStripLaneId({},0),null);
+ // The channel of a pattern source (dawRef, else rackId) leads to the same lane.
+ assert.equal(flChannelStripLaneId(project,flSourceRef({rackId:'fl:1'}).channel),'strip-1');
 });

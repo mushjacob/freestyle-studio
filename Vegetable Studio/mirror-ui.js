@@ -75,6 +75,7 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
    onPosition:pos=>{try{onPosition(pos);}catch(error){log('position failed',error);}},
    onLayout:layout=>applyLayout(layout),
    onRecordStatus:({text,problem})=>{setStatus(text);if(problem)toast(text);paint();},
+   onNotice:text=>{try{toast(`${text}.`);}catch(error){log('notice failed',error);}},
    onTake:take=>showTake(take)});
   controller.start().catch(error=>log('mirror start failed',error));
   paint();return controller;
@@ -106,6 +107,8 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   },
   /** Clicking an FL channel while mirroring opens its plug-in window in FL (streamed back as video). */
   openPlugin(channel){if(!controller?.canOpenWindows)return false;const index=flChannelIndex(channel,getProject()?.patterns);return Number.isSafeInteger(index)&&controller.openPlugin(index);},
+  /** Opens a mixer effect's window in FL (mixer track 0 = Master; slot as FL numbers it), streamed back as video. */
+  openEffect(mixerTrack,slot){return !!controller?.canOpenWindows&&controller.openEffect(mixerTrack,slot);},
   /** Record while mirroring: section 8. True when the mirror handled the press. */
   toggleRecord(){
    if(!controller)return false;
