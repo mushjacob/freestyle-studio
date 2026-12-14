@@ -97,7 +97,8 @@ export function flAutomationClips(state){
  }
  return clips.sort((a,b)=>a.track-b.track||a.start-b.start||a.id.localeCompare(b.id));
 }
-const clipValue=clip=>({au:clip.channel,s:Math.round(clip.start),l:Math.max(1,Math.round(clip.length)),...(clip.offset>0?{o:Math.round(clip.offset)}:{}),...(clip.muted?{m:1}:{})});
+// `o` and `m` are always written, as FL Studio writes them: a value without them leaves FL's trim and mute as they were.
+const clipValue=clip=>({au:clip.channel,s:Math.round(clip.start),l:Math.max(1,Math.round(clip.length)),o:clip.offset>0?Math.round(clip.offset):0,m:clip.muted===true});
 /** Ops that make a new automation clip: its channel (the next free one), what it controls, its points and its
  * Playlist clip, in the order an FL Studio needs them. The channel's count, name and kind are FL's to report (it
  * names the clip itself), so they are not sent. `target` is `{channel, control}` or `{mixerTrack, control}`
@@ -112,7 +113,7 @@ export function flAutomationCreateOps(state,{target,playlistTrack,start,length,v
  if(typeof id!=='string'||!/^[A-Za-z0-9_-]{4,64}$/.test(id))throw fail('The automation clip needs an id.');
  const ticks=Math.max(1,Math.round(length)),begin=Math.max(0,Math.round(start)),level=round(clamp(finite(value)?value:.5,0,1)),channel=flRoomChannelCount(state),key=`pl/${playlistTrack}/${id}`;
  const label=typeof name==='string'&&name.trim()?name.trim().slice(0,128):flAutomationTargetLabel(state,at);
- return{channel,key,label,ops:[[`at/${channel}`,at],[`am/${channel}`,[[0,level,0,0],[ticks,level,0,0]]],[key,{au:channel,s:begin,l:ticks}]]};
+ return{channel,key,label,ops:[[`at/${channel}`,at],[`am/${channel}`,[[0,level,0,0],[ticks,level,0,0]]],[key,{au:channel,s:begin,l:ticks,o:0,m:false}]]};
 }
 /** Ops for a moved, trimmed, muted or re-tracked automation clip (a clip changing track is null at the old key plus
  * the same id at the new one, in one batch). `length` is the clip's `l`; `offset` its `o`, the ticks trimmed off the

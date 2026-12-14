@@ -74,8 +74,8 @@ host.dawRoom = {
   `sendOps` sends `{"type":"ops","ops":[…]}`; the server relays it to the other members and keeps it. The Vegetable
   Studio view uses it for what Freestyle has no request for yet (FL insert effects, FL automation clips, a pattern's
   FL name, a clip's left trim and mute, audio clips): see `fl-room.js`. A host whose `dawRoom` lacks these three
-  leaves those parts read-only or absent; nothing else depends on them. The standalone dev host has them; the
-  embedded Freestyle host does not yet.
+  leaves those parts read-only or absent; nothing else depends on them. The standalone dev host and the
+  embedded Freestyle host both have them (the view checks `typeof dawRoom.sendOps === 'function'`).
 - `peers[]` entries are the room's presence: `id`, `name`, `role` (`owner`/`editor`/`viewer`), `daw`,
   `dawConnected`, and when sent `liveEdits`, `unsynced`, `media`, `file`.
 - `iceServers` are the room's TURN credentials, valid in the browser (`new RTCPeerConnection({iceServers})`);

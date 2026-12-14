@@ -177,6 +177,11 @@ function flInsertRows(view,rows){
  let highest=Math.max(0,...entries.keys(),...channels.keys());while(highest>0&&stub(highest))highest--;
  const last=Math.min(FL_INSERT_MAX,Math.max(16,highest));
  const saved=(known,value,unit)=>{const persisted={known:true,value,field:'dawView.inserts',reported:known};return{value,known:true,origin:'persisted',unit,persisted,runtime:{known:false,value:null},mismatch:null,readUnknown:false};};
+ // FL's Master strip (insert 0): its pan and mute are FL's, saved with the inserts; its volume stays the master gain.
+ const master=rows.find(row=>row.kind==='bus'&&row.id==='master'),zero=view.inserts.find(entry=>record(entry)&&entry.insert===0);
+ if(master&&zero){const target={kind:'flInsert',insert:0},pan=typeof zero.pan==='number'&&Number.isFinite(zero.pan)&&zero.pan>=-1&&zero.pan<=1?zero.pan:null,muted=typeof zero.muted==='boolean'?zero.muted:null;
+  master.fl={...(master.fl||{}),insert:0};master.values={...master.values,pan:saved(pan!=null,pan??0,'signed-pan'),mute:saved(muted!=null,muted===true,'boolean')};
+  master.controls={...master.controls,pan:{supported:true,enabled:true,target,reason:null},mute:{supported:true,enabled:true,target,reason:null}};}
  for(let insert=1;insert<=last;insert++){
   const entry=entries.get(insert)||null,name=typeof entry?.name==='string'&&entry.name.trim()?entry.name:`Insert ${insert}`,target={kind:'flInsert',insert};
   const number=(value,min,max,fallback)=>typeof value==='number'&&Number.isFinite(value)&&value>=min&&value<=max?value:fallback;

@@ -1,9 +1,9 @@
 /** FL mixer inserts of an FL-shaped project: the saved write and the project patch that follows it.
  *
- * `PATCH /api/v1/projects/{id}/daw/inserts/{n}` (operation `setFlInsertMix`, n 1..125) takes
+ * `PATCH /api/v1/projects/{id}/daw/inserts/{n}` (operation `setFlInsertMix`, n 0..125) takes
  * `{volume?: 0..4, pan?: -1..1, muted?: boolean}`, publishes `mx/<n>/vol|pan|mute` to the project's live room (so FL
- * Studio moves its fader) and answers `{insert, volume, pan, muted}`. Master (insert 0) is the project's master gain
- * (`PUT /master/gain`), which the ordinary master strip already writes.
+ * Studio moves its fader) and answers `{insert, volume, pan, muted}`. Insert 0 is FL's Master strip: its pan and mute
+ * go here; its volume is the project's master gain, which the master strip writes with `PUT /master/gain`.
  *
  * The request goes through `host.apiFetch` (docs/HOST_CONTRACT.md): the operation is in the published OpenAPI but
  * not in this view's generated client yet.
@@ -22,8 +22,8 @@ export function flInsertBody(control,value){
  return{[field]:value};
 }
 export function flInsertNumber(target){
- const insert=typeof target?.id==='string'&&/^[1-9]\d{0,2}$/.test(target.id)?Number(target.id):target?.insert;
- if(target?.kind!=='flInsert'||!Number.isSafeInteger(insert)||insert<1||insert>125)throw fail('Choose an FL Studio insert (1 to 125).','studio_mixer_invalid_input');
+ const insert=typeof target?.id==='string'&&/^(0|[1-9]\d{0,2})$/.test(target.id)?Number(target.id):target?.insert;
+ if(target?.kind!=='flInsert'||!Number.isSafeInteger(insert)||insert<0||insert>125)throw fail('Choose an FL Studio insert (Master or 1 to 125).','studio_mixer_invalid_input');
  return insert;
 }
 /** One saved insert write. Resolves `{insert, volume, pan, muted, status}` (the server's answer). */

@@ -169,7 +169,7 @@ import {normalizeClipWaveform,clipWaveformRequest} from './clip-waveform.js';
 import {startEmbeddedStudio} from './freestyle-embed.js';
 import {setFlInsertMix,applyFlInsertAnswer} from './fl-insert-mix.js';
 import {installFlLive} from './fl-live-ui.js';
-import {flPatternNameOps,flPatternDeleteOps,flPatternCreateOps,flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync} from './fl-room.js';
+import {flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync} from './fl-room.js';
 import {AutomationStore,paintAutomationTracks,createAutomationFromControl,automationHostClip,chooseAutomationHost,laneAutomationWindow,laneVolumeValue,lanePanValue,automationTargetKey,normalizeAutomationPoints,automationCurveSvg,clipDurationSec,laneAutomationClipId} from './automation-ui.js';
 import {automationPointsEditor} from './automation-points-edit.js';
 import {attachInlineAutomationEditor} from './automation-inline-edit.js';
@@ -1743,7 +1743,8 @@ async function mixerControl({row,before,value,scope,wait=false,reset=false,confi
  const actual=currentMixerModel().rows.find(item=>item.key===row.key);if(!actual?.controls[control]?.enabled)throw new Error('Reload the current mixer control before changing it.');
  // FL/Pro: the engine hears the change now over mozart-control and the view shows
  // it immediately; the queue persists the latest value per control, every click counts.
- if(actual.kind==='flInsert'){const saved=mixerQueue.set({kind:'flInsert',id:actual.id},control,value,{scope:mixerScope(),before:confirmed!==undefined?confirmed:actual.values[control].persisted?.reported?actual.values[control].value:undefined});clientLog('mixer-click',{control,flInsert:actual.fl.insert,value,before});return wait?saved:undefined;}
+ const flTarget=actual.kind==='flInsert'?{kind:'flInsert',id:actual.id}:actual.controls?.[control]?.target?.kind==='flInsert'?{kind:'flInsert',id:String(actual.controls[control].target.insert)}:null;
+ if(flTarget){const saved=mixerQueue.set(flTarget,control,value,{scope:mixerScope(),before:confirmed!==undefined?confirmed:actual.values[control].persisted?.reported?actual.values[control].value:undefined});clientLog('mixer-click',{control,flInsert:Number(flTarget.id),value,before});return wait?saved:undefined;}
  if(restMixer?.isRestMode){const cascade=mixerCascade([{target:{kind:actual.kind,id:actual.id},control,value}]);if(cascade)engine.patternHistory?.expectCascade?.(cascade.after);const live=sendLiveMixerFinal(actual,control,value);if(control!=='gain'&&control!=='pan')clientLog('mixer-click',{control,laneId:actual.id,kind:actual.kind,value,before,liveSent:live,liveStatus:engine.liveControl?.stats?.last?.status??null,queued:mixerQueue.entries.size,inFlight:restMixer.busy});const gestureBefore=before??actual.values[control].value,saved=mixerQueue.set({kind:actual.kind,id:actual.id},control,value,{scope:mixerScope(),before:confirmed!==undefined?confirmed:actual.values[control].value});retainMixerHistory(saved,{target:{kind:actual.kind,id:actual.id},rowKey:actual.key,control,before:gestureBefore,after:value,label:mixerStepLabel(reset?'Reset':MIXER_CONTROL_LABELS[control]||'Mixer',actual.name)});return wait?saved:undefined;}
  if(!sameMixerValue(actual.values[control].value,before))throw new Error('Reload the current mixer control before changing it.');
  mixerLastOperation=control==='pan'?'pan':actual.kind==='bus'&&actual.id==='master'?'master':'bus';
@@ -3597,13 +3598,20 @@ async function laneHistoryCall(name,laneId){
 }
 function laneOnlyHosts(raw,laneId,placementId){return !raw.clips.some(clip=>clip.laneId===laneId)&&raw.placements.every(row=>row.laneId!==laneId||row.id===placementId)&&!raw.patterns.some(pattern=>(pattern.pattern?.sources||[]).some(source=>source.laneId===laneId));}
 async function movePatternToNewRow(clip,state){
- // FL-shaped project: the row is one of FL's Playlist tracks. Only a new clip can open an empty FL track
- // (createPatternPlacement with no lane and the row as displayOrder), so the move is one edit that removes the clip
- // and places it again there; FL Studio sees the clip leave its track and arrive on the other. A plain lane made
- // here would not be an FL track and the clip would vanish from FL's Playlist.
+ // FL-shaped project: the row is one of FL's Playlist tracks. Freestyle opens the empty track and moves the clip there
+ // in one request (no lane named, the row as displayOrder): same clip id, trims kept, and FL Studio sees the clip
+ // leave its track and arrive on the other. A plain lane made here would not be an FL track.
  if(project?.cloud?.rawProject?.dawView?.daw==='fl'){
-  const done=edit(()=>{const index=project.clips.findIndex(item=>item.id===clip.id);if(index<0)return;const old=project.clips[index];project.clips.splice(index,1);project.clips.push({id:uid(),patternId:old.patternId,track:state.track,start:state.start,length:old.length,...(old.name!=null?{name:old.name}:{})});});
-  if(!done)throw new Error('Wait for the current cloud operation to finish.');clientLog('playlist-fl-empty-track-move',{placementId:clip.cloudId,row:state.track});return;
+  if(laneMoveBusy||workspaceBusy()||engine.patternHistory?.optimisticPending)throw new Error('Wait for the current cloud operation to finish.');
+  const placementId=clip.cloudId,row=state.track,startMs=Math.round(state.start*60000/project.bpm);laneMoveBusy=true;
+  const ghost=next=>{const target=next?.clips?.find(item=>item.cloudId===placementId);if(target){target.track=row;target.start=state.start;target.pendingLane=true;}return next;},render=engine.onProject,ghostRender=next=>render(ghost(next));engine.onProject=ghostRender;ghost(project);renderPlaylist();
+  try{
+   await engine.flush();const raw=await savedRaw(),before=raw.placements.find(item=>item.id===placementId);if(!before)throw new Error('Reload the pattern clip before moving it.');const scope=fileImportScope();
+   await engine.session.action('update_pattern_placement',{placement_id:placementId,placement:{patternId:before.patternId,busId:before.busId||'master',startMs,durationMs:before.durationMs,loopDurationMs:before.loopDurationMs,laneId:'',displayOrder:row}},{refresh:false,expectedContext:{projectId:scope.projectId,trackId:scope.trackId,contextVersion:engine.session.contextVersion||0},ifMatch:JSON.stringify(raw.timelineRevision),idempotencyKey:laneMoveKey()});
+   const after=(await savedRaw()).placements.find(item=>item.id===placementId);if(!after||after.laneId===before.laneId)throw laneMoveError('Freestyle has not confirmed the pattern clip on its new track.',{operationUncertain:true});
+   clientLog('playlist-fl-empty-track-move',{placementId,row});
+  }finally{if(engine.onProject===ghostRender)engine.onProject=render;laneMoveBusy=false;if(engine.project)render(structuredClone(engine.project));else renderAll();}
+  return;
  }
  if(laneMoveBusy||workspaceBusy()||engine.patternHistory?.optimisticPending)throw new Error('Wait for the current cloud operation to finish.');
  const placementId=clip.cloudId,row=state.track,startMs=Math.round(state.start*60000/project.bpm),scope=engine.patternHistory.context();laneMoveBusy=true;let laneId=null,moved=false,pending=null;
@@ -4409,8 +4417,9 @@ function flQueueDeletedPatterns(){if(flPatternDeleteTimer==null)flPatternDeleteT
 try{flLive?.room.onChange(()=>{flQueueAudioClips();flQueueDeletedPatterns();});}catch{}
 engine.session.onFlEdit=detail=>{
  if(!flLive?.active)return;
- if(detail?.patternDeleted&&!flDeletedPatterns(flLive.state()).includes(detail.patternDeleted.number)){try{flLive.send(flPatternDeleteOps(detail.patternDeleted.number));}catch(error){clientLog('fl-pattern-delete-failed',{number:detail.patternDeleted.number,code:error?.code??null});if(error?.code==='fl_room_unavailable')toast(error.message);}}
- if(detail?.pattern){try{flLive.send(detail.pattern.created?flPatternCreateOps(detail.pattern.number,detail.pattern.name):flPatternNameOps(detail.pattern.number,detail.pattern.name));}catch(error){clientLog('fl-pattern-name-failed',{number:detail.pattern.number,code:error?.code??null});if(error?.code==='fl_room_unavailable')toast(error.message);}}
+ // Freestyle numbers and names the new FL pattern itself. A pattern the page named "Pattern N" by its own guess takes
+ // the number Freestyle gave it (one rename, which Freestyle publishes to FL Studio).
+ if(detail?.patternCreated){const made=detail.patternCreated,wanted=`Pattern ${made.number}`;if(/^Pattern \d+$/.test(made.name||'')&&made.name!==wanted){const fix=(tries=0)=>{const pattern=project.patterns.find(item=>item.cloudId===made.id);if(!pattern||pattern.name!==made.name||project.patterns.some(item=>item.name===wanted))return;if(engine.pending||engine.inFlight||workspaceBusy()){if(tries<20)setTimeout(()=>fix(tries+1),500);return;}edit(()=>{pattern.name=wanted;});clientLog('fl-pattern-renumbered',{number:made.number});};setTimeout(fix,600);}}
  // After the server's own publish of the clip (it answers the save first), so the key is there to complete.
  if(typeof detail?.placement==='string'){flClipQueue.add(detail.placement);clearTimeout(flClipTimer);flClipTimer=setTimeout(()=>flPublishClipTrims().catch(()=>{}),2500);}
 };

@@ -55,6 +55,7 @@ const PLACEMENT_WRITES=new Set(['create_pattern_placement','update_pattern_place
 // QA round 19: audio clip writes of one edit (shift then trim, erase) chain the
 // timeline revision each returns, like placement writes, instead of inheriting
 // the bridge's cached read tag (which a previous write of the same edit made stale).
+const FL_PATTERN_DELETE_SETTLE_MS=2000;
 const CHAINED_TIMELINE_WRITES=new Set(['shift_clip','trim_clip','delete_clip']);
 /** FL's default step velocity (100 of 128). */
 export const DEFAULT_STEP_VELOCITY=100/128;
@@ -356,18 +357,16 @@ export function wholeMsPlacement(dto){
   for(const [key,value] of Object.entries(out))if(key.endsWith('Ms')&&typeof value==='number'&&Number.isFinite(value))out[key]=Math.max(PLACEMENT_MIN_ONE_MS.has(key)?1:0,Math.round(value));
   return out;
 }
-/** FL-shaped projects (`dawView.daw === 'fl'`): the FL number a new pattern takes, else null: one past every number
- * the project (`dawView.patterns`, each pattern's `importSource.patternId`), the live room (`pat/<n>/…`, `pn/<n>/…`)
- * and this save's earlier patterns use. (Same rule as fl-room.js flPatternNumbers; kept here so this module has no
- * room dependency.) */
-export function flNewPatternNumber(previous,next,roomState,assigned=new Set()){
-  const raw=previous?.cloud?.rawProject??next?.cloud?.rawProject;if(raw?.dawView?.daw!=='fl')return null;
-  let highest=0;const take=value=>{if(Number.isSafeInteger(value)&&value>=1&&value<=9999)highest=Math.max(highest,value);};
-  for(const entry of Array.isArray(raw.dawView.patterns)?raw.dawView.patterns:[])take(entry?.number);
-  for(const pattern of [...(previous?.patterns||[]),...(next?.patterns||[]).filter(pattern=>pattern.cloudId)]){const imported=patternContent(pattern.cloudRaw).importSource;if(imported?.format==='flp')take(imported.patternId);}
-  for(const key of Object.keys(roomState||{})){const m=/^(?:pat|pn)\/(\d+)\//.exec(key);if(m)take(Number(m[1]));}
-  for(const number of assigned)take(number);
-  return highest+1;
+/** FL-shaped projects: the body that creates a pattern. It names no FL number (`importSource`), so Freestyle assigns
+ * the next unused one; a clone therefore never keeps its original's number. */
+export function flPatternCreateBody(dto){
+  if(!dto?.pattern||typeof dto.pattern!=='object'||!('importSource' in dto.pattern))return dto;
+  const {importSource,...content}=dto.pattern;return{...dto,pattern:content};
+}
+/** The FL number Freestyle gave a created pattern (`response.pattern.pattern.importSource.patternId`), or null. */
+export function flCreatedPatternNumber(made){
+  const imported=patternContent(made?.pattern).importSource,number=imported?.format==='flp'?imported.patternId:null;
+  return Number.isSafeInteger(number)&&number>=1?number:null;
 }
 /** Tell the host about an edit FL Studio needs told through the live room (`session.onFlEdit`); never throws. */
 function notifyFl(session,detail){try{session.onFlEdit?.(detail);}catch{}}
@@ -1143,7 +1142,9 @@ export class CloudSession extends EventTarget {
       // QA round 22: always guard a pattern write by the confirmed base's revision, never the
       // bridge's cached read tag (typed channel writes and their undo descriptors move the
       // timeline without that cache: a stale tag was a 412 that rolled the step/swing back).
-      if(studioApi&&name==='update_pattern'&&placementRevision!==undefined&&requestOptions.ifMatch===undefined)requestOptions={...requestOptions,ifMatch:JSON.stringify(placementRevision)};
+      // A pattern delete follows the delete of its own clips in the same save, so it is guarded the same way
+      // (the cached tag was a 412 there: the clips went, the pattern stayed).
+      if(studioApi&&(name==='update_pattern'||name==='delete_pattern')&&placementRevision!==undefined&&requestOptions.ifMatch===undefined)requestOptions={...requestOptions,ifMatch:JSON.stringify(placementRevision)};
       if(placementWrite&&placementRevision===undefined)throw new Error('Read a fresh saved timeline revision before continuing placement edits; the previous write will not be repeated.');
       const chained=studioApi&&CHAINED_TIMELINE_WRITES.has(name)&&placementRevision!==undefined&&requestOptions.ifMatch===undefined;
       return this.action(name,args,{refresh:false,confirmedDestructive:confirmed,expectedContext,...requestOptions,
@@ -1230,19 +1231,18 @@ export class CloudSession extends EventTarget {
       const batchOps=studioApi&&!laneless&&(placementWork>=2||mixedDelete&&placementWork===removedPlacements.length)&&placementWork<=PLACEMENT_BATCH_LIMIT&&this.supportsPlacementBatch()?[]:null,batchCreated=[];
       if(batchOps)for(const clip of removedPlacements)batchOps.push(deletePlacementOp(clip.cloudId));
       else for(const clip of removedPlacements)await run('delete_pattern_placement',{placement_id:clip.cloudId},true);
-      const flAssigned=new Set();
       for(const pattern of next.patterns){
         const old=previous.patterns.find(p=>p.id===pattern.id),dto=nextPatternDTOs.get(pattern);
         if(!old){
-          // An FL-shaped project's new pattern is an FL pattern: it takes the next free FL number (a clone must not
-          // keep its original's), so its notes and clips reach FL Studio. The host names it there (onFlEdit).
-          const flNumber=flNewPatternNumber(previous,next,this.flRoomState?.(),flAssigned),body=flNumber?{...dto,pattern:{...dto.pattern,importSource:{format:'flp',patternId:flNumber,shape:'fl-v2'}}}:dto;
-          if(flNumber)flAssigned.add(flNumber);
+          // An FL-shaped project's new pattern is an FL pattern. Freestyle picks its FL number (the next one nobody
+          // used, under a project lock) when the request names none, and publishes its name; so a clone must not carry
+          // its original's `importSource`. The number comes back in the answer (onFlEdit tells the host).
+          const flShaped=(previous?.cloud?.rawProject??next?.cloud?.rawProject)?.dawView?.daw==='fl',body=flShaped?flPatternCreateBody(dto):dto;
           const made=await run('create_pattern',{pattern:body});const id=made.pattern?.id || made.patternId || made.pattern_id || made.id;
-          if(flNumber)notifyFl(this,{pattern:{number:flNumber,name:body.name,created:true}});
+          const flNumber=flShaped?flCreatedPatternNumber(made):null;
+          if(Number.isSafeInteger(flNumber))notifyFl(this,{patternCreated:{id,localId:pattern.id,number:flNumber,name:body.name}});
           if(!id)throw new Error('Freestyle created a pattern without returning its ID. Refresh the project before adding placements.');idMap[pattern.id]=id;this.lastApplyIdMap.patterns[pattern.id]=id;
-        } else if(changed(previousPatternDTOs.get(old),dto)){await run('update_pattern',{pattern_id:pattern.cloudId || pattern.id,pattern:dto});
-          const number=dto.pattern?.importSource?.format==='flp'?dto.pattern.importSource.patternId:null;if(Number.isSafeInteger(number)&&dto.name!==previousPatternDTOs.get(old)?.name)notifyFl(this,{pattern:{number,name:dto.name}});}
+        } else if(changed(previousPatternDTOs.get(old),dto)){await run('update_pattern',{pattern_id:pattern.cloudId || pattern.id,pattern:dto});}
       }
       for(const clip of next.clips){
         const wholeMs=value=>studioApi?wholeMsPlacement(value):value;
@@ -1289,7 +1289,11 @@ export class CloudSession extends EventTarget {
         }
         if(sent){writes.push({name:'apply_pattern_placement_batch',args:{ops:redactPlacementBatchOps(batchOps)},result:sent});sent.createdIds.forEach((placementId,index)=>{const localId=batchCreated[index];this.lastApplyIdMap.placements[localId]=placementId;emit(this,'placement-created',{...expectedContext,localId,placementId});});}
       }
-      for(const pattern of previous.patterns)if(!next.patterns.some(p=>p.id===pattern.id)){await run('delete_pattern',{pattern_id:pattern.cloudId || pattern.id},true);const imported=patternContent(pattern.cloudRaw).importSource;if(imported?.format==='flp'&&Number.isSafeInteger(imported.patternId))notifyFl(this,{patternDeleted:{number:imported.patternId}});}
+      // FL-shaped project: FL Studio refuses to delete a pattern while it is still taking that pattern's clips off its
+      // Playlist (the delete mark then stays unapplied and FL keeps an unnamed pattern). The clips were deleted just
+      // above, so the pattern delete waits a moment for them.
+      const flClipsJustDeleted=(previous?.cloud?.rawProject??next?.cloud?.rawProject)?.dawView?.daw==='fl'&&writes.some(write=>write.name==='delete_pattern_placement'||write.name==='apply_pattern_placement_batch');
+      for(const pattern of previous.patterns)if(!next.patterns.some(p=>p.id===pattern.id)){if(flClipsJustDeleted)await new Promise(resolve=>setTimeout(resolve,FL_PATTERN_DELETE_SETTLE_MS));await run('delete_pattern',{pattern_id:pattern.cloudId || pattern.id},true);}
       // No compose/name matcher fallback: every deletion was typed and scoped
       // before any project mutation, and targets one persisted lane identity.
       for(const removal of removals){
