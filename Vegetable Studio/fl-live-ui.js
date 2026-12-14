@@ -1,0 +1,170 @@
+/** FL Studio's effect slots and automation clips in the page, on the project's live room (fl-room.js).
+ *
+ * `installFlLive(deps)` returns:
+ *  - `sync()`             the project changed or loaded: join the room of an FL-shaped project, leave otherwise;
+ *  - `mixerTrack(row)`    the FL mixer track of a Mixer row (Master = 0, an insert row = its number), else null;
+ *  - `renderEffects(row)` paints the row's ten FL slots into the effect rack; false when the row is not FL's;
+ *  - `paintAutomation()`  draws FL's automation clips on the Playlist (call after the Playlist is rendered);
+ *  - `createAutomation(target, {value, label})` a new automation clip at the playhead's bar, 4 bars long;
+ *  - `automationItem(target, value, label)` the "Create automation clip" menu tuple;
+ *  - `send(ops)`, `state()`, `room`.
+ *
+ * Nothing is drawn or sent for a project that is not FL-shaped, and nothing is sent when the host's room cannot
+ * carry ops: the person is told so instead.
+ */
+import {createFlRoom,flEffectSlots,flEffectAddOps,flEffectRemoveOps,flEffectEnableOps,flEffectNames,flAutomationClips,flAutomationCreateOps,flAutomationClipOps,flAutomationClipDeleteOps,flAutomationPointsOps,flRoomPpq} from './fl-room.js';
+
+const SVG='http://www.w3.org/2000/svg';
+const clamp=(value,min,max)=>Math.min(max,Math.max(min,value));
+
+/** Playlist geometry of an automation clip, in beats: pure, for the painter and its tests. */
+export function automationClipBeats(clip,ppq){return{start:clip.start/ppq,length:clip.length/ppq};}
+/** SVG path (viewBox 0 0 1000 100) through the clip's points; the last value holds to the clip's end. */
+export function automationPath(points,length){
+ if(!points.length||!(length>0))return'';
+ const x=tick=>Math.round(clamp(tick/length,0,1)*10000)/10,y=value=>Math.round((1-clamp(value,0,1))*1000)/10;
+ let path=`M0 ${y(points[0][1])}`;
+ for(const point of points){if(point[0]>length)break;path+=` L${x(point[0])} ${y(point[1])}`;}
+ const last=points.filter(point=>point[0]<=length).pop()||points[0];
+ return `${path} L1000 ${y(last[1])}`;
+}
+/** A moved point: its tick stays between its neighbours (the first stays at 0) and inside the value range. */
+export function movePoint(points,index,tick,value){
+ const next=points.map(point=>point.slice()),before=index>0?next[index-1][0]:0,after=index<next.length-1?next[index+1][0]:Infinity;
+ next[index][0]=index===0?0:Math.round(clamp(tick,before,after));next[index][1]=Math.round(clamp(value,0,1)*10000)/10000;return next;
+}
+/** A point added at a tick, keeping order. Returns `{points, index}`. */
+export function addPoint(points,tick,value){
+ const next=points.map(point=>point.slice()),at=Math.max(0,Math.round(tick));let index=next.findIndex(point=>point[0]>at);if(index<0)index=next.length;
+ next.splice(index,0,[at,Math.round(clamp(value,0,1)*10000)/10000,0,0]);return{points:next,index};
+}
+
+export function installFlLive({getRoom,getRawProject,isFlProject,$,esc,menu,toast,fail,textDialog,uid,getBarWidth,getBeatsPerBar=()=>4,getSnapBeats=()=>0,getPlayheadBeat=()=>0,canEdit=()=>true,openEffectWindow=null,onRoomChange=()=>{},log=()=>{},document:doc=globalThis.document,later=(fn,ms)=>globalThis.setTimeout(fn,ms),confirmMs=6000}={}){
+ const room=createFlRoom({getRoom,log});
+ let active=false,dragging=false,repaintWanted=false,effectsRow=null,lastPress=null;
+ const state=()=>active?room.state():{};
+ const flProject=()=>{try{return !!isFlProject();}catch{return false;}};
+ function send(ops){room.send(ops);log('fl-room-send',{keys:ops.map(op=>op[0]).slice(0,8)});return true;}
+ const guarded=fn=>(...args)=>{try{if(!canEdit())return toast('Finish the current edit first.');return fn(...args);}catch(error){fail(error);}};
+ function sync(){
+  const want=flProject();
+  if(want&&!active){active=true;room.start().then(()=>changed({reset:true}),()=>{});}
+  else if(!want&&active){active=false;room.stop();changed({reset:true});}
+  else if(want&&!room.joined&&room.available)room.start().then(()=>changed({reset:true}),()=>{});
+ }
+ function changed(detail){
+  if(dragging){repaintWanted=true;return;}
+  try{paintAutomation();}catch(error){log('fl automation paint failed',error);}
+  try{if(effectsRow)onRoomChange({...detail,effects:true});else onRoomChange(detail);}catch(error){log('fl room change failed',error);}
+ }
+ room.onChange(changed);
+
+ // ---------------------------------------------------------------- effect slots
+ function mixerTrack(row){
+  if(!active||!row)return null;
+  if(row.kind==='flInsert'&&Number.isSafeInteger(row.fl?.insert))return row.fl.insert;
+  if(row.kind==='bus'&&row.id==='master')return 0;
+  return null;
+ }
+ function effectMenu(event,track,slot,occupied){
+  const names=flEffectNames(state()),add=name=>guarded(()=>{send(flEffectAddOps({mixerTrack:track,slot,name}));toast(`${name} → ${track===0?'Master':`Insert ${track}`} slot ${slot}. FL Studio loads it.`);});
+  const items=[];
+  if(occupied){
+   if(typeof openEffectWindow==='function')items.push(['Open plug-in window','',()=>{try{openEffectWindow(track,slot);}catch(error){fail(error);}}]);
+   items.push([occupied.enabled?'Bypass':'Enable','',guarded(()=>send(flEffectEnableOps({mixerTrack:track,slot,name:occupied.name,enabled:!occupied.enabled})))]);
+   items.push(['Remove','',guarded(()=>{send(flEffectRemoveOps({mixerTrack:track,slot}));toast(`${occupied.name} removed from slot ${slot}.`);})]);
+   items.push(['Replace with…','',()=>{},true,'Pick a plug-in below']);
+  }
+  for(const name of names)items.push([name,'',add(name)]);
+  items.push(['Other plug-in…','',()=>textDialog('Add an FL Studio effect','Plug-in name, as FL Studio lists it','',name=>add(name)())]);
+  menu(event,items);
+ }
+ function renderEffects(row){
+  const track=mixerTrack(row);effectsRow=null;if(track===null)return false;
+  const host=$('#effect-rack');if(!host)return false;effectsRow=row.key;
+  const title=`<div class="effects-title"><span class="effect-lane-name">${esc(row.name||(track===0?'Master':`Insert ${track}`))}</span></div>`;
+  if(!room.available){host.innerHTML=`${title}<p class="effect-read-status" role="status">This Freestyle host does not pass FL Studio’s effect slots to the browser yet.</p>`;return true;}
+  if(!room.joined){host.innerHTML=`${title}<p class="effect-read-status" role="status">Connecting to FL Studio’s live room…</p>`;return true;}
+  const slots=flEffectSlots(state(),track),channels=Array.isArray(row.fl?.channels)&&row.fl.channels.length?`<p class="fl-insert-channels" title="Channels routed to this insert">← ${esc(row.fl.channels.map(channel=>channel.name).join(', '))}</p>`:'';
+  host.innerHTML=`${title}<div class="effect-slots fl-effect-slots" data-fl-mixer-track="${track}">${slots.map(entry=>entry.name
+   ?`<div class="effect-slot effect-slot-loaded${entry.enabled?'':' bypassed'}"><button class="effect-slot cloud-plugin-slot" data-fl-slot="${entry.slot}" title="Slot ${entry.slot} · ${esc(entry.name)} in FL Studio · click for options"><span class="effect-slot-arrow" aria-hidden="true">▸</span><span class="effect-slot-name">${esc(entry.name)}</span></button><button class="effect-slot-led" data-fl-bypass="${entry.slot}" aria-label="${entry.enabled?'Bypass':'Enable'} ${esc(entry.name)}" aria-pressed="${entry.enabled}" title="${entry.enabled?'On · click to bypass':'Bypassed · click to enable'}"></button></div>`
+   :`<button class="effect-slot empty-effect-slot" data-fl-slot="${entry.slot}" title="Add an FL Studio effect to slot ${entry.slot}"><span class="effect-slot-arrow" aria-hidden="true">▸</span><span class="effect-slot-name">Slot ${entry.slot}</span></button>`).join('')}</div>${channels}`;
+  for(const button of host.querySelectorAll('[data-fl-slot]'))button.onclick=event=>{const slot=Number(button.dataset.flSlot),entry=flEffectSlots(state(),track)[slot-1],r=button.getBoundingClientRect();effectMenu({clientX:event?.clientX||r.left,clientY:event?.clientY||r.bottom,preventDefault(){},stopPropagation(){}},track,slot,entry.name?entry:null);};
+  for(const button of host.querySelectorAll('[data-fl-bypass]'))button.onclick=guarded(event=>{event?.stopPropagation?.();const slot=Number(button.dataset.flBypass),entry=flEffectSlots(state(),track)[slot-1];if(entry.name)send(flEffectEnableOps({mixerTrack:track,slot,name:entry.name,enabled:!entry.enabled}));});
+  return true;
+ }
+
+ // ---------------------------------------------------------------- automation clips
+ const pxPerBeat=()=>getBarWidth()/getBeatsPerBar();
+ const snap=beats=>{const step=Number(getSnapBeats())||0;return step>0?Math.round(beats/step)*step:beats;};
+ function laneAt(clientY){for(const lane of doc.querySelectorAll('#track-lanes .lane-grid[data-track]')){const r=lane.getBoundingClientRect();if(clientY>=r.top&&clientY<r.bottom)return lane;}return null;}
+ function clipByKey(key){return flAutomationClips(state()).find(clip=>clip.key===key)||null;}
+ function gesture(event,handlers){
+  if(event.button!==0||event.isPrimary===false)return;event.preventDefault();event.stopPropagation();
+  const id=event.pointerId,view=doc.defaultView||globalThis;dragging=true;
+  const done=()=>{view.removeEventListener('pointermove',move,true);view.removeEventListener('pointerup',end,true);view.removeEventListener('pointercancel',cancel,true);dragging=false;repaintWanted=false;};
+  const move=e=>{if(e.pointerId!==id)return;e.preventDefault();e.stopPropagation();try{handlers.move(e);}catch(error){log('fl automation drag failed',error);}};
+  const end=e=>{if(e.pointerId!==id)return;e.stopPropagation();done();try{handlers.end(e);}catch(error){fail(error);}paintAutomation();};
+  const cancel=e=>{if(e.pointerId!==id)return;done();paintAutomation();};
+  view.addEventListener('pointermove',move,true);view.addEventListener('pointerup',end,true);view.addEventListener('pointercancel',cancel,true);
+ }
+ function paintAutomation(){
+  const host=$('#track-lanes');if(!host)return;
+  for(const old of host.querySelectorAll('.fl-automation-clip'))old.remove();
+  if(!active||!room.joined)return;
+  const picture=state(),ppq=flRoomPpq(picture),perBar=getBeatsPerBar();
+  for(const clip of flAutomationClips(picture)){
+   const lane=host.querySelector(`.lane-grid[data-track="${clip.track-1}"]`);if(!lane)continue;
+   const beats=automationClipBeats(clip,ppq),el=doc.createElement('div');
+   el.className=`clip fl-automation-clip${clip.muted?' muted-item':''}`;el.dataset.flAutomation=clip.key;el.dataset.flChannel=String(clip.channel);
+   el.style.left=`calc(${beats.start/perBar} * var(--bar))`;el.style.width=`calc(${beats.length/perBar} * var(--bar))`;el.style.touchAction='none';
+   el.title=`${clip.name} · automation clip in FL Studio · drag to move, double-click the curve to add a point, right-click for options. Its length is set in FL Studio: the clip there does not follow the last point`;
+   const title=doc.createElement('div');title.className='clip-title fl-automation-title';title.textContent=`⌁ ${clip.name}`;el.append(title);
+   const body=doc.createElement('div');body.className='fl-automation-body';
+   const svg=doc.createElementNS(SVG,'svg');svg.setAttribute('viewBox','0 0 1000 100');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('class','fl-automation-curve');
+   const line=doc.createElementNS(SVG,'path');line.setAttribute('d',automationPath(clip.points,clip.length));line.setAttribute('class','fl-automation-line');line.setAttribute('vector-effect','non-scaling-stroke');svg.append(line);body.append(svg);
+   clip.points.forEach((point,index)=>{
+    if(point[0]>clip.length)return;const handle=doc.createElement('span');handle.className='fl-automation-point';handle.dataset.flPoint=String(index);handle.style.left=`${point[0]/clip.length*100}%`;handle.style.top=`${(1-point[1])*100}%`;handle.title=`Point ${index+1}: ${Math.round(point[1]*100)}% · drag to move, right-click to delete`;
+    handle.onpointerdown=event=>{if(!canEdit())return;let points=clip.points;gesture(event,{move:e=>{const r=body.getBoundingClientRect();points=movePoint(clip.points,index,(e.clientX-r.left)/r.width*clip.length,1-(e.clientY-r.top)/r.height);handle.style.left=`${points[index][0]/clip.length*100}%`;handle.style.top=`${(1-points[index][1])*100}%`;line.setAttribute('d',automationPath(points,clip.length));},end:()=>{if(JSON.stringify(points)!==JSON.stringify(clip.points))send(flAutomationPointsOps(clip.channel,points));}});};
+    handle.oncontextmenu=event=>{event.preventDefault();event.stopPropagation();if(clip.points.length<=2)return toast('An automation clip keeps two points.');guarded(()=>send(flAutomationPointsOps(clip.channel,clip.points.filter((_,i)=>i!==index))))();};
+    body.append(handle);
+   });
+   el.append(body);
+   for(const type of ['click','mousedown','mouseup'])el.addEventListener(type,event=>event.stopPropagation());
+   el.onpointerdown=event=>{
+    if(event.target.closest?.('.fl-automation-point'))return;if(event.button!==0)return;if(!canEdit())return;
+    // A second press in the same place adds a point there (a prevented pointerdown gives no dblclick event).
+    {const r=body.getBoundingClientRect(),now=event.timeStamp,twice=lastPress&&lastPress.key===clip.key&&now-lastPress.time<450&&Math.abs(event.clientX-lastPress.x)<5&&Math.abs(event.clientY-lastPress.y)<5;lastPress={key:clip.key,time:now,x:event.clientX,y:event.clientY};
+     if(twice&&event.clientY>=r.top){lastPress=null;event.preventDefault();event.stopPropagation();const made=addPoint(clip.points,(event.clientX-r.left)/r.width*clip.length,1-(event.clientY-r.top)/r.height);try{send(flAutomationPointsOps(clip.channel,made.points));}catch(error){fail(error);}return;}}
+    const startX=event.clientX;let start=clip.start,track=clip.track,moved=false;
+    gesture(event,{move:e=>{if(Math.abs(e.clientX-startX)>2)moved=true;const startBeats=Math.max(0,snap(beats.start+(e.clientX-startX)/pxPerBeat()));start=Math.round(startBeats*ppq);el.style.left=`calc(${startBeats/perBar} * var(--bar))`;const over=laneAt(e.clientY);if(over){const next=Number(over.dataset.track)+1;if(next!==track){track=next;moved=true;}el.style.transform=`translateY(${over.getBoundingClientRect().top-lane.getBoundingClientRect().top}px)`;}},
+     end:()=>{if(moved&&(start!==clip.start||track!==clip.track))send(flAutomationClipOps(clip,{start,playlistTrack:track}));}});
+   };
+   el.oncontextmenu=event=>{if(event.target.closest?.('.fl-automation-point'))return;event.preventDefault();event.stopPropagation();const current=clipByKey(clip.key)||clip;menu(event,[[current.muted?'Unmute':'Mute','',guarded(()=>send(flAutomationClipOps(current,{muted:!current.muted})))],['Delete','',guarded(()=>{send(flAutomationClipDeleteOps(current));toast(`${current.name} removed from the Playlist.`);})]]);};
+   lane.append(el);
+  }
+ }
+ /** A new automation clip for `{channel, control}` or `{mixerTrack, control}`: on the first Playlist track with
+  * room at the playhead's bar, 4 bars long, flat at the control's current value. */
+ function createAutomation(target,{value=.5,label=null}={}){
+  if(!active)throw Object.assign(new Error('Open an FL Studio project to make FL automation clips.'),{code:'fl_room_unavailable'});
+  const picture=state(),ppq=flRoomPpq(picture),perBar=getBeatsPerBar(),startBeat=Math.max(0,Math.floor((Number(getPlayheadBeat())||0)/perBar)*perBar),start=Math.round(startBeat*ppq),length=Math.round(4*perBar*ppq);
+  const busy=new Map();for(const [key,item]of Object.entries(picture)){const m=/^pl\/(\d+)\/[^/]+$/.exec(key);if(!m||!item||typeof item!=='object')continue;const s=Number(item.s),l=Number(item.l);if(s<start+length&&s+l>start)busy.set(Number(m[1]),true);}
+  let playlistTrack=1;while(busy.has(playlistTrack)&&playlistTrack<500)playlistTrack++;
+  const made=flAutomationCreateOps(picture,{target,playlistTrack,start,length,value,id:`s-au${uid().replace(/[^A-Za-z0-9]/g,'').slice(0,20)}`,name:label});
+  send(made.ops);toast(`${made.label||'Automation'} → automation clip on Track ${playlistTrack}. FL Studio makes it.`);
+  // FL answers a clip it made with the channel's kind. Without that answer nobody made it (no FL Studio in the room,
+  // or the channel number was taken meanwhile): the keys are withdrawn so the page shows no clip FL does not have.
+  later(()=>{
+   if(!active||!room.joined)return;const now=state();if(now[`ch/${made.channel}/kind`]==='automation'||JSON.stringify(now[made.key])!==JSON.stringify(made.ops[2][1]))return;
+   try{send([[made.key,null],[`am/${made.channel}`,null],[`at/${made.channel}`,null]]);}catch(error){log('fl automation withdraw failed',error);}
+   toast('FL Studio did not make the automation clip (is FL Studio open in this session?). Nothing was added.');
+  },confirmMs);
+  return{...made,playlistTrack,start,length};
+ }
+ function automationItem(target,value,label){
+  if(!room.available)return['Create automation clip','FL Studio',()=>toast('This Freestyle host does not pass FL Studio edits from the browser yet.'),true,'The host’s live room cannot send edits'];
+  return['Create automation clip','FL Studio',guarded(()=>createAutomation(target,{value,label})),false,`${label||'This control'} → automation clip on FL Studio’s Playlist`];
+ }
+ return Object.freeze({room,sync,state,send,mixerTrack,renderEffects,paintAutomation,createAutomation,automationItem,get active(){return active;}});
+}

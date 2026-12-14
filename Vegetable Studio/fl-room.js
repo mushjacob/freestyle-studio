@@ -1,0 +1,272 @@
+/** FL Studio's live room picture, read and written by the page (docs/HOST_CONTRACT.md, "Live DAW room").
+ *
+ * An FL-shaped project's `daw-sync` room holds FL Studio's project as keys. The Studio API covers patterns, notes,
+ * Playlist pattern clips, channel levels and insert faders; the keys below have no Studio API request yet, so the
+ * page reads them from `host.dawRoom.state()` and writes them with `host.dawRoom.sendOps()` as a room member (the
+ * server relays the ops to every FL Studio in the room and keeps them for one that joins later):
+ *
+ * | key | value |
+ * | --- | --- |
+ * | `mx/<track>/<slot 1-10>` | the effect in a mixer slot `{n: plug-in name, m: mix 0..1, st?: FL's reference to its state}`; null removes it (track 0 = Master) |
+ * | `fx/<track>/<slot-1>/enabled` | `[plug-in name, 1|0]`: on or bypassed (a bare 1|0 from older members is read too). It can outlive a removed effect: `mx/<track>/<slot>` says what is loaded |
+ * | `at/<channel>` | what an automation clip controls: `{c: channel, k: "vol"|"pan"}` or `{mt: mixer track, k: "vol"|"pan"}`; an FL without that channel makes the clip from it (the channel must be the next free one) |
+ * | `am/<channel>` | the automation clip's points `[[tick, value 0..1, tension, shape], ...]`, ticks from the clip's start |
+ * | `pl/<track>/<id>` | a Playlist clip; `{au: channel, s: start tick, l: length ticks}` is an automation clip, `{p: pattern, s, l, o?, m?}` a pattern clip (`o` = ticks trimmed off its start, `m` = 1 muted) |
+ * | `pat/<n>/name` | a pattern's name |
+ * | `ch/count`, `ch/<c>/name`, `ch/<c>/kind` | the Channel Rack: how many channels, their names and kinds |
+ * | `ppq` | FL's ticks per beat (96 when absent) |
+ *
+ * Everything here is pure except `createFlRoom`, which holds the membership.
+ */
+export const FL_EFFECT_SLOTS=10;
+export const FL_MIXER_TRACK_MAX=126;
+const record=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+const int=value=>Number.isSafeInteger(value);
+const finite=value=>typeof value==='number'&&Number.isFinite(value);
+const clamp=(value,min,max)=>Math.min(max,Math.max(min,value));
+const round=(value,places=6)=>{const scale=10**places;return Math.round(value*scale)/scale;};
+const fail=(message,code='fl_room_invalid')=>Object.assign(new Error(message),{code});
+const track=value=>{if(!int(value)||value<0||value>FL_MIXER_TRACK_MAX)throw fail('Choose an FL Studio mixer track (0 to 126).');return value;};
+const slotNumber=value=>{if(!int(value)||value<1||value>FL_EFFECT_SLOTS)throw fail('Choose an effect slot (1 to 10).');return value;};
+
+/** FL's ticks per beat in this room. */
+export function flRoomPpq(state){const ppq=state?.ppq;return int(ppq)&&ppq>0&&ppq<=9600?ppq:96;}
+
+/** How many Channel Rack channels FL has: `ch/count`, or one past the highest channel any key names. */
+export function flRoomChannelCount(state){
+ let highest=-1;
+ for(const key of Object.keys(state||{})){const m=/^(?:ch|am|at)\/(\d+)(?:\/|$)/.exec(key);if(m)highest=Math.max(highest,Number(m[1]));}
+ const count=state?.['ch/count'];
+ return Math.max(int(count)&&count>=0?count:0,highest+1);
+}
+
+/** The ten effect slots of a mixer track: `[{slot, name, mix, enabled}]` (name null = empty). */
+export function flEffectSlots(state,mixerTrack){
+ track(mixerTrack);
+ return Array.from({length:FL_EFFECT_SLOTS},(_,index)=>{
+  const slot=index+1,value=state?.[`mx/${mixerTrack}/${slot}`],name=record(value)&&typeof value.n==='string'&&value.n.trim()?value.n:null,raw=state?.[`fx/${mixerTrack}/${index}/enabled`],enabled=Array.isArray(raw)?(raw[0]===name||typeof raw[0]!=='string'?raw[raw.length-1]:1):raw;
+  return{slot,name,mix:name&&finite(value.m)?clamp(value.m,0,1):1,enabled:name?!(enabled===0||enabled===false):false,wrapped:!!name&&/^Fruity Wrapper$/i.test(name)};
+ });
+}
+/** Ops that put a plug-in into a slot (an occupied slot is replaced, as in FL). */
+export function flEffectAddOps({mixerTrack,slot,name,mix=1}){
+ const clean=typeof name==='string'?name.trim():'';
+ if(!clean||clean.length>128||/[\u0000-\u001f\u007f]/.test(clean))throw fail('Name the plug-in as FL Studio lists it.');
+ if(/^Fruity Wrapper$/i.test(clean))throw fail('A VST or AU plug-in travels with the FL Studio project file; add it in FL Studio.');
+ return[[`mx/${track(mixerTrack)}/${slotNumber(slot)}`,{n:clean,m:round(clamp(finite(mix)?mix:1,0,1))}]];
+}
+export function flEffectRemoveOps({mixerTrack,slot}){return[[`mx/${track(mixerTrack)}/${slotNumber(slot)}`,null]];}
+/** Bypass or enable the plug-in in a slot: `[name, 1|0]`, the form FL Studio members publish. */
+export function flEffectEnableOps({mixerTrack,slot,name,enabled}){if(typeof name!=='string'||!name.trim())throw fail('That slot is empty.');return[[`fx/${track(mixerTrack)}/${slotNumber(slot)-1}/enabled`,[name,enabled?1:0]]];}
+/** The first empty slot of a mixer track, or null when all ten are taken. */
+export function flFreeEffectSlot(state,mixerTrack){return flEffectSlots(state,mixerTrack).find(entry=>!entry.name)?.slot??null;}
+
+/** FL Studio's own effects, by the name its plug-in database uses. A plug-in that is not on this list can be typed. */
+export const FL_STOCK_EFFECTS=Object.freeze(['Fruity Parametric EQ 2','Fruity Limiter','Fruity Compressor','Fruity Multiband Compressor','Maximus','Fruity Soft Clipper','Soundgoodizer','Transient Processor','Fruity Reeverb 2','Fruity Convolver','LuxeVerb','Fruity Delay 3','Fruity Delay Bank','Fruity Chorus','Fruity Flanger','Fruity Flangus','Fruity Phaser','Vintage Chorus','Vintage Phaser','Fruity Love Philter','Fruity Free Filter','Fruity Filter','EQUO','Fruity Stereo Enhancer','Fruity Stereo Shaper','Fruity Balance','Fruity Send','Fruity Blood Overdrive','Fruity Fast Dist','Fruity WaveShaper','Fruity Squeeze','Distructor','Hardcore','Effector','Gross Beat','Fruity Peak Controller','Fruity Formula Controller','Frequency Shifter','Pitcher','Fruity Vocoder','Vocodex','Edison','Wave Candy','Fruity Spectroman','Fruity dB Meter','Fruity NoteBook']);
+/** Stock effects plus every plug-in name the room already uses, stock order first. */
+export function flEffectNames(state){
+ const used=new Set();
+ for(const [key,value]of Object.entries(state||{}))if(/^mx\/\d+\/\d+$/.test(key)&&record(value)&&typeof value.n==='string'&&value.n.trim()&&!/^Fruity Wrapper$/i.test(value.n))used.add(value.n.trim());
+ return[...FL_STOCK_EFFECTS,...[...used].filter(name=>!FL_STOCK_EFFECTS.includes(name)).sort()];
+}
+
+/** `[[tick, value, tension, shape], ...]` sorted by tick, or [] for anything else. */
+export function flAutomationPoints(value){
+ if(!Array.isArray(value))return[];
+ return value.filter(point=>Array.isArray(point)&&finite(point[0])&&point[0]>=0&&finite(point[1])).map(point=>[point[0],clamp(point[1],0,1),finite(point[2])?clamp(point[2],-1,1):0,int(point[3])&&point[3]>=0?point[3]:0]).sort((a,b)=>a[0]-b[0]);
+}
+/** What an automation clip controls, in words, from its `at/<channel>` value. */
+export function flAutomationTargetLabel(state,target){
+ if(!record(target))return null;
+ const control={vol:'volume',pan:'pan',sep:'stereo separation'}[target.k]||(int(target.p)?`parameter ${target.p+1}`:null);if(!control)return null;
+ if(int(target.mt)){const name=state?.[`mx/${target.mt}/name`];const where=target.mt===0?'Master':typeof name==='string'&&name.trim()?name:`Insert ${target.mt}`;return int(target.sl)?`${where} slot ${target.sl} ${control}`:`${where} ${control}`;}
+ if(int(target.c)){const name=state?.[`ch/${target.c}/name`];return `${typeof name==='string'&&name.trim()?name:`Channel ${target.c+1}`} ${control}`;}
+ return null;
+}
+/** Every automation clip on FL's Playlist: `[{key, track, id, channel, start, length, roomLength, muted, name, points,
+ * target}]` (ticks; `track` is FL's 1-based Playlist track), in Playlist order. `length` (= `roomLength`) is the `l`
+ * FL Studio reports: FL decides an automation clip's length itself, takes no `l` from the room, and (seen on FL 25
+ * and 26) keeps it when the envelope's last point moves, so the view shows FL's length and offers no resize. */
+export function flAutomationClips(state){
+ const clips=[];
+ for(const [key,value]of Object.entries(state||{})){
+  const m=/^pl\/(\d+)\/([^/]+)$/.exec(key);if(!m||!record(value)||!int(value.au)||value.au<0)continue;
+  const playlistTrack=Number(m[1]),start=Number(value.s),length=Number(value.l);if(playlistTrack<1||playlistTrack>500||!(start>=0)||!(length>0))continue;
+  const channel=value.au,target=record(state[`at/${channel}`])?state[`at/${channel}`]:null,named=state[`ch/${channel}/name`],points=flAutomationPoints(state[`am/${channel}`]),last=points.length?points[points.length-1][0]:0;
+  clips.push({key,track:playlistTrack,id:m[2],channel,start,length,roomLength:length,muted:value.m===1||value.m===true,name:typeof named==='string'&&named.trim()?named:flAutomationTargetLabel(state,target)||`Automation ${channel+1}`,points,target});
+ }
+ return clips.sort((a,b)=>a.track-b.track||a.start-b.start||a.id.localeCompare(b.id));
+}
+const clipValue=clip=>({au:clip.channel,s:Math.round(clip.start),l:Math.max(1,Math.round(clip.roomLength??clip.length)),...(clip.muted?{m:1}:{})});
+/** Ops that make a new automation clip: its channel (the next free one), what it controls, its points and its
+ * Playlist clip, in the order an FL Studio needs them. The channel's count, name and kind are FL's to report (it
+ * names the clip itself), so they are not sent. `target` is `{channel, control}` or `{mixerTrack, control}`
+ * with control `vol` or `pan`. Returns `{ops, channel, key}`. */
+export function flAutomationCreateOps(state,{target,playlistTrack,start,length,value=.5,id,name=null}){
+ const control=target?.control;if(control!=='vol'&&control!=='pan')throw fail('Automation clips from the browser control volume or pan.');
+ let at;
+ if(int(target.mixerTrack))at={mt:track(target.mixerTrack),k:control};
+ else if(int(target.channel)&&target.channel>=0)at={c:target.channel,k:control};
+ else throw fail('Choose the channel or mixer track to automate.');
+ if(!int(playlistTrack)||playlistTrack<1||playlistTrack>500)throw fail('Choose a Playlist track for the automation clip.');
+ if(typeof id!=='string'||!/^[A-Za-z0-9_-]{4,64}$/.test(id))throw fail('The automation clip needs an id.');
+ const ticks=Math.max(1,Math.round(length)),begin=Math.max(0,Math.round(start)),level=round(clamp(finite(value)?value:.5,0,1)),channel=flRoomChannelCount(state),key=`pl/${playlistTrack}/${id}`;
+ const label=typeof name==='string'&&name.trim()?name.trim().slice(0,128):flAutomationTargetLabel(state,at);
+ return{channel,key,label,ops:[[`at/${channel}`,at],[`am/${channel}`,[[0,level,0,0],[ticks,level,0,0]]],[key,{au:channel,s:begin,l:ticks}]]};
+}
+/** Ops for a moved, muted or re-tracked automation clip (a clip changing track is null at the old key plus the same
+ * id at the new one, in one batch). Its length is not written: moving the last point makes the clip longer or shorter. */
+export function flAutomationClipOps(clip,{playlistTrack=clip.track,start=clip.start,muted=clip.muted}={}){
+ if(!int(playlistTrack)||playlistTrack<1||playlistTrack>500)throw fail('Choose a Playlist track for the automation clip.');
+ const next=clipValue({channel:clip.channel,start:Math.max(0,start),roomLength:clip.roomLength??clip.length,muted}),key=`pl/${playlistTrack}/${clip.id}`;
+ return key===clip.key?[[key,next]]:[[clip.key,null],[key,next]];
+}
+export function flAutomationClipDeleteOps(clip){return[[clip.key,null]];}
+/** Ops that replace an automation clip's points. The first point stays at tick 0, as FL keeps it. */
+export function flAutomationPointsOps(channel,points){
+ if(!int(channel)||channel<0)throw fail('Choose an automation clip.');
+ const clean=flAutomationPoints(points).map(point=>[Math.round(point[0]),round(point[1]),round(point[2]),point[3]]);
+ if(clean.length<1)throw fail('An automation clip keeps at least one point.');
+ const unique=[];for(const point of clean){if(unique.length&&unique[unique.length-1][0]===point[0])unique[unique.length-1]=point;else unique.push(point);}
+ unique[0][0]=0;
+ return[[`am/${channel}`,unique]];
+}
+/** The envelope's value at a tick (straight segments; a hold shape is drawn by the caller). */
+export function flAutomationValueAt(points,tick){
+ const list=flAutomationPoints(points);if(!list.length)return null;if(tick<=list[0][0])return list[0][1];
+ for(let i=1;i<list.length;i++)if(tick<=list[i][0]){const [t0,v0]=list[i-1],[t1,v1]=list[i];return t1===t0?v1:v0+(v1-v0)*(tick-t0)/(t1-t0);}
+ return list[list.length-1][1];
+}
+
+/** FL's pattern numbers a project already uses (`dawView.patterns`, each pattern's `importSource.patternId`, and the
+ * room's `pat/<n>/…` and `pn/<n>/…` keys). */
+export function flPatternNumbers(rawProject,patterns,state){
+ const used=new Set(),take=value=>{if(int(value)&&value>=1&&value<=9999)used.add(value);};
+ for(const entry of Array.isArray(rawProject?.dawView?.patterns)?rawProject.dawView.patterns:[])take(entry?.number);
+ for(const entry of Array.isArray(patterns)?patterns:[]){const dto=entry?.cloudRaw?.data?.pattern?entry.cloudRaw.data:entry?.cloudRaw??entry;const imported=dto?.pattern?.importSource??dto?.importSource;if(imported?.format==='flp')take(imported.patternId);}
+ for(const key of Object.keys(state||{})){const m=/^(?:pat|pn)\/(\d+)\//.exec(key);if(m)take(Number(m[1]));}
+ return used;
+}
+export function flNextPatternNumber(used){let next=1;for(const value of used)next=Math.max(next,value+1);return next;}
+export function flPatternNameOps(number,name){
+ if(!int(number)||number<1||number>9999)throw fail('That is not an FL Studio pattern.');
+ const clean=typeof name==='string'?name.trim().slice(0,128):'';if(!clean)throw fail('Name the pattern.');
+ return[[`pat/${number}/name`,clean]];
+}
+/** A pattern deleted for everyone: `pat/<N>/del` = 1 (every FL Studio deletes pattern N with its clips, and publishes
+ * the same mark when a person deletes one there). Only the mark: a `pat/<N>/name` written after it, even null, made
+ * FL Studio create pattern N again without a name (seen on the real rig). */
+export function flPatternDeleteOps(number){
+ if(!int(number)||number<1||number>9999)throw fail('That is not an FL Studio pattern.');
+ return[[`pat/${number}/del`,1]];
+}
+/** A pattern the view creates with number N: its name, and the delete mark of an earlier pattern N cleared. */
+export function flPatternCreateOps(number,name){return[...flPatternNameOps(number,name),[`pat/${number}/del`,null]];}
+/** FL pattern numbers the room marks deleted (`pat/<N>/del` = 1), ascending. */
+export function flDeletedPatterns(state){
+ const out=[];for(const [key,value]of Object.entries(state||{})){const m=/^pat\/(\d+)\/del$/.exec(key);if(m&&(value===1||value===true))out.push(Number(m[1]));}
+ return out.sort((a,b)=>a-b);
+}
+/** The room key and value of a pattern clip the Studio made (`s-<placement id>`), with FL's trim and mute:
+ * `{key, value}`. Ticks are rounded to whole FL ticks. */
+export function flPatternClipOp({playlistTrack,placementId,patternNumber,startTick,lengthTick,offsetTick=0,muted=false}){
+ if(!int(playlistTrack)||playlistTrack<1||playlistTrack>500||typeof placementId!=='string'||!placementId||!int(patternNumber)||patternNumber<1)throw fail('That clip is not on an FL Studio Playlist track.');
+ const offset=Math.max(0,Math.round(offsetTick));
+ return{key:`pl/${playlistTrack}/s-${placementId}`,value:{p:patternNumber,s:Math.max(0,Math.round(startTick)),l:Math.max(1,Math.round(lengthTick)),...(offset?{o:offset}:{}),...(muted?{m:1}:{})}};
+}
+
+/**
+ * The page's membership of the FL room. `host.dawRoom` must offer `state`, `onOps` and `sendOps` (the standalone host
+ * does; an older host does not, and then `available` is false and nothing is sent).
+ *
+ *  - `start()` joins (keeps the membership until `stop()`); safe to call again after a project change.
+ *  - `state()` the room's keys; `{}` until joined.
+ *  - `send(ops)` publishes; throws `fl_room_unavailable` / `fl_room_not_joined` with words for the person.
+ *  - `onChange(cb)` cb({ops, own, reset}) after the picture changed.
+ */
+export function createFlRoom({getRoom,log=()=>{}}={}){
+ const listeners=new Set();let joined=false,holding=false,stopOps=null,stopState=null,bound=null;
+ const room=()=>{try{return getRoom?.()||null;}catch{return null;}};
+ const capable=target=>!!target&&typeof target.join==='function'&&typeof target.state==='function'&&typeof target.onOps==='function'&&typeof target.sendOps==='function';
+ const emit=detail=>{for(const cb of [...listeners]){try{cb(detail);}catch(error){log('fl room listener failed',error);}}};
+ function bind(target){
+  if(bound===target)return;stopOps?.();stopState?.();bound=target;
+  stopOps=target.onOps((ops,meta={})=>emit({ops,own:meta.own===true,reset:meta.reset===true,from:meta.from??null}));
+  stopState=typeof target.onState==='function'?target.onState(snapshot=>{const now=snapshot?.joined===true;if(now!==joined){joined=now;emit({ops:[],own:false,reset:true,from:null});}}):null;
+ }
+ return Object.freeze({
+  get available(){return capable(room());},
+  get joined(){return joined;},
+  get canSend(){const target=room();return capable(target)&&joined;},
+  async start(){
+   const target=room();if(!capable(target)||target.available===false)return false;bind(target);
+   if(holding)return joined;holding=true;
+   try{const welcome=await target.join();joined=true;emit({ops:[],own:false,reset:true,from:null});return welcome?.role!=='viewer';}
+   catch(error){holding=false;joined=false;log('fl room join failed',error?.code||error);return false;}
+  },
+  stop(){const target=bound;if(holding&&target){try{target.leave();}catch{}}holding=false;joined=false;},
+  /** The project changed: the host reset its room; forget the membership so start() joins the new one. */
+  reset(){holding=false;joined=false;},
+  state(){const target=room();if(!capable(target)||!joined)return{};try{return target.state()||{};}catch{return{};}},
+  send(ops){
+   const target=room();
+   if(!capable(target))throw fail('This Freestyle host does not pass FL Studio edits from the browser yet.','fl_room_unavailable');
+   if(!joined)throw fail('FL Studio’s live room is not connected. Try again in a moment.','fl_room_not_joined');
+   if(!target.sendOps(ops))throw fail('The live room did not take the change (a viewer cannot edit).','fl_room_refused');
+   return true;
+  },
+  onChange(cb){listeners.add(cb);return()=>listeners.delete(cb);},
+ });
+}
+
+/** Audio clips. FL Studio publishes each as `pl/<track>/<id>` = `{a:<channel>, s, l, ss, se, m}` (ticks; `ss`/`se` the
+ * part of the sample played). The project's audio clips carry no room id, so a clip is matched once to the key with
+ * its channel, track and start, and from then on a change of the SAVED clip (start, length, offset, mute, track,
+ * removal) that the room does not already show is written to that key. Unknown fields of the value are kept.
+ * `clips`: `[{id, channel, track (1-based), startMs, durationSec, offsetSec, muted}]`; `tracked`: Map from the last
+ * call (empty at first). Returns `{ops, tracked, adopt}`; `adopt` lists paired clips FL Studio moved or trimmed (the
+ * room shows another start, length or offset than the unchanged saved clip) for the caller to save. A clip no key
+ * matches is left alone: nothing is invented. */
+export function flAudioClipSync(state,tracked,clips,{ppq=flRoomPpq(state),bpm=120}={}){
+ const tick=60000/(Number(bpm)>0?Number(bpm):120)/ppq,round2=value=>Math.round(value*100)/100,next=new Map(),ops=[],claimed=new Set([...(tracked||new Map()).values()].map(entry=>entry.key));
+ const keys=Object.entries(state||{}).filter(([key,value])=>/^pl\/\d+\/[^/]+$/.test(key)&&value&&typeof value==='object'&&Number.isSafeInteger(value.a));
+ const seen=new Set(),adopt=[],unpaired=[];
+ for(const clip of clips||[]){
+  if(!clip||typeof clip.id!=='string'||!Number.isSafeInteger(clip.channel)||!Number.isSafeInteger(clip.track)||clip.track<1||!Number.isFinite(clip.startMs)||!(clip.durationSec>0))continue;
+  seen.add(clip.id);
+  const lengthTicks=clip.durationSec*1000/tick,offsetTicks=Math.max(0,Number(clip.offsetSec)||0)*1000/tick,current={track:clip.track,s:Math.round(clip.startMs/tick),l:Math.round(lengthTicks),ss:round2(offsetTicks),m:clip.muted===true};
+  let entry=tracked?.get(clip.id);
+  if(!entry){
+   const match=keys.find(([key,value])=>!claimed.has(key)&&value.a===clip.channel&&Number(key.split('/')[1])===current.track&&value.s===current.s);
+   if(match){claimed.add(match[0]);next.set(clip.id,{key:match[0],channel:clip.channel,...current});}
+   else unpaired.push({clip,current});
+   continue;
+  }
+  const value=state?.[entry.key];
+  if(!value||typeof value!=='object'||value.a!==clip.channel)continue; // FL removed or replaced it: forget the pairing
+  const same=entry.track===current.track&&entry.s===current.s&&entry.l===current.l&&entry.ss===current.ss&&entry.m===current.m;
+  if(same){
+   // FL Studio moved or trimmed it (the room shows another place than the saved clip, which has not changed).
+   if(Number(entry.key.split('/')[1])===current.track&&Number.isFinite(value.s)&&Number.isFinite(value.l)&&value.l>0&&(value.s!==current.s||value.l!==current.l||Math.abs((Number(value.ss)||0)-current.ss)>=1))adopt.push({id:clip.id,key:entry.key,startTick:value.s,lengthTicks:value.l,offsetTicks:Math.max(0,Number(value.ss)||0)});
+   next.set(clip.id,entry);continue;
+  }
+  const shown=Number(entry.key.split('/')[1])===current.track&&value.s===current.s&&value.l===current.l&&Math.abs((Number(value.ss)||0)-current.ss)<1&&(value.m===true||value.m===1)===current.m;
+  let key=entry.key;
+  if(!shown){
+   key=`pl/${current.track}/${entry.key.split('/')[2]}`;const written={...value,s:current.s,m:current.m};
+   if(current.l!==entry.l||current.ss!==entry.ss){written.l=current.l;written.ss=current.ss;written.se=round2(offsetTicks+lengthTicks);}
+   if(key!==entry.key)ops.push([entry.key,null]);ops.push([key,written]);
+  }
+  next.set(clip.id,{key,channel:clip.channel,...current});
+ }
+ // The only clip of a channel on a track that found no key, and the only key of that channel and track no clip took:
+ // the same clip, which FL Studio has since moved. It is paired and FL's place adopted.
+ for(const {clip,current} of unpaired){
+  const sameSpot=item=>item.clip.channel===clip.channel&&item.current.track===current.track;if(unpaired.filter(sameSpot).length!==1)continue;
+  const free=keys.filter(([key,value])=>!claimed.has(key)&&value.a===clip.channel&&Number(key.split('/')[1])===current.track);if(free.length!==1)continue;
+  const [key,value]=free[0];claimed.add(key);next.set(clip.id,{key,channel:clip.channel,...current});
+  if(Number.isFinite(value.s)&&value.l>0)adopt.push({id:clip.id,key,startTick:value.s,lengthTicks:value.l,offsetTicks:Math.max(0,Number(value.ss)||0)});
+ }
+ for(const [id,entry] of tracked||[]){if(seen.has(id))continue;const value=state?.[entry.key];if(value&&typeof value==='object'&&value.a===entry.channel)ops.push([entry.key,null]);}
+ return {ops,tracked:next,adopt};
+}

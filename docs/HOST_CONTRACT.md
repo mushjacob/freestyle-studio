@@ -56,7 +56,10 @@ host.dawRoom = {
   onPresence(cb),                 // cb(peers) on every roster change -> unsubscribe
   sendSignal(to, data),           // {"type":"signal","to","data"}; false when not joined
   onSignal(cb),                   // cb(from, data) -> unsubscribe
-  iceServers(), peers(), onState(cb)  // latest TURN servers (auto-refreshed), roster, {joined, ...}
+  iceServers(), peers(), onState(cb), // latest TURN servers (auto-refreshed), roster, {joined, ...}
+  state(),                        // the room's keys as a frozen object ({} before join); same object until a change
+  onOps(cb),                      // cb(ops, {from, seq, own, reset, local}) on every change -> unsubscribe
+  sendOps(ops)                    // [[key, value|null], ...] -> false when not joined, a viewer, or an op is invalid
 }
 ```
 
@@ -66,6 +69,13 @@ host.dawRoom = {
   `{"type":"join","room":<code>,"peerId":"web-<device>","daw":"Freestyle Studio","dawConnected":false}`. It resolves
   on `welcome`; an `error` before it (e.g. `project_access_denied`, `origin_mismatch`) or a refused POST (`404`,
   `403`) rejects with `error.code`.
+- `state()` / `onOps` / `sendOps` are the room's stored picture (`welcome.state`, then every `ops` frame, and `reset`):
+  the keys FL Studio members publish (`pn/…`, `ch/…`, `pl/…`, `mx/…`, `fx/…`, `at/…`, `am/…`, `pat/…`, `tempo`, `ppq`).
+  `sendOps` sends `{"type":"ops","ops":[…]}`; the server relays it to the other members and keeps it. The Vegetable
+  Studio view uses it for what Freestyle has no request for yet (FL insert effects, FL automation clips, a pattern's
+  FL name, a clip's left trim and mute, audio clips): see `fl-room.js`. A host whose `dawRoom` lacks these three
+  leaves those parts read-only or absent; nothing else depends on them. The standalone dev host has them; the
+  embedded Freestyle host does not yet.
 - `peers[]` entries are the room's presence: `id`, `name`, `role` (`owner`/`editor`/`viewer`), `daw`,
   `dawConnected`, and when sent `liveEdits`, `unsynced`, `media`, `file`.
 - `iceServers` are the room's TURN credentials, valid in the browser (`new RTCPeerConnection({iceServers})`);

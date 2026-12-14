@@ -48,7 +48,7 @@ import {MixerStripView} from './mixer-strip-view.js';
 import {liveLaneGainMessage,liveLaneToggleMessage,livePluginParameterMessage,liveControlKey} from './cloud-live-control.js';
 import {readMixerStripMeter,paintMixerMeter,MIXER_METER_MAX_AGE_MS} from './mixer-meter-frame.js';
 import {MeterBallistics} from './mixer-meter-ballistics.js';
-import {flFaderLevelScale} from './fl-fader-scale.js';
+import {flFaderLevelScale,flFaderGainToPosition} from './fl-fader-scale.js';
 import {attachMixerPanKnob} from './mixer-pan-knob.js';
 import {attachChannelLevelKnob} from './channel-level-knob.js';
 import {ChannelSettingsView} from './channel-settings-view.js';
@@ -167,6 +167,9 @@ import {installMirrorUi} from './mirror-ui.js';
 import {mountPluginDatabase,acceptPluginDrops,pluginDatabaseRows} from './plugin-database-browser.js';
 import {normalizeClipWaveform,clipWaveformRequest} from './clip-waveform.js';
 import {startEmbeddedStudio} from './freestyle-embed.js';
+import {setFlInsertMix,applyFlInsertAnswer} from './fl-insert-mix.js';
+import {installFlLive} from './fl-live-ui.js';
+import {flPatternNameOps,flPatternDeleteOps,flPatternCreateOps,flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync} from './fl-room.js';
 import {AutomationStore,paintAutomationTracks,createAutomationFromControl,automationHostClip,chooseAutomationHost,laneAutomationWindow,laneVolumeValue,lanePanValue,automationTargetKey,normalizeAutomationPoints,automationCurveSvg,clipDurationSec,laneAutomationClipId} from './automation-ui.js';
 import {automationPointsEditor} from './automation-points-edit.js';
 import {attachInlineAutomationEditor} from './automation-inline-edit.js';
@@ -648,7 +651,9 @@ function sliceOwnsHistory(redo=false){if(sliceRecords().some(controller=>{const 
 function selectPattern(id){clearPianoSelection();stepPage=0;engine.selectedPattern=id;project.selectedPattern=id;selectedNote=null;const p=pattern();selectedChannel=Object.keys(p.notes||{}).find(k=>p.notes[k].length)||Object.keys(p.cloudSources||{})[0]||selectedChannel;syncRackFocus();renderAll();/* issue #11: arm the newly selected pattern so its Play is one data-channel message */engine.armPatternPreview?.('pattern-selected');}
 /** FL names a new pattern "Pattern N": the first N not already in use. */
 function nextPatternName(){const used=new Set(project.patterns.map(p=>p.name));let n=project.patterns.filter(p=>p.id!=='empty').length+1;while(used.has(`Pattern ${n}`))n++;return`Pattern ${n}`;}
-function addPattern(){const applied=edit(()=>{const p={id:'local-'+uid(),name:nextPatternName(),bars:1,steps:{},notes:{}};project.patterns=project.patterns.filter(p=>p.id!=='empty');project.patterns.push(p);project.selectedPattern=p.id;});if(applied)toast('New pattern. Add steps or draw notes.');}
+/** FL names a new pattern after its number; an FL-shaped project's next pattern gets FL's next free number. */
+function newPatternName(){if(project?.cloud?.rawProject?.dawView?.daw!=='fl')return nextPatternName();const name=`Pattern ${flNextPatternNumber(flPatternNumbers(project.cloud.rawProject,project.patterns,flLive?.state()||{}))}`;return project.patterns.some(p=>p.name===name)?nextPatternName():name;}
+function addPattern(){const applied=edit(()=>{const p={id:'local-'+uid(),name:newPatternName(),bars:1,steps:{},notes:{}};project.patterns=project.patterns.filter(p=>p.id!=='empty');project.patterns.push(p);project.selectedPattern=p.id;});if(applied)toast('New pattern. Add steps or draw notes.');}
 let nextEmptyPatternPending=false;
 function emptyPatternScore(value){try{return serializeCloudPattern(value,project).pattern.events.length===0;}catch{return false;}}
 async function nextEmptyPattern({naming=true}={}){
@@ -1079,7 +1084,7 @@ function renderPlaylist(){activePlaylistCancel?.();playlistSelection.sync(projec
   // Round 24: a track with a saved lane mutes through the same undoable path as the track menu's Mute.
   if(playlistTrackLaneMute(t)!==null){event?.stopPropagation?.();if(!playlistTrackEditable())return toast('Finish the current cloud edit before muting this track.');Promise.resolve().then(()=>togglePlaylistTrackMute(t)).then(syncPlaylistTrackLeds,fail);return;}
   edit(()=>{project.mutedTracks||=[];project.mutedTracks=project.mutedTracks.includes(t)?project.mutedTracks.filter(v=>v!==t):[...project.mutedTracks,t];});};});
- paintAutomationClips();tempoLane?.paint();
+ paintAutomationClips();flLive?.paintAutomation();if(flLive?.active){flQueueAudioClips();flQueueDeletedPatterns();}tempoLane?.paint();
  queueCloudWaveforms();
 }
 
@@ -1339,7 +1344,7 @@ function automationMenuItem(spec,reason=AUTOMATION_UNSUPPORTED){
 let controlValueClipboard=null;
 function valueClipboardItems(kind,current,apply,locked=false){const copied=controlValueClipboard?.kind===kind;return[['Copy value','',()=>{if(!Number.isFinite(Number(current())))throw new Error('This control has no known value to copy.');controlValueClipboard={kind,value:Number(current())};toast('Value copied.');},!Number.isFinite(Number(current()))],['Paste value',copied?formatClipboardValue(kind,controlValueClipboard.value):'',()=>apply(controlValueClipboard.value),locked||!copied]];}
 function formatClipboardValue(kind,value){return kind==='gain'?`${value>0?(20*Math.log10(value)).toFixed(1):'-∞'} dB`:kind==='pan'?`${Math.round(value*100)}%`:`${Math.round(value*100)}%`;}
-function mixerAutomationItem(row,control){if(row?.kind!=='lane')return automationMenuItem(null,AUTOMATION_NO_BUS);return automationMenuItem(control==='pan'?lanePanAutomation(row.id,row.name,row.values?.pan?.value):laneGainAutomation(row.id,row.name,row.values?.gain?.value));}
+function mixerAutomationItem(row,control){const flTrack=flLive?.mixerTrack(row);if(flTrack!=null){const state=row.values?.[control],shown=state?.known?state.value:control==='pan'?0:1;return flLive.automationItem({mixerTrack:flTrack,control:control==='pan'?'pan':'vol'},control==='pan'?(shown+1)/2:flFaderGainToPosition(shown),`${row.name} ${control==='pan'?'pan':'volume'}`);}if(row?.kind!=='lane')return automationMenuItem(null,AUTOMATION_NO_BUS);return automationMenuItem(control==='pan'?lanePanAutomation(row.id,row.name,row.values?.pan?.value):laneGainAutomation(row.id,row.name,row.values?.gain?.value));}
 function pluginParameterAutomation(controller,plugin,parameter){
  const instance=plugin?.instance_id??plugin?.instanceId??plugin?.id,laneId=controller?.target?.kind==='lane'?controller.target.id:null;
  if(!parameter||parameter.automatable===false||!laneId||typeof instance!=='string'||!instance||typeof parameter.id!=='string'||!parameter.id)return null;
@@ -1738,6 +1743,7 @@ async function mixerControl({row,before,value,scope,wait=false,reset=false,confi
  const actual=currentMixerModel().rows.find(item=>item.key===row.key);if(!actual?.controls[control]?.enabled)throw new Error('Reload the current mixer control before changing it.');
  // FL/Pro: the engine hears the change now over mozart-control and the view shows
  // it immediately; the queue persists the latest value per control, every click counts.
+ if(actual.kind==='flInsert'){const saved=mixerQueue.set({kind:'flInsert',id:actual.id},control,value,{scope:mixerScope(),before:confirmed!==undefined?confirmed:actual.values[control].persisted?.reported?actual.values[control].value:undefined});clientLog('mixer-click',{control,flInsert:actual.fl.insert,value,before});return wait?saved:undefined;}
  if(restMixer?.isRestMode){const cascade=mixerCascade([{target:{kind:actual.kind,id:actual.id},control,value}]);if(cascade)engine.patternHistory?.expectCascade?.(cascade.after);const live=sendLiveMixerFinal(actual,control,value);if(control!=='gain'&&control!=='pan')clientLog('mixer-click',{control,laneId:actual.id,kind:actual.kind,value,before,liveSent:live,liveStatus:engine.liveControl?.stats?.last?.status??null,queued:mixerQueue.entries.size,inFlight:restMixer.busy});const gestureBefore=before??actual.values[control].value,saved=mixerQueue.set({kind:actual.kind,id:actual.id},control,value,{scope:mixerScope(),before:confirmed!==undefined?confirmed:actual.values[control].value});retainMixerHistory(saved,{target:{kind:actual.kind,id:actual.id},rowKey:actual.key,control,before:gestureBefore,after:value,label:mixerStepLabel(reset?'Reset':MIXER_CONTROL_LABELS[control]||'Mixer',actual.name)});return wait?saved:undefined;}
  if(!sameMixerValue(actual.values[control].value,before))throw new Error('Reload the current mixer control before changing it.');
  mixerLastOperation=control==='pan'?'pan':actual.kind==='bus'&&actual.id==='master'?'master':'bus';
@@ -1864,6 +1870,14 @@ function renderMixerStatus(){const node=$('#mixer-state');if(!node)return;if(res
 let mixerRefreshRun=null,mixerRefreshAgain=false;function scheduleMixerRefresh(){if(mixerRefreshRun){mixerRefreshAgain=true;return mixerRefreshRun;}if(mixerQueue?.busy)return null;mixerRefreshRun=(async()=>{try{do{mixerRefreshAgain=false;await engine.refresh();}while(mixerRefreshAgain&&!mixerQueue?.busy);}catch{}finally{mixerRefreshRun=null;if(!mixerQueue?.busy)mixerQueue?.releaseHeld();renderMixer();}})();return mixerRefreshRun;}
 // Mixer value/receipt changes update the strips in place (no DOM replacement),
 // so fast M/S presses always land on a live element; structural changes re-render.
+/** One saved FL insert write (fl-insert-mix.js): FL Studio's own insert follows through the project's live room. */
+async function saveFlInsert(target,control,value){
+ const owner=project,projectId=engine.projectId,started=performance.now();
+ try{const answer=await setFlInsertMix({apiFetch:(path,init)=>freestyleHost().apiFetch(path,init),projectId,target,control,value});
+  if(project===owner&&engine.projectId===projectId&&applyFlInsertAnswer(project.cloud?.rawProject,answer))mixerModelEpoch++;
+  clientLog('fl-insert-save',{insert:answer.insert,control,value,status:answer.status,ms:Math.round(performance.now()-started)});return{receipt:{status:'confirmed',target,control,requested:value},savedConfirmed:true,flInsert:answer};}
+ catch(error){clientLog('fl-insert-save',{insert:target?.id,control,value,code:error?.code??null,status:error?.status??null,error:String(error?.message||error).slice(0,160)});throw error;}
+}
 function mixerValuesChanged(){mixerModelEpoch++;paintMixerSends();if(restMixer?.isRestMode&&!restMixer.busy&&!mixerQueue?.busy&&!engine.interacting&&mixerView)renderRack();if(!mixerView)return;if(mixerView.active)mixerRenderPending=true;else if(!mixerView.syncControls()){mixerView.render();renderEffects();}renderMixerStatus();}
 restMixer=new StudioApiMixer({engine,persistLaneMix:true,savedLaneMix:true,onChange:mixerValuesChanged,onApplied:()=>{if(!mixerQueue?.busy)scheduleMixerRefresh();}});
 // Agent-safe mixing: one live-mix revision per project (getEngineMix seed, our
@@ -1879,7 +1893,7 @@ const mixerSendRoutes=createSendRoutes({getRows:()=>currentMixerModel().rows,get
 function paintMixerSends(){try{mixerSendRoutes.paint();}catch{}}
 
 restMixer.mixRevision=mixRevision;engine.session.mixRevision=mixRevision;
-mixerQueue=new MixerControlQueue({onIdle:()=>{if(mixerQueue.holding)scheduleMixerRefresh();},persist:async(target,control,value)=>{/* a live sweep still in flight settles first, so the saved value is the last one the engine hears */const sweeping=liveMixSweep.finish(liveMixSweepKey(target,control));if(sweeping)await sweeping;const started=performance.now();try{const result=await restMixer.setControl(target,control,value);clientLog('mixer-save',{control,laneId:target.id,value,status:result.receipt?.status,route:result.receipt?.route??null,savedConfirmed:result.savedConfirmed,ms:Math.round(performance.now()-started)});return result;}catch(error){clientLog('mixer-save',{control,laneId:target.id,value,status:error?.studioMixerReceipt?.status??null,code:error?.code??null,error:String(error?.message||error).slice(0,160),ms:Math.round(performance.now()-started)});throw error;}},isCurrent:scope=>JSON.stringify(scope)===JSON.stringify(mixerScope()),onChange:mixerValuesChanged,onError:(error,{target,control})=>{if(isMixRevisionConflict(error)){noteMixConflict(error);return;}const row=currentMixerModel().rows.find(item=>item.kind===target.kind&&item.id===target.id);if(row&&['rejected','not_sent','conflict'].includes(error?.studioMixerReceipt?.status??'not_sent')&&row.values?.[control]?.known)sendLiveMixerFinal(row,control,row.values[control].value);if(error?.code!=='studio_mixer_scope_changed')toast(error.message);}});
+mixerQueue=new MixerControlQueue({onIdle:()=>{if(mixerQueue.holding)scheduleMixerRefresh();},persist:async(target,control,value)=>{if(target?.kind==='flInsert')return saveFlInsert(target,control,value);/* a live sweep still in flight settles first, so the saved value is the last one the engine hears */const sweeping=liveMixSweep.finish(liveMixSweepKey(target,control));if(sweeping)await sweeping;const started=performance.now();try{const result=await restMixer.setControl(target,control,value);clientLog('mixer-save',{control,laneId:target.id,value,status:result.receipt?.status,route:result.receipt?.route??null,savedConfirmed:result.savedConfirmed,ms:Math.round(performance.now()-started)});return result;}catch(error){clientLog('mixer-save',{control,laneId:target.id,value,status:error?.studioMixerReceipt?.status??null,code:error?.code??null,error:String(error?.message||error).slice(0,160),ms:Math.round(performance.now()-started)});throw error;}},isCurrent:scope=>JSON.stringify(scope)===JSON.stringify(mixerScope()),onChange:mixerValuesChanged,onError:(error,{target,control})=>{if(isMixRevisionConflict(error)){noteMixConflict(error);return;}const row=currentMixerModel().rows.find(item=>item.kind===target.kind&&item.id===target.id);if(row&&['rejected','not_sent','conflict'].includes(error?.studioMixerReceipt?.status??'not_sent')&&row.values?.[control]?.known)sendLiveMixerFinal(row,control,row.values[control].value);if(error?.code!=='studio_mixer_scope_changed')toast(error.message);}});
 mixerState=new CloudMixerState({engine,onChange:mixerChanged});
 // Bind a read to the canonical snapshot present at request start. A newer
 // acceptance cannot inherit authorization from an older reply still in flight.
@@ -2049,7 +2063,7 @@ function mountMixerSidePanel(row,c){
  if(!mixerEqSection){try{const options=scopedMixerOptions(c);mixerEqSection=mountMixerEqSection({projectId,laneId,trackId:engine.session.trackId??null,laneName:row.name||c.name||'Track',fetch:options.fetch,historyFetch:()=>scopedMixerOptions(c,{historyStep:true}).fetch,history:engine.patternHistory,historyScope:()=>engine.patternHistory?.context?.(),log:clientLog,onError:fail,hintElement:$('#hint'),onMenu:(event,items)=>menu(event,items),onTypeIn:(title,label,value,apply)=>textDialog(title,label,value,apply)});mixerEqSection.projectId=projectId;}catch(error){clientLog('mixer-eq-load-error',{laneId,message:String(error?.message||error).slice(0,160)});return;}}
  host.append(mixerEqSection.element);
 }
-function renderEffects(){const owner=project,row=currentMixerRow(),base=mixerRowChannel(row),scope=JSON.stringify(mixerScope()),state=mixerFxStates.get(mixerFxKey(row)),cached=!state?.reading&&state?.acceptedProject===owner&&state?.readScope===scope&&Array.isArray(state.plugins),c=cached?{...base,plugins:state.plugins}:base,name=c?.name||'Mixer',plugins=normalizeLoadedPlugins(c?.plugins),recovery=!!state?.controller?.pluginMutation?.requiresInspection;$('#mixer-selected-title').textContent='- '+name;
+function renderEffects(){if(flLive?.renderEffects(currentMixerRow())){$('#mixer-selected-title').textContent='- '+(currentMixerRow()?.name||'Mixer');return;}const owner=project,row=currentMixerRow(),base=mixerRowChannel(row),scope=JSON.stringify(mixerScope()),state=mixerFxStates.get(mixerFxKey(row)),cached=!state?.reading&&state?.acceptedProject===owner&&state?.readScope===scope&&Array.isArray(state.plugins),c=cached?{...base,plugins:state.plugins}:base,name=c?.name||'Mixer',plugins=normalizeLoadedPlugins(c?.plugins),recovery=!!state?.controller?.pluginMutation?.requiresInspection;$('#mixer-selected-title').textContent='- '+name;
  if(restMixer?.isRestMode&&activeEditor()==='mixer'&&mixerFxReadRequests.has(mixerFxKey(row))&&row?.kind==='lane'&&base?.plugins.some(plugin=>plugin.index===null)&&!cached&&!state?.reading&&!state?.busy&&(state?.requestScope!==scope||state?.requestProject!==owner))queueMicrotask(()=>readMixerFxSlots(base,row,scope).catch(fail));
  const indexed=new Map(plugins.filter(plugin=>Number.isInteger(plugin.index)&&plugin.index>=0).map(plugin=>[plugin.index,plugin])),pending=savedSlotPlugins(plugins,indexed),count=Math.max(10,...[...indexed.keys(),...pending.keys()].map(index=>index+1));
  const slots=Array.from({length:count},(_,index)=>{const plugin=indexed.get(index),saved=pending.get(index),shown=plugin?.pending?plugin:!plugin?saved:null;if(shown)return `<div class="effect-slot effect-slot-loaded effect-slot-pending" aria-busy="true"><button class="cloud-plugin-slot" disabled title="Slot ${index+1} · ${esc(shown.name)} (reading its live slot…)"><span class="effect-slot-arrow" aria-hidden="true">▸</span><span class="effect-slot-name">${esc(shown.name)}</span></button></div>`;if(!plugin)return `<button class="effect-slot empty-effect-slot" data-add-effect title="Add an effect to the next free slot" ${!engine.ready?'disabled':''}><span class="effect-slot-arrow" aria-hidden="true">▸</span><span class="effect-slot-name">Slot ${index+1}</span></button>`;
@@ -2869,7 +2883,7 @@ $('#arrangement-scroll').addEventListener('contextmenu',event=>{const label=even
  try{playlistTrackMenu(event,+label.dataset.track);}catch(error){fail(error);}});
 $('#arrangement-scroll').addEventListener('pointerdown',event=>{
  // The ruler itself is scrubbed by RulerScrub (press = place the song position, drag = scrub it).
- if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.target.closest('.track-label,.clip-resize,.clip-trim-start,.clip-fade-handle,#timeline-ruler')||!event.target.closest('.lane-grid,.clip'))return;
+ if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.target.closest('.track-label,.clip-resize,.clip-trim-start,.clip-fade-handle,.fl-automation-clip,#timeline-ruler')||!event.target.closest('.lane-grid,.clip'))return;
  if(tool!=='select')return;
  const rawBeat=Math.max(0,(event.clientX-$('#arrangement').getBoundingClientRect().left-PLAYLIST_GUTTER)/barWidth*4),beat=event.altKey?rawBeat:quantize(rawBeat);
  setPlaylistCursor(beat);
@@ -3150,7 +3164,7 @@ function insertChannelItems(c,where){const sources=savedPatternSources(c.pattern
 function cutGroupItems(c){const group=c.cloudSource?.cutGroup;return[{label:'None',checked:!(group>0),run:()=>updateRackChannel(c,{cutGroup:null},'Cut group')},null,...Array.from({length:8},(_,index)=>({label:`Group ${index+1}`,checked:group===index+1,run:()=>updateRackChannel(c,{cutGroup:index+1},'Cut group')}))];}
 function midiChannelItems(c){const current=c.cloudSource?.midiChannel??null;return Array.from({length:16},(_,index)=>({label:`MIDI channel ${index+1}`,checked:(current??1)===index+1,run:()=>updateRackChannel(c,{midiChannel:index===0&&current===null?null:index+1},'MIDI channel')}));}
 function routeItems(c){const lanes=(engine.session.rawProject?.lanes||[]).filter(lane=>lane?.kind==='instrument'&&typeof lane.id==='string'),current=c.cloudSource?.outputLaneId??null;return[{label:'Pattern clip’s track',checked:!current,run:()=>updateRackChannel(c,{outputLaneId:null},'Route to mixer track')},null,...lanes.map(lane=>({label:lane.name||'Track',checked:current===lane.id,run:()=>updateRackChannel(c,{outputLaneId:lane.id},'Route to mixer track')}))];}
-function channelAutomationItems(c){const laneId=c.laneId||c.cloudSource?.outputLaneId||null,why='Freestyle automates a track’s volume and pan; this channel plays through no track of its own (Assign to new instrument track first).',as=(label,tuple)=>({label,run:tuple[2],disabled:!!tuple[3],title:tuple[4]||''});return[as('Volume',automationMenuItem(laneGainAutomation(laneId,c.name),why)),as('Panning',automationMenuItem(lanePanAutomation(laneId,c.name),why))];}
+function channelAutomationItems(c){const flRef=flLive?.active?flSourceRef(c?.cloudSource):null;if(flRef&&Number.isSafeInteger(flRef.channel)){const as=(label,tuple)=>({label,run:tuple[2],disabled:!!tuple[3],title:tuple[4]||''}),volume=flChannelStripValue(c,'gain'),pan=flChannelStripValue(c,'pan');return[as('Volume',flLive.automationItem({channel:flRef.channel,control:'vol'},Number.isFinite(volume)?Math.min(1,volume):.78,`${c.name} volume`)),as('Panning',flLive.automationItem({channel:flRef.channel,control:'pan'},Number.isFinite(pan)?(pan+1)/2:.5,`${c.name} pan`))];}const laneId=c.laneId||c.cloudSource?.outputLaneId||null,why='Freestyle automates a track’s volume and pan; this channel plays through no track of its own (Assign to new instrument track first).',as=(label,tuple)=>({label,run:tuple[2],disabled:!!tuple[3],title:tuple[4]||''});return[as('Volume',automationMenuItem(laneGainAutomation(laneId,c.name),why)),as('Panning',automationMenuItem(lanePanAutomation(laneId,c.name),why))];}
 function toggleRackWaveform(c){if(rackWaveformChannels.has(c.id))rackWaveformChannels.delete(c.id);else rackWaveformChannels.add(c.id);paintRackChannelDecor();}
 /** FL Channel Rack swing knob: the pattern's saved `swing` (0–100%), one undoable pattern edit per gesture. */
 let rackSwingKnob=null,rackSwingKey='';
@@ -3579,6 +3593,14 @@ async function laneHistoryCall(name,laneId){
 }
 function laneOnlyHosts(raw,laneId,placementId){return !raw.clips.some(clip=>clip.laneId===laneId)&&raw.placements.every(row=>row.laneId!==laneId||row.id===placementId)&&!raw.patterns.some(pattern=>(pattern.pattern?.sources||[]).some(source=>source.laneId===laneId));}
 async function movePatternToNewRow(clip,state){
+ // FL-shaped project: the row is one of FL's Playlist tracks. Only a new clip can open an empty FL track
+ // (createPatternPlacement with no lane and the row as displayOrder), so the move is one edit that removes the clip
+ // and places it again there; FL Studio sees the clip leave its track and arrive on the other. A plain lane made
+ // here would not be an FL track and the clip would vanish from FL's Playlist.
+ if(project?.cloud?.rawProject?.dawView?.daw==='fl'){
+  const done=edit(()=>{const index=project.clips.findIndex(item=>item.id===clip.id);if(index<0)return;const old=project.clips[index];project.clips.splice(index,1);project.clips.push({id:uid(),patternId:old.patternId,track:state.track,start:state.start,length:old.length,...(old.name!=null?{name:old.name}:{})});});
+  if(!done)throw new Error('Wait for the current cloud operation to finish.');clientLog('playlist-fl-empty-track-move',{placementId:clip.cloudId,row:state.track});return;
+ }
  if(laneMoveBusy||workspaceBusy()||engine.patternHistory?.optimisticPending)throw new Error('Wait for the current cloud operation to finish.');
  const placementId=clip.cloudId,row=state.track,startMs=Math.round(state.start*60000/project.bpm),scope=engine.patternHistory.context();laneMoveBusy=true;let laneId=null,moved=false,pending=null;
  // FL: the clip shows on the dropped row at once (a placeholder lane) while
@@ -4208,7 +4230,7 @@ engine.onProject=next=>{if(windows.dragging){queuedProject=next;return;}applyPro
 // are repainted (a full renderAll per rapid ⌘Z press cost ~110 ms). The
 // confirmed model renders everything through onProject when the chain settles.
 engine.onProjectPreview=(next,areas=['playlist'])=>{if(windows.dragging){queuedProject=next;return;}if((next.cloud?.projectId||next.id)!==(project?.cloud?.projectId||project?.id)){applyProjectUi(next);return;}activePlaylistCancel?.();if(areas.includes('rack'))activeRackCancel?.();if(areas.includes('piano'))activePianoCancel?.();const selection=[...playlistSelection.ids];project=next;if(!project.channels.length)project.channels=[{id:'empty',name:'Add a cloud channel',type:'cloud',volume:1,pan:0,effects:{}}];if(!project.patterns.length)project.patterns=[{id:'empty',name:'New pattern',bars:1,steps:{},notes:{}}];if(!project.channels.find(c=>c.id===selectedChannel))selectedChannel=project.channels[0].id;playlistSelection.sync(project);playlistSelection.select(selection);if(areas.includes('patterns'))renderPatterns();if(areas.includes('rack'))renderRack();if(areas.includes('piano'))renderPiano();if(areas.includes('mixer'))renderMixer();renderPlaylist();};
-engine.onProjectLoaded=()=>{syncMixRevision();mirrorUi?.syncProject();};
+engine.onProjectLoaded=()=>{syncMixRevision();mirrorUi?.syncProject();flLive?.sync();};
 // Issue #4: finalize answered "placed": the take shows at its engine start and length now; the project read that follows draws the saved row.
 engine.onTakePlaced=info=>{if(info.projectId!==engine.projectId)return;if(liveRecordingClip.place({startSec:info.startSec,durationSec:info.durationSec,clipId:info.clipId}))clientLog('recording-placed',{takeId:info.takeId,clipId:info.clipId,durationSec:info.durationSec});};
 // Issue #4: the background half of a placed take. A refusal means Freestyle removed the placed clip.
@@ -4276,7 +4298,7 @@ laneCreate=new CloudLaneCreate({engine,onChange:()=>{mixerView?.render();laneCre
 const emptyInstrument=new CloudEmptyInstrument({engine,onChange:()=>{mixerView?.render();laneCreateDialog?.render();}});
 laneCreateDialog=new CloudLaneCreateDialog({controller:laneCreate,onLaneCreate:options=>createLaneWithHistory(options),getScope:fileImportScope,isEditable:()=>directLevelEditable()&&!engine.interacting,onStatus:toast,getInstrumentAvailability:()=>uiFeature('create_instrument'),loadInstrumentOptions:()=>emptyInstrument.catalog(),onInstrument:args=>{requireUiFeature('create_instrument');return createLaneWithHistory(args,{instrument:true});},onInstrumentInspect:()=>emptyInstrument.inspect(),onCreated:async receipt=>{await engine.refresh();if(receipt.kind==='instrument'){const lane=(project.cloud?.rawProject?.lanes||[]).find(lane=>lane.id===receipt.receipt.laneId&&lane.kind==='instrument');if(!lane||!receipt.receipt.emptyConfirmed)throw new Error('Inspect the saved tracks to confirm the empty instrument lane.');focusCreatedLane(lane.id);}else focusCreatedLane(receipt.lane?.id);},onInspected:async()=>{await engine.refresh();renderAll();},onSettled:()=>engine.onEditSettled()});
 $('#new-track').onclick=()=>{if(!engine.ready)return openCloudPanel().catch(fail);try{return laneCreateDialog.open();}catch(error){fail(error);}};
-window.vegetableStudio={get embedded(){return embeddedStudio;},get mirrorUi(){return mirrorUi;},waveformPyramid,waveformPainter,liveRecordingClip,pluginCatalogs,warmPluginCatalogs,bridgeDiagnostics,pluginInventory,get cloudQueueTimeoutMs(){return cloudQueueTimeoutMs;},set cloudQueueTimeoutMs(value){if(Number.isFinite(value)&&value>=0)cloudQueueTimeoutMs=value;},get historyStepWaitMs(){return historyStepWaitMs;},set historyStepWaitMs(value){if(Number.isFinite(value)&&value>=0)historyStepWaitMs=value;},cloudBlockers(){const now=performance.now();return{reasons:cloudBlockerReasons().map(reason=>({reason,forMs:Math.round(now-(cloudBlockerSince.get(reason)??now))})),queueWaits:structuredClone(cloudQueueWaits)};},get midiInput(){return midiInput;},get pianoPreviewNotes(){return pianoPreviewNotes;},get playlistCloneState(){const state=lastPlaylistClone?.snapshot();return state?{...state,busy:state.busy||playlistClonePending}:playlistClonePending?{status:'flushing',busy:true}:null;},get project(){return clone(project);},get playlistSelection(){return [...playlistSelection.ids];},get playing(){return engine.playing;},get mode(){return mode;},engine,automationStore,sampleEditor,regionEffects,timingMap,timingDialog,windows,timelineViewport,pianoViewport,playlistLoop,playlistNavigator,pianoNavigator,clipWaveforms,rangeEdits,get audioSlices(){return audioSlices.map(entry=>({projectId:entry.projectId,revision:entry.revision,state:entry.controller.snapshot()}));},playlistKeyboard,noteProperties,playlistStroke,rackStepGesture,rackGraph,rackSelector,rackClipboardWriter,rackSampleRegistration,restMixer,mixerQueue,mixRevision,resetChannelLevels,mixerState,mixerPan,mixerMaster,mixerLive,mixerRouting,mixerRoutingDialog,mixerView,fileDrop,laneCreate,emptyInstrument,laneCreateDialog,playlistClipboard,get playlistClipboardRecords(){return playlistClipboardRecords.map(record=>({projectId:record.projectId,applied:record.applied,state:record.controller.snapshot()}));},get rackControlState(){return rackControlWidgets.map(widget=>({label:widget.button.getAttribute('aria-label'),active:widget.active,pending:widget.pending,gesture:widget.gesture?{kind:widget.gesture.kind,pointerId:widget.gesture.pointerId,before:widget.gesture.before,value:widget.gesture.value}:null,valid:widget.active?widget.valid():null}));},get mixerModel(){return clone(currentMixerModel());},get projectRack(){return clone(currentProjectRack());},get rackViewError(){return rackViewError;},version:'0.4.0-fl-cloud'};
+window.vegetableStudio={get embedded(){return embeddedStudio;},get flLive(){return flLive;},get mirrorUi(){return mirrorUi;},waveformPyramid,waveformPainter,liveRecordingClip,pluginCatalogs,warmPluginCatalogs,bridgeDiagnostics,pluginInventory,get cloudQueueTimeoutMs(){return cloudQueueTimeoutMs;},set cloudQueueTimeoutMs(value){if(Number.isFinite(value)&&value>=0)cloudQueueTimeoutMs=value;},get historyStepWaitMs(){return historyStepWaitMs;},set historyStepWaitMs(value){if(Number.isFinite(value)&&value>=0)historyStepWaitMs=value;},cloudBlockers(){const now=performance.now();return{reasons:cloudBlockerReasons().map(reason=>({reason,forMs:Math.round(now-(cloudBlockerSince.get(reason)??now))})),queueWaits:structuredClone(cloudQueueWaits)};},get midiInput(){return midiInput;},get pianoPreviewNotes(){return pianoPreviewNotes;},get playlistCloneState(){const state=lastPlaylistClone?.snapshot();return state?{...state,busy:state.busy||playlistClonePending}:playlistClonePending?{status:'flushing',busy:true}:null;},get project(){return clone(project);},get playlistSelection(){return [...playlistSelection.ids];},get playing(){return engine.playing;},get mode(){return mode;},engine,automationStore,sampleEditor,regionEffects,timingMap,timingDialog,windows,timelineViewport,pianoViewport,playlistLoop,playlistNavigator,pianoNavigator,clipWaveforms,rangeEdits,get audioSlices(){return audioSlices.map(entry=>({projectId:entry.projectId,revision:entry.revision,state:entry.controller.snapshot()}));},playlistKeyboard,noteProperties,playlistStroke,rackStepGesture,rackGraph,rackSelector,rackClipboardWriter,rackSampleRegistration,restMixer,mixerQueue,mixRevision,resetChannelLevels,mixerState,mixerPan,mixerMaster,mixerLive,mixerRouting,mixerRoutingDialog,mixerView,fileDrop,laneCreate,emptyInstrument,laneCreateDialog,playlistClipboard,get playlistClipboardRecords(){return playlistClipboardRecords.map(record=>({projectId:record.projectId,applied:record.applied,state:record.controller.snapshot()}));},get rackControlState(){return rackControlWidgets.map(widget=>({label:widget.button.getAttribute('aria-label'),active:widget.active,pending:widget.pending,gesture:widget.gesture?{kind:widget.gesture.kind,pointerId:widget.gesture.pointerId,before:widget.gesture.before,value:widget.gesture.value}:null,valid:widget.active?widget.valid():null}));},get mixerModel(){return clone(currentMixerModel());},get projectRack(){return clone(currentProjectRack());},get rackViewError(){return rackViewError;},version:'0.4.0-fl-cloud'};
 
 $('#mode').classList.add('song');
 
@@ -4331,6 +4353,65 @@ Object.assign(window.vegetableStudio,{rackSampleUpload,samplePlacement,patternLe
 // ---------------------------------------------------------------- DAW mirror
 // PROTOCOL_DAW_MIRROR.md: with a desktop member's FL Studio in the project's live room, this page hears it (WebRTC data
 // channel), follows its view, shows its plug-in windows, plays notes and records into it. Mozart otherwise.
+var flLive=null;
+try{flLive=installFlLive({getRoom:()=>freestyleHost()?.dawRoom,getRawProject:()=>project?.cloud?.rawProject,isFlProject:()=>project?.cloud?.rawProject?.dawView?.daw==='fl',$,esc,menu,toast,fail,textDialog,uid,getBarWidth:()=>barWidth,getBeatsPerBar:()=>project?.beatsPerBar||4,getSnapBeats:()=>+$('#snap').value||0,getPlayheadBeat:()=>automationPlayheadBeat(),canEdit:()=>!!engine.ready,openEffectWindow:(track,slot)=>{if(!mirrorUi?.openEffect?.(track,slot))toast('The plug-in window opens when FL Studio is mirrored in this session.');},onRoomChange:()=>{if(flLive?.mixerTrack(currentMixerRow())!=null)renderEffects();},log:(name,data)=>{try{clientLog(String(name),data instanceof Error?{error:String(data.message)}:data||{});}catch{}}});flLive.sync();}catch(error){console.warn('[fl-live] unavailable:',error?.message||error);}
+// What the Studio API does not publish to FL's room yet, the page says itself as a room member (fl-room.js): a new or
+// renamed pattern's name, and a Studio-made pattern clip's left trim and mute (`o`, `m`).
+const flClipQueue=new Set();let flClipTimer=null;
+// Audio clips on FL tracks: the saved project is compared with what it was; a change FL's room does not show yet
+// (move, trim, mute, other track, removal) is written to the clip's room key. Only Freestyle's saved answer counts,
+// never an edit still in flight, and only once the project and the room are both there.
+let flAudioTracked={projectId:null,map:new Map()},flAudioTimer=null;const flAudioAdopted=new Map(),flCanEdit=()=>{try{return flLive.room.canSend&&!workspaceBusy();}catch{return false;}};
+function flSavedAudioClips(){
+ const raw=project?.cloud?.rawProject;if(!raw||!Array.isArray(raw.clips)||!Array.isArray(raw.lanes))return null;
+ const lanes=new Map(raw.lanes.map(lane=>[lane.id,lane])),rows=new Map((project.audioClips||[]).map(clip=>[clip.cloudId,clip.track]));
+ return raw.clips.map(clip=>{const channel=lanes.get(clip.laneId)?.dawRef?.channel,row=rows.get(clip.id);return{id:clip.id,channel,track:Number.isSafeInteger(row)?row+1:null,startMs:clip.startMs,durationSec:clip.durationSec,offsetSec:clip.audioOffsetSec??0,muted:clip.clipMuted===true};});
+}
+function flSyncAudioClips(){
+ flAudioTimer=null;if(!flLive?.active||!flLive.room.joined||!engine.projectId||project?.cloud?.projectId!==engine.projectId)return;if(engine.pending||engine.inFlight){flQueueAudioClips();return;}
+ const clips=flSavedAudioClips();if(!clips)return;if(flAudioTracked.projectId!==engine.projectId)flAudioTracked={projectId:engine.projectId,map:new Map()};
+ const result=flAudioClipSync(flLive.state(),flAudioTracked.map,clips,{bpm:Number(project.bpm)||120});flAudioTracked.map=result.tracked;
+ // FL Studio moved or trimmed an audio clip: save that as this clip's place (once per change FL reports).
+ const ppq=flRoomPpq(flLive.state()),markOf=item=>`${item.key}:${item.startTick}:${item.lengthTicks}:${item.offsetTicks}`,moves=result.adopt.filter(item=>flAudioAdopted.get(item.id)!==markOf(item));
+ if(moves.length&&!result.ops.length&&flCanEdit()){const done=edit(()=>{for(const item of moves){const clip=(project.audioClips||[]).find(entry=>entry.cloudId===item.id);if(!clip)continue;clip.start=item.startTick/ppq;clip.length=item.lengthTicks/ppq;if(clip.offsetKnown===true)clip.offset=item.offsetTicks/ppq;}});if(done!==false)for(const item of moves)flAudioAdopted.set(item.id,markOf(item));clientLog('fl-audio-clips-adopted',{clips:moves.length,done:done!==false});}
+ if(result.ops.length&&flLive.room.canSend){try{flLive.send(result.ops);clientLog('fl-audio-clips-published',{ops:result.ops.length});}catch(error){clientLog('fl-audio-clips-failed',{code:error?.code??null});}}
+}
+function flQueueAudioClips(){if(flAudioTimer==null)flAudioTimer=setTimeout(()=>{try{flSyncAudioClips();}catch(error){clientLog('fl-audio-clips-failed',{error:String(error?.message||error).slice(0,160)});}},400);}
+async function flPublishClipTrims(){
+ flClipTimer=null;const ids=[...flClipQueue];flClipQueue.clear();if(!flLive?.active||!flLive.room.joined)return;const projectId=engine.projectId;
+ for(const id of ids){try{
+  const response=await freestyleHost().apiFetch(`/api/v1/projects/${encodeURIComponent(projectId)}/pattern-placements/${encodeURIComponent(id)}`,{method:'GET'});if(!response.ok||engine.projectId!==projectId)continue;
+  const data=await response.json(),placement=data?.placement??data,state=flLive.state(),key=Object.keys(state).find(key=>key.startsWith('pl/')&&key.endsWith(`/s-${id}`)),current=key?state[key]:null;if(!current||typeof current!=='object'||!Number.isSafeInteger(current.p))continue;
+  const bpm=Number(project.bpm)||120,tick=60000/bpm/flRoomPpq(state),trim=Math.max(Number(placement.loopPhaseMs)||0,Number(placement.offsetMs)||0),offset=Math.round(trim/tick),muted=placement.muted===true;
+  if((Number(current.o)||0)===offset&&(current.m===1||current.m===true)===muted)continue;
+  // FL Studio states both fields on every clip (`o:0`, `m:false`); a value without them leaves FL's clip as it was.
+  flLive.send([[key,{...current,o:offset,m:muted}]]);clientLog('fl-clip-trim-published',{key,offset,muted});
+ }catch(error){clientLog('fl-clip-trim-failed',{id,error:String(error?.message||error).slice(0,160)});}}
+}
+// A pattern deleted in FL Studio (`pat/<N>/del` = 1): the Studio pattern with that FL number and its clips are removed
+// here too, as one edit, once the project is idle. A number is tried once per mark.
+const flPatternsRemoved=new Set();let flPatternDeleteTimer=null;
+function flRemoveDeletedPatterns(){
+ flPatternDeleteTimer=null;if(!flLive?.active||!flLive.room.joined||!flLive.room.canSend||project?.cloud?.projectId!==engine.projectId)return;
+ const marked=flDeletedPatterns(flLive.state());for(const number of [...flPatternsRemoved])if(!marked.includes(number))flPatternsRemoved.delete(number);
+ const numberOf=pattern=>{const imported=pattern?.cloudRaw?.pattern?.importSource??pattern?.cloudRaw?.importSource;return imported?.format==='flp'?imported.patternId:null;};
+ const gone=project.patterns.filter(pattern=>pattern.cloudId&&marked.includes(numberOf(pattern))&&!flPatternsRemoved.has(numberOf(pattern)));if(!gone.length)return;
+ if(engine.pending||engine.inFlight||workspaceBusy()){flQueueDeletedPatterns();return;}
+ if(project.patterns.length-gone.length<1)return;
+ const ids=new Set(gone.map(pattern=>pattern.id)),done=edit(()=>{project.patterns=project.patterns.filter(pattern=>!ids.has(pattern.id));project.clips=project.clips.filter(clip=>!ids.has(clip.patternId));if(ids.has(project.selectedPattern))project.selectedPattern=project.patterns[0].id;});
+ if(done!==false){for(const pattern of gone)flPatternsRemoved.add(numberOf(pattern));toast(`${gone.map(pattern=>pattern.name).join(', ')} deleted in FL Studio.`);clientLog('fl-pattern-deleted-in-fl',{patterns:gone.length});}
+}
+function flQueueDeletedPatterns(){if(flPatternDeleteTimer==null)flPatternDeleteTimer=setTimeout(()=>{try{flRemoveDeletedPatterns();}catch(error){clientLog('fl-pattern-delete-failed',{error:String(error?.message||error).slice(0,160)});}},600);}
+try{flLive?.room.onChange(()=>{flQueueAudioClips();flQueueDeletedPatterns();});}catch{}
+engine.session.onFlEdit=detail=>{
+ if(!flLive?.active)return;
+ if(detail?.patternDeleted&&!flDeletedPatterns(flLive.state()).includes(detail.patternDeleted.number)){try{flLive.send(flPatternDeleteOps(detail.patternDeleted.number));}catch(error){clientLog('fl-pattern-delete-failed',{number:detail.patternDeleted.number,code:error?.code??null});if(error?.code==='fl_room_unavailable')toast(error.message);}}
+ if(detail?.pattern){try{flLive.send(detail.pattern.created?flPatternCreateOps(detail.pattern.number,detail.pattern.name):flPatternNameOps(detail.pattern.number,detail.pattern.name));}catch(error){clientLog('fl-pattern-name-failed',{number:detail.pattern.number,code:error?.code??null});if(error?.code==='fl_room_unavailable')toast(error.message);}}
+ // After the server's own publish of the clip (it answers the save first), so the key is there to complete.
+ if(typeof detail?.placement==='string'){flClipQueue.add(detail.placement);clearTimeout(flClipTimer);flClipTimer=setTimeout(()=>flPublishClipTrims().catch(()=>{}),2500);}
+};
+engine.session.flRoomState=()=>flLive?.state()||{};
+engine.session.addEventListener('placement-created',event=>{const id=event.detail?.placementId;if(typeof id==='string')engine.session.onFlEdit({placement:id});});
 var mirrorUi=null;
 try{
  mirrorUi=installMirrorUi({host:freestyleHost(),monitor:engine.monitor,getProject:()=>project,getProjectId:()=>{/* the host's project too: a project that failed to load (e.g. an empty FL project) can still be heard */let hosted='';try{hosted=String(freestyleHost()?.getProjectId?.()||'');}catch{}return engine.projectId||project?.cloud?.projectId||hosted;},

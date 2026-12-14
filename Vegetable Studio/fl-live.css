@@ -1,0 +1,10 @@
+/* FL Studio automation clips and effect slots drawn from the live room (fl-live-ui.js). */
+#playlist .fl-automation-clip{position:absolute;top:1px;height:calc(var(--lane) - 3px);background:#3f5b55;border:1px solid #6f9a7f;border-radius:2px;overflow:visible;cursor:grab;z-index:3;box-sizing:border-box}
+#playlist .fl-automation-clip.muted-item{opacity:.45}
+#playlist .fl-automation-title{height:14px;background:#58786d;color:#e2efd5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+#playlist .fl-automation-body{position:absolute;left:0;right:0;top:15px;bottom:2px}
+#playlist .fl-automation-curve{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#playlist .fl-automation-line{fill:none;stroke:#cfeaa0;stroke-width:1.5px}
+#playlist .fl-automation-point{position:absolute;width:9px;height:9px;margin:-5px 0 0 -5px;border-radius:50%;background:#e9f3c5;border:1px solid #2d4844;cursor:move;z-index:5;touch-action:none}
+#playlist .fl-automation-point:hover{background:#fff}
+.fl-insert-channels{margin:6px 4px 0;font-size:10px;color:#8b979e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

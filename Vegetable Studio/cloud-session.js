@@ -356,6 +356,21 @@ export function wholeMsPlacement(dto){
   for(const [key,value] of Object.entries(out))if(key.endsWith('Ms')&&typeof value==='number'&&Number.isFinite(value))out[key]=Math.max(PLACEMENT_MIN_ONE_MS.has(key)?1:0,Math.round(value));
   return out;
 }
+/** FL-shaped projects (`dawView.daw === 'fl'`): the FL number a new pattern takes, else null: one past every number
+ * the project (`dawView.patterns`, each pattern's `importSource.patternId`), the live room (`pat/<n>/…`, `pn/<n>/…`)
+ * and this save's earlier patterns use. (Same rule as fl-room.js flPatternNumbers; kept here so this module has no
+ * room dependency.) */
+export function flNewPatternNumber(previous,next,roomState,assigned=new Set()){
+  const raw=previous?.cloud?.rawProject??next?.cloud?.rawProject;if(raw?.dawView?.daw!=='fl')return null;
+  let highest=0;const take=value=>{if(Number.isSafeInteger(value)&&value>=1&&value<=9999)highest=Math.max(highest,value);};
+  for(const entry of Array.isArray(raw.dawView.patterns)?raw.dawView.patterns:[])take(entry?.number);
+  for(const pattern of [...(previous?.patterns||[]),...(next?.patterns||[]).filter(pattern=>pattern.cloudId)]){const imported=patternContent(pattern.cloudRaw).importSource;if(imported?.format==='flp')take(imported.patternId);}
+  for(const key of Object.keys(roomState||{})){const m=/^(?:pat|pn)\/(\d+)\//.exec(key);if(m)take(Number(m[1]));}
+  for(const number of assigned)take(number);
+  return highest+1;
+}
+/** Tell the host about an edit FL Studio needs told through the live room (`session.onFlEdit`); never throws. */
+function notifyFl(session,detail){try{session.onFlEdit?.(detail);}catch{}}
 export function serializeCloudPlacement(clip,project,patternIdMap={}) {
   const old=clip.cloudRaw || {},pattern=project.patterns.find(p=>p.id===clip.patternId),spb=60/numeric(project.bpm,120),pId=patternIdMap[clip.patternId] || pattern?.cloudId || clip.patternId;
   const movedLane=clip.cloudTrackIndex!=null && numeric(clip.track)!==numeric(clip.cloudTrackIndex);
@@ -1215,12 +1230,19 @@ export class CloudSession extends EventTarget {
       const batchOps=studioApi&&!laneless&&(placementWork>=2||mixedDelete&&placementWork===removedPlacements.length)&&placementWork<=PLACEMENT_BATCH_LIMIT&&this.supportsPlacementBatch()?[]:null,batchCreated=[];
       if(batchOps)for(const clip of removedPlacements)batchOps.push(deletePlacementOp(clip.cloudId));
       else for(const clip of removedPlacements)await run('delete_pattern_placement',{placement_id:clip.cloudId},true);
+      const flAssigned=new Set();
       for(const pattern of next.patterns){
         const old=previous.patterns.find(p=>p.id===pattern.id),dto=nextPatternDTOs.get(pattern);
         if(!old){
-          const made=await run('create_pattern',{pattern:dto});const id=made.pattern?.id || made.patternId || made.pattern_id || made.id;
+          // An FL-shaped project's new pattern is an FL pattern: it takes the next free FL number (a clone must not
+          // keep its original's), so its notes and clips reach FL Studio. The host names it there (onFlEdit).
+          const flNumber=flNewPatternNumber(previous,next,this.flRoomState?.(),flAssigned),body=flNumber?{...dto,pattern:{...dto.pattern,importSource:{format:'flp',patternId:flNumber,shape:'fl-v2'}}}:dto;
+          if(flNumber)flAssigned.add(flNumber);
+          const made=await run('create_pattern',{pattern:body});const id=made.pattern?.id || made.patternId || made.pattern_id || made.id;
+          if(flNumber)notifyFl(this,{pattern:{number:flNumber,name:body.name,created:true}});
           if(!id)throw new Error('Freestyle created a pattern without returning its ID. Refresh the project before adding placements.');idMap[pattern.id]=id;this.lastApplyIdMap.patterns[pattern.id]=id;
-        } else if(changed(previousPatternDTOs.get(old),dto))await run('update_pattern',{pattern_id:pattern.cloudId || pattern.id,pattern:dto});
+        } else if(changed(previousPatternDTOs.get(old),dto)){await run('update_pattern',{pattern_id:pattern.cloudId || pattern.id,pattern:dto});
+          const number=dto.pattern?.importSource?.format==='flp'?dto.pattern.importSource.patternId:null;if(Number.isSafeInteger(number)&&dto.name!==previousPatternDTOs.get(old)?.name)notifyFl(this,{pattern:{number,name:dto.name}});}
       }
       for(const clip of next.clips){
         const wholeMs=value=>studioApi?wholeMsPlacement(value):value;
@@ -1244,6 +1266,7 @@ export class CloudSession extends EventTarget {
           // received the complete placement body, so echo its unchanged saved
           // phase rather than risk a reset (a changed phase was refused above).
           if(studioApi&&(beforeDto.loopPhaseMs===dto.loopPhaseMs||!this.supportsPlacementPhase('update')))delete placement.loopPhaseMs;
+          notifyFl(this,{placement:clip.cloudId || clip.id});
           if(batchOps)batchOps.push(updatePlacementOp(clip.cloudId || clip.id,placement));
           else await run('update_pattern_placement',{placement_id:clip.cloudId || clip.id,placement});
         }}
@@ -1266,7 +1289,7 @@ export class CloudSession extends EventTarget {
         }
         if(sent){writes.push({name:'apply_pattern_placement_batch',args:{ops:redactPlacementBatchOps(batchOps)},result:sent});sent.createdIds.forEach((placementId,index)=>{const localId=batchCreated[index];this.lastApplyIdMap.placements[localId]=placementId;emit(this,'placement-created',{...expectedContext,localId,placementId});});}
       }
-      for(const pattern of previous.patterns)if(!next.patterns.some(p=>p.id===pattern.id))await run('delete_pattern',{pattern_id:pattern.cloudId || pattern.id},true);
+      for(const pattern of previous.patterns)if(!next.patterns.some(p=>p.id===pattern.id)){await run('delete_pattern',{pattern_id:pattern.cloudId || pattern.id},true);const imported=patternContent(pattern.cloudRaw).importSource;if(imported?.format==='flp'&&Number.isSafeInteger(imported.patternId))notifyFl(this,{patternDeleted:{number:imported.patternId}});}
       // No compose/name matcher fallback: every deletion was typed and scoped
       // before any project mutation, and targets one persisted lane identity.
       for(const removal of removals){
