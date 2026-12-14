@@ -28,6 +28,11 @@ export function hasFlPlaylist(project){
  return (Array.isArray(project?.lanes)?project.lanes:[]).some(lane=>trackNumber(flRef(lane)?.track));
 }
 
+/** The Playlist row (track - 1) of an audio clip Freestyle paired with FL's clip, or null. A paired clip card carries
+ * `dawRef = {daw: "fl", key: "pl/<T>/<id>", clipId, track: T, channel}`: FL's track is the clip's own, whatever track
+ * its Studio lane was imported for (FL Studio can move a clip to any track; the lane stays). */
+export function flClipRow(clip){const ref=flRef(clip);return ref&&trackNumber(ref.track)?ref.track-1:null;}
+
 /** A lane that is only an FL channel (Channel Rack / mixer identity), never a Playlist row. */
 export function isFlChannelOnlyLane(lane){const ref=flRef(lane);return !!ref&&Number.isSafeInteger(ref.channel)&&!trackNumber(ref.track);}
 

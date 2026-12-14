@@ -296,3 +296,34 @@ export function flRoomAudioClips(state){
  }
  return clips.sort((a,b)=>a.track-b.track||a.start-b.start||a.id.localeCompare(b.id));
 }
+
+/** Paired audio clips. Freestyle pairs a Studio audio clip with FL's clip and says so on the clip card:
+ * `dawRef = {daw: "fl", key: "pl/<T>/<id>", clipId, track: T, channel}`. FL Studio moves a clip to another Playlist
+ * track by nulling `pl/<T>/<id>` and setting `pl/<T'>/<id>` with the same id, so the clip is on the track whose key
+ * the room holds. Returns `[{id, key, track}]` for every clip whose `dawRef.key` the room no longer holds while exactly
+ * one audio key with the same id (and channel) is on another track: the clip's new key and 1-based Playlist track.
+ * A clip whose id the room does not hold at all, or holds twice, is left where its card says. */
+export function flPairedClipMoves(state,clips){
+ const audio=value=>record(value)&&int(value.a)&&value.a>=0,byId=new Map(),moves=[];
+ for(const [key,value]of Object.entries(state||{})){const m=/^pl\/(\d+)\/([^/]+)$/.exec(key);if(!m||!audio(value))continue;const row=Number(m[1]);if(row<1||row>500)continue;if(!byId.has(m[2]))byId.set(m[2],[]);byId.get(m[2]).push({key,track:row,channel:value.a});}
+ for(const clip of Array.isArray(clips)?clips:[]){
+  const ref=clip?.dawRef;if(!record(ref)||ref.daw!=='fl'||typeof ref.key!=='string'||typeof clip.id!=='string')continue;
+  const m=/^pl\/(\d+)\/([^/]+)$/.exec(ref.key);if(!m||audio(state?.[ref.key]))continue;
+  const found=(byId.get(m[2])||[]).filter(entry=>!int(ref.channel)||entry.channel===ref.channel);
+  if(found.length===1)moves.push({id:clip.id,key:found[0].key,track:found[0].track});
+ }
+ return moves;
+}
+/** Ops that move the audio clip at `key` to another Playlist track, as FL Studio does it: one batch that nulls the old
+ * key and sets `pl/<playlistTrack>/<same id>` to the same value (every field of the room's value is kept, unknown
+ * ones too) with the new start. `startTick` omitted keeps the start. The same track is a plain move. */
+export function flAudioClipTrackOps(state,key,{playlistTrack,startTick}={}){
+ const m=/^pl\/(\d+)\/([^/]+)$/.exec(typeof key==='string'?key:''),value=m?state?.[key]:null;
+ if(!m||!record(value)||!int(value.a)||value.a<0)throw fail('FL Studio no longer has this audio clip where the project says. Try again in a moment.','fl_room_clip_missing');
+ if(!int(playlistTrack)||playlistTrack<1||playlistTrack>500)throw fail('Choose a Playlist track for the audio clip.');
+ if(startTick!==undefined&&!(finite(startTick)&&startTick>=0))throw fail('Choose where the audio clip starts.');
+ const next={...value,...(startTick===undefined?{}:{s:Math.round(startTick)})},target=`pl/${playlistTrack}/${m[2]}`;
+ if(target===key)return[[key,next]];
+ if(state[target]!=null)throw fail('FL Studio already has a clip with this id on that track.','fl_room_clip_conflict');
+ return[[key,null],[target,next]];
+}

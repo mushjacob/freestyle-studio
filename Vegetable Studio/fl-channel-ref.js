@@ -67,6 +67,24 @@ export function flViewChannels(project){
  return out;
 }
 
+/** What FL Studio's own project holds, as Freestyle's `project.dawView` lists it: `{patterns: [{id, number, name}],
+ *  channels: [{channel, name, kind}]}`. `patterns` are FL's numbered patterns and `channels` are the Channel Rack's
+ *  channels, automation clips' channels included. The Studio's own records (`project.patterns`, pattern sources) can
+ *  hold more than FL has, so FL's counts are read here. Null when the project is not FL-shaped. */
+export function flViewProjectLists(project){
+ const view=project?.dawView;if(!record(view)||view.daw!=='fl')return null;
+ const patterns=[],channels=[],seenPatterns=new Set(),seenChannels=new Set();
+ for(const entry of Array.isArray(view.patterns)?view.patterns:[]){
+  if(!record(entry)||typeof entry.patternId!=='string'||!entry.patternId||seenPatterns.has(entry.patternId))continue;
+  seenPatterns.add(entry.patternId);patterns.push({id:entry.patternId,number:Number.isSafeInteger(entry.number)?entry.number:null,name:text(entry.name)});
+ }
+ for(const entry of Array.isArray(view.channels)?view.channels:[]){
+  if(!record(entry)||!channelIndex(entry.channel)||seenChannels.has(entry.channel))continue;
+  seenChannels.add(entry.channel);channels.push({channel:entry.channel,name:text(entry.name),kind:text(entry.kind)});
+ }
+ return {patterns,channels};
+}
+
 /** Whether the project came from FL Studio (an FLP import or FL identities on its records). */
 export function isFlProject(patterns=[],lanes=[]){
  for(const entry of Array.isArray(patterns)?patterns:[]){
