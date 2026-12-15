@@ -18,16 +18,16 @@ function isInstrumentRow(row){
 const label=value=>typeof value==='string'&&value.trim()?value:null;
 
 /** The instrument channels of the rack, in rack order: `{rowId, channelId, channel, name, kind, usable}`.
- *  `channelId` is null while the shown pattern has no source for the channel. `usable` is false for a channel that
- *  cannot be taken into a pattern yet (a sampler no pattern has used: Freestyle has no sound for it). */
+ *  `channelId` is null while the shown pattern has no source for the channel. Every instrument channel is `usable`:
+ *  FL Studio is the sound, so a sampler no pattern has used yet is taken into a pattern like any other. */
 export function flPianoChannels(rows){
  const out=[];
  for(const row of Array.isArray(rows)?rows:[]){
   if(!isInstrumentRow(row))continue;
-  const model=row.model,channelId=row.channel?.id??null,memberships=Array.isArray(model.memberships)?model.memberships:[];
+  const model=row.model,channelId=row.channel?.id??null;
   out.push({rowId:row.id,channelId,channel:model.binding.channel,kind:model.kind,
    name:label(model.fl?.name)??label(model.name)??label(row.channel?.name)??`Channel ${model.binding.channel+1}`,
-   usable:channelId!=null||model.kind==='plugin'||memberships.length>0});
+   usable:true});
  }
  return out;
 }

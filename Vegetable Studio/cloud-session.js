@@ -1,5 +1,5 @@
 import {applyLaneRowHints,laneRowHints} from './playlist-row-hints.js';
-import {flPlaylistLayout,sortFlPatterns,flClipRow} from './fl-playlist-rows.js';
+import {flPlaylistLayout,sortFlPatterns,flClipRow,flAdoptHintedLanes} from './fl-playlist-rows.js';
 import {resolvedStepPianoPattern,isStepPianoNote,stepPianoEventId,retiredStepKey,retireSampleStep,retiredSampleStep} from './step-piano.js';
 /** Authoritative Freestyle cloud DAW session; no local instruments or audio rendering. */
 import {patternLengthBeats} from './pattern-preview.js';
@@ -199,8 +199,11 @@ function assertAttachSource(source){
   if(!source||typeof source!=='object'||Array.isArray(source))throw new Error('Attach a complete canonical sample or instrument source.');
   const identity=typeof source?.id==='string'&&source.id.length>0||typeof source?.id==='number'&&Number.isFinite(source.id),sample=source?.kind==='sample',plugin=source?.kind==='plugin';
   if(!identity||!sample&&!plugin)throw new Error('Attach a complete canonical sample or instrument source.');
-  if(sample&&(typeof source.audioFileId!=='string'||!source.audioFileId.trim()))throw new Error('A sample source needs its explicit canonical audioFileId.');
-  if(plugin&&(typeof source.laneId!=='string'||!source.laneId||source.laneId.length>64||source.laneId.trim()!==source.laneId||source.instrumentType!=null&&(typeof source.instrumentType!=='string'||!source.instrumentType.trim())))throw new Error('An instrument source needs its explicit durable laneId binding (and a non-empty instrumentType when one is given).');
+  // An FL Studio channel (`dawRef` / `rackId "fl:<n>"`) is FL's own sound: FL plays it, so its source needs no
+  // Freestyle audio file (a sampler) and no lane of its own (Freestyle binds the channel's lane).
+  const flChannel=source.dawRef?.daw==='fl'&&Number.isSafeInteger(source.dawRef.channel)&&source.dawRef.channel>=0&&source.dawRef.channel<=9999||typeof source.rackId==='string'&&/^fl:\d{1,4}$/.test(source.rackId);
+  if(sample&&!flChannel&&(typeof source.audioFileId!=='string'||!source.audioFileId.trim()))throw new Error('A sample source needs its explicit canonical audioFileId.');
+  if(plugin&&!(flChannel&&source.laneId==null)&&(typeof source.laneId!=='string'||!source.laneId||source.laneId.length>64||source.laneId.trim()!==source.laneId||source.instrumentType!=null&&(typeof source.instrumentType!=='string'||!source.instrumentType.trim())))throw new Error('An instrument source needs its explicit durable laneId binding (and a non-empty instrumentType when one is given).');
   assertSourceAttachmentJSON(source);
 }
 /** Attach an explicitly chosen canonical source; never invent a global binding.
@@ -538,7 +541,8 @@ export function normalizeCloudProject(project,state={},context={}) {
   const hosted=new Set([...placements.map(placement=>placement.laneId || placement.lane_id),...takes.map(take=>take.laneId)].filter(Boolean));
   // An FL-shaped project has FL's own Playlist tracks: row N is FL's Track N+1, empty tracks included, and
   // lanes that are only FL channels (Channel Rack / mixer identities) are not rows.
-  const flLayout=flPlaylistLayout(project);
+  // A lane the page made by dropping audio on an FL track belongs to that track (no row of its own).
+  const flLayout=flAdoptHintedLanes(flPlaylistLayout(project),lanes,laneRowHints(context.projectId || project.id));
   const rowLanes=flLayout?[]:lanes.map((lane,index)=>({lane,index})).filter(({lane})=>lane&&typeof lane.id==='string'&&lane.id&&(['audio','vocal','instrument'].includes(lane.kind)||hosted.has(lane.id))).sort((a,b)=>{const x=Number(a.lane.order),y=Number(b.lane.order),ax=Number.isFinite(x)?x:Infinity,by=Number.isFinite(y)?y:Infinity;return ax===by?a.index-b.index:ax-by;});
   const orderedLaneIds=flLayout?[...flLayout.rows]:rowLanes.map(({lane})=>lane.id);
   if(flLayout)for(const lane of lanes)if(typeof lane?.id==='string'&&lane.id&&!flLayout.laneTrack.has(lane.id)&&!flLayout.channelLanes.has(lane.id)&&['audio','vocal','instrument'].includes(lane.kind)&&!orderedLaneIds.includes(lane.id))orderedLaneIds.push(lane.id);

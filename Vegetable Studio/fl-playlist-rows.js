@@ -78,6 +78,19 @@ export function flPlaylistLayout(project,{keepRows=0}={}){
  return {rows:out,laneTrack,names,colors,channelLanes};
 }
 
+/** Lanes the page made by dropping audio on an FL track (a row hint, playlist-row-hints.js): each belongs to the
+ * hinted track, as one more of its lanes, so FL's tracks keep their rows and no row is added for the lane. A lane with
+ * an FL identity of its own, or one FL's layout already places, keeps its place. Changes `layout.laneTrack`. */
+export function flAdoptHintedLanes(layout,lanes,hints){
+ if(!layout||!(hints instanceof Map)||!hints.size)return layout;
+ const known=new Map((Array.isArray(lanes)?lanes:[]).filter(lane=>id(lane?.id)).map(lane=>[lane.id,lane]));
+ for(const [laneId,row]of hints){
+  const lane=known.get(laneId);if(!lane||flRef(lane)||layout.laneTrack.has(laneId)||layout.channelLanes.has(laneId)||!Number.isSafeInteger(row)||row<0||row>=4096)continue;
+  layout.laneTrack.set(laneId,row);
+ }
+ return layout;
+}
+
 /** FL's pattern number for a pattern DTO, or null. */
 export function flPatternNumber(entry,project){
  const content=entry?.pattern??entry?.data?.pattern,imported=content?.importSource;

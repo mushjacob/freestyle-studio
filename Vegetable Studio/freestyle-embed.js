@@ -17,6 +17,8 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
  const host=freestyleHost();
  if(!host){onStatus({hint:'Open Vegetable Studio from Freestyle Studio (View menu).',status:'Not inside Freestyle',session:'FREESTYLE STUDIO ONLY'});return null;}
  const session=engine.session,root=globalThis.document?.documentElement;
+ // Inside Freestyle (not the standalone dev host): freestyle-host.css keeps the host's own toolbar buttons' room free.
+ if(root?.classList&&host.mode!=='standalone')root.classList.add('fs-embedded');
  let active=false,dirty=false,loading=null,wanted='';
  const state={get active(){return active;},get projectId(){return wanted;}};
 

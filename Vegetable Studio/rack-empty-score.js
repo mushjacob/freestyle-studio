@@ -46,8 +46,17 @@ function flChannelTemplate(model){
   if(!text(configuration.rackId))configuration.rackId=`fl:${channel}`;
   return clone(configuration);
  }
- if(model.kind==='plugin')return{kind:'plugin',rackId:`fl:${channel}`,dawRef:{daw:'fl',channel,...name?{name}:{},...group?{group}:{}},...name?{name}:{}};
- fail('This FL channel has no sound in Freestyle yet. Add a step or a note to it in FL Studio first.');
+ // No pattern uses the channel yet: the source Freestyle offers for it (`dawView.channels[].sourceTemplate`), else
+ // its FL identity alone. FL Studio is the sound: a sampler needs no Freestyle audio file to take steps and notes.
+ const given=model.fl?.sourceTemplate;
+ if(record(given)&&(given.kind==='sample'||given.kind==='plugin')){
+  const {id,...configuration}=given;canonical(configuration);
+  if(!text(configuration.rackId))configuration.rackId=`fl:${channel}`;
+  const ref=flSourceRef(configuration);
+  if(ref&&ref.channel===channel)return clone(configuration);
+ }
+ if(model.kind==='plugin'||model.kind==='sample')return{kind:model.kind,rackId:`fl:${channel}`,dawRef:{daw:'fl',channel,...name?{name}:{},...group?{group}:{}},...name?{name}:{}};
+ fail('This FL channel is not an instrument or sampler channel.');
 }
 function template(row){
  const model=row?.model??row;

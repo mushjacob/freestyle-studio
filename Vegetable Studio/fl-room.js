@@ -15,6 +15,8 @@
  * | `pat/<n>/name` | a pattern's name |
  * | `ch/count`, `ch/<c>/name`, `ch/<c>/kind` | the Channel Rack: how many channels, their names and kinds |
  * | `ppq` | FL's ticks per beat (96 when absent) |
+ * | `pt/muted` | the muted Playlist tracks: the whole list of 1-based track numbers `[2, 5]` (absent or `[]` = none) |
+ * | `cs/<channel>` | a channel's sample `{f: "m:<sha256>.<ext>", k: "sampler"|"audio_clip", n?: file name}` (fl-audio-drop.js) |
  *
  * Everything here is pure except `createFlRoom`, which holds the membership.
  */
@@ -35,7 +37,7 @@ export function flRoomPpq(state){const ppq=state?.ppq;return int(ppq)&&ppq>0&&pp
 /** How many Channel Rack channels FL has: `ch/count`, or one past the highest channel any key names. */
 export function flRoomChannelCount(state){
  let highest=-1;
- for(const key of Object.keys(state||{})){const m=/^(?:ch|am|at)\/(\d+)(?:\/|$)/.exec(key);if(m)highest=Math.max(highest,Number(m[1]));}
+ for(const key of Object.keys(state||{})){const m=/^(?:ch|am|at|cs|cg)\/(\d+)(?:\/|$)/.exec(key);if(m)highest=Math.max(highest,Number(m[1]));}
  const count=state?.['ch/count'];
  return Math.max(int(count)&&count>=0?count:0,highest+1);
 }
@@ -139,6 +141,17 @@ export function flAutomationValueAt(points,tick){
  const list=flAutomationPoints(points);if(!list.length)return null;if(tick<=list[0][0])return list[0][1];
  for(let i=1;i<list.length;i++)if(tick<=list[i][0]){const [t0,v0]=list[i-1],[t1,v1]=list[i];return t1===t0?v1:v0+(v1-v0)*(tick-t0)/(t1-t0);}
  return list[list.length-1][1];
+}
+
+/** FL's muted Playlist tracks (`pt/muted`): a Set of 1-based track numbers. */
+export function flMutedTracks(state){const list=state?.['pt/muted'];return new Set(Array.isArray(list)?list.filter(value=>int(value)&&value>=1&&value<=500):[]);}
+/** Ops that mute or unmute one Playlist track: the key holds the whole list, so the whole list is written (ascending).
+ * `muted` omitted toggles. */
+export function flTrackMuteOps(state,playlistTrack,muted){
+ if(!int(playlistTrack)||playlistTrack<1||playlistTrack>500)throw fail('Choose an FL Studio Playlist track (1 to 500).');
+ const list=flMutedTracks(state),next=muted===undefined?!list.has(playlistTrack):muted===true;
+ if(next)list.add(playlistTrack);else list.delete(playlistTrack);
+ return[['pt/muted',[...list].sort((a,b)=>a-b)]];
 }
 
 /** FL's pattern numbers a project already uses (`dawView.patterns`, each pattern's `importSource.patternId`, and the

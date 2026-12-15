@@ -73,7 +73,11 @@ host.dawRoom = {
   the keys FL Studio members publish (`pn/…`, `ch/…`, `pl/…`, `mx/…`, `fx/…`, `at/…`, `am/…`, `pat/…`, `tempo`, `ppq`).
   `sendOps` sends `{"type":"ops","ops":[…]}`; the server relays it to the other members and keeps it. The Vegetable
   Studio view uses it for what Freestyle has no request for yet (FL insert effects, FL automation clips, a pattern's
-  FL name, a clip's left trim and mute, audio clips): see `fl-room.js`. A host whose `dawRoom` lacks these three
+  FL name, a clip's left trim and mute, audio clips, Playlist track mutes as the whole `pt/muted` list, and an audio
+  file dropped on the Playlist as `cs/<next free channel>` plus `pl/<track>/<id>`): see `fl-room.js` and
+  `fl-audio-drop.js`. The audio drop also uses `host.apiFetch` for `POST /api/v1/sync/projects/{id}/media` (with
+  `/api/v1/sync/blobs/{sha256}/uploads|commit` for a file the session does not hold yet) and
+  `POST /api/v1/media/upload` with `daw_clip_key`. A host whose `dawRoom` lacks these three
   leaves those parts read-only or absent; nothing else depends on them. The standalone dev host and the
   embedded Freestyle host both have them (the view checks `typeof dawRoom.sendOps === 'function'`).
 - `peers[]` entries are the room's presence: `id`, `name`, `role` (`owner`/`editor`/`viewer`), `daw`,
@@ -81,6 +85,12 @@ host.dawRoom = {
 - `iceServers` are the room's TURN credentials, valid in the browser (`new RTCPeerConnection({iceServers})`);
   refreshed before `iceExpiresAt`.
 - `data` is relayed untouched; the DAW mirror uses `{"mirror": {...}}` and live notes `{"notes": {...}}`.
+  Cursor dots use `{"cursor": {"v": 1, "c": <position> | null}}` (`fl-cursors.js`): in an FL-shaped project the view
+  sends where it points (`{"d":"fl","w":"playlist","x","y","tr","t"}`, `{"w":"piano","x","y","ch","p","k","t"}`,
+  `{"w":"rack"|"mixer","x","y"}`) to every other peer of `peers()` with `sendSignal`, at most ten a second, and draws
+  the positions it hears through `onSignal`. Desktop members send theirs to `web-…` peers the same way. This needs
+  nothing beyond `join`, `leave`, `peers`, `sendSignal` and `onSignal`; `join()` must answer the view's own `peerId`
+  (so it can skip itself) and `peers()` entries must carry `id` and `name`.
 - Never send edits through the room: Studio data and edits stay on the Studio API. A viewer's `ops` / `snapshot` /
   `transport` / `status.file` are refused with `editor_required`.
 - A dropped socket reconnects with a fresh ticket (1 s doubling to 15 s); switching project or unloading the view
