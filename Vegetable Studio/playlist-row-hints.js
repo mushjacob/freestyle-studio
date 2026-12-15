@@ -14,11 +14,13 @@ function save(){try{globalThis.localStorage?.setItem(KEY,JSON.stringify(memory))
 /** Bind a newly created lane to the Playlist row it was dropped on.
  * `insert`: the row is occupied by another lane (e.g. an empty instrument
  * track, which cannot host audio), so the new lane is inserted ABOVE it (FL
- * Insert track); other hinted lanes at or below that row shift down one. */
-export function setLaneRowHint(projectId,laneId,row,{insert=false}={}){
+ * Insert track); other hinted lanes at or below that row shift down one.
+ * `share`: the row is an FL Studio Playlist track, which takes the lane as one more of its lanes: no other hint changes. */
+export function setLaneRowHint(projectId,laneId,row,{insert=false,share=false}={}){
  if(!valid(projectId)||!valid(laneId)||!Number.isSafeInteger(row)||row<0||row>=4096)return false;
  const all=load(),rows=all[projectId]||(all[projectId]={});
- if(insert){for(const [lane,taken]of Object.entries(rows))if(lane!==laneId&&taken>=row&&taken<4095)rows[lane]=taken+1;}
+ if(share){/* an FL track holds any number of lanes: nothing moves */}
+ else if(insert){for(const [lane,taken]of Object.entries(rows))if(lane!==laneId&&taken>=row&&taken<4095)rows[lane]=taken+1;}
  else for(const [lane,taken]of Object.entries(rows))if(taken===row&&lane!==laneId)delete rows[lane];
  rows[laneId]=row;const keys=Object.keys(rows);if(keys.length>MAX)for(const lane of keys.slice(0,keys.length-MAX))delete rows[lane];
  save();for(const listener of listeners)try{listener({projectId,laneId,row,insert:!!insert});}catch{}return true;

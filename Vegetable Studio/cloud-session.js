@@ -1,5 +1,5 @@
 import {applyLaneRowHints,laneRowHints} from './playlist-row-hints.js';
-import {flPlaylistLayout,sortFlPatterns,flClipRow} from './fl-playlist-rows.js';
+import {flPlaylistLayout,sortFlPatterns,flClipRow,flAdoptHintedLanes} from './fl-playlist-rows.js';
 import {resolvedStepPianoPattern,isStepPianoNote,stepPianoEventId,retiredStepKey,retireSampleStep,retiredSampleStep} from './step-piano.js';
 /** Authoritative Freestyle cloud DAW session; no local instruments or audio rendering. */
 import {patternLengthBeats} from './pattern-preview.js';
@@ -541,7 +541,8 @@ export function normalizeCloudProject(project,state={},context={}) {
   const hosted=new Set([...placements.map(placement=>placement.laneId || placement.lane_id),...takes.map(take=>take.laneId)].filter(Boolean));
   // An FL-shaped project has FL's own Playlist tracks: row N is FL's Track N+1, empty tracks included, and
   // lanes that are only FL channels (Channel Rack / mixer identities) are not rows.
-  const flLayout=flPlaylistLayout(project);
+  // A lane the page made by dropping audio on an FL track belongs to that track (no row of its own).
+  const flLayout=flAdoptHintedLanes(flPlaylistLayout(project),lanes,laneRowHints(context.projectId || project.id));
   const rowLanes=flLayout?[]:lanes.map((lane,index)=>({lane,index})).filter(({lane})=>lane&&typeof lane.id==='string'&&lane.id&&(['audio','vocal','instrument'].includes(lane.kind)||hosted.has(lane.id))).sort((a,b)=>{const x=Number(a.lane.order),y=Number(b.lane.order),ax=Number.isFinite(x)?x:Infinity,by=Number.isFinite(y)?y:Infinity;return ax===by?a.index-b.index:ax-by;});
   const orderedLaneIds=flLayout?[...flLayout.rows]:rowLanes.map(({lane})=>lane.id);
   if(flLayout)for(const lane of lanes)if(typeof lane?.id==='string'&&lane.id&&!flLayout.laneTrack.has(lane.id)&&!flLayout.channelLanes.has(lane.id)&&['audio','vocal','instrument'].includes(lane.kind)&&!orderedLaneIds.includes(lane.id))orderedLaneIds.push(lane.id);

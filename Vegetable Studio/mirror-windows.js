@@ -85,6 +85,8 @@ export class MirrorWindows{
  clear(){for(const entry of this.windows.values())try{entry.view.close?.();}catch{}this.windows.clear();this.tracks.clear();this.list=[];this.fronted=null;this.raising=null;}
 }
 
+/** The highest a plug-in window's top may be: the bottom of the page's toolbar (6 px on a page without one). */
+export function windowMinTop(doc=globalThis.document){let bottom=NaN;try{bottom=doc?.querySelector?.('.toolbar')?.getBoundingClientRect?.().bottom;}catch{}return Number.isFinite(bottom)&&bottom>0?Math.ceil(bottom):6;}
 /** Builds one streamed plug-in window as a modeless dialog with Vegetable's FL wrapper chrome. */
 export function createVideoWindow({id,title,w,h,track,interactive,unavailable=null,onInput,onClose},{dialog,decorate,document:doc=globalThis.document,requestAnimationFrame:raf=fn=>globalThis.requestAnimationFrame(fn)}){
  if(unavailable){
@@ -102,9 +104,11 @@ export function createVideoWindow({id,title,w,h,track,interactive,unavailable=nu
  const video=d.querySelector('video'),wait=d.querySelector('.mirror-plugin-wait');
  if(w>0&&h>0){
   // `w`/`h` are the video's pixels (twice FL's points on a Retina host): the window never outgrows the page.
-  const pageW=globalThis.innerWidth||1280,pageH=globalThis.innerHeight||800,width=Math.max(360,Math.min(w+34,pageW-24,Math.round((pageH-150)*w/h)+34));
+  // The window stays below the page's toolbar (which is drawn over a window): a tall plug-in is made narrower rather
+  // than moved up under it, where its title bar could not be reached to drag it.
+  const pageW=globalThis.innerWidth||1280,pageH=globalThis.innerHeight||800,minTop=windowMinTop(doc),width=Math.max(360,Math.min(w+34,pageW-24,Math.round((pageH-minTop-110)*w/h)+34));
   d.style.width=`${width}px`;video.style.aspectRatio=`${w} / ${h}`;
-  const left=parseFloat(d.style.left),top=parseFloat(d.style.top);if(Number.isFinite(left)&&left+width>pageW-6)d.style.left=`${Math.max(6,pageW-width-6)}px`;if(Number.isFinite(top)&&top+Math.round((width-34)*h/w)+110>pageH)d.style.top=`${Math.max(6,pageH-Math.round((width-34)*h/w)-110)}px`;
+  const left=parseFloat(d.style.left),top=parseFloat(d.style.top);if(Number.isFinite(left)&&left+width>pageW-6)d.style.left=`${Math.max(6,pageW-width-6)}px`;if(Number.isFinite(top)&&top+Math.round((width-34)*h/w)+110>pageH)d.style.top=`${Math.max(minTop,pageH-Math.round((width-34)*h/w)-110)}px`;
  }
  video.style.width='100%';video.style.display='block';video.style.objectFit='contain';video.tabIndex=0;
  const setTrack=next=>{if(!next)return;const MS=globalThis.MediaStream;if(!MS)return;video.srcObject=new MS([next]);video.play?.().catch(()=>{});wait.hidden=true;};

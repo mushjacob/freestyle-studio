@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {flClipRow} from './fl-playlist-rows.js';
 import {flPairedClipMoves,flAudioClipTrackOps} from './fl-room.js';
 import {CloudSession,normalizeCloudProject} from './cloud-session.js';
+import {setLaneRowHint,resetLaneRowHintsForTest} from './playlist-row-hints.js';
 
 // An FL-shaped project as Freestyle serves it once it has paired audio clips with FL's own (server contract,
 // "Audio clips and takes"): the clip card carries `dawRef = {daw, key: "pl/<T>/<id>", clipId, track, channel}`. The
@@ -73,4 +74,23 @@ test('CloudSession.projectFlClipRefs: the clip follows the room’s key to its r
  // Already there: nothing changes and nothing is announced.
  assert.equal(session.projectFlClipRefs([{id:'clip-stayed',key:'pl/2/b2',track:2}]),false);assert.equal(events.length,1);
  assert.equal(session.projectFlClipRefs([]),false);assert.equal(session.projectFlClipRefs(null),false);
+});
+
+test('a lane the page made by dropping audio on an FL track joins that track: no row is added',()=>{
+ resetLaneRowHintsForTest();
+ const raw=project();raw.lanes.push({id:'lane-dropped',kind:'audio',name:'Dropped.wav',order:9},{id:'lane-dropped-2',kind:'audio',name:'Second.wav',order:10});
+ raw.clips.push({id:'clip-dropped',laneId:'lane-dropped',name:'Dropped.wav',startMs:2000,durationSec:1,audioOffsetSec:0,volume:1},{id:'clip-dropped-2',laneId:'lane-dropped-2',name:'Second.wav',startMs:4000,durationSec:1,audioOffsetSec:0,volume:1});
+ // Without a hint the new lanes are rows of their own, below FL's tracks.
+ const before=normalizeCloudProject(structuredClone(raw),{studioApi:true},{projectId:raw.id});
+ assert.equal(rows(before)['clip-dropped'],4);assert.equal(before.cloud.timelineLaneIds.includes('lane-dropped'),true);
+ // Both were dropped on Track 2 (row 1), which already shares its row: neither hint moves the other or any FL track.
+ setLaneRowHint(raw.id,'lane-dropped',1,{share:true});setLaneRowHint(raw.id,'lane-dropped-2',1,{share:true});
+ const view=normalizeCloudProject(structuredClone(raw),{studioApi:true},{projectId:raw.id});
+ assert.equal(rows(view)['clip-dropped'],1);assert.equal(rows(view)['clip-dropped-2'],1);
+ assert.deepEqual(view.cloud.timelineLaneIds,[null,null,null,'lane-audio']);
+ assert.equal(rows(view)['clip-stayed'],3);assert.equal(rows(view)['clip-moved'],5);
+ // A hint for a lane FL places itself is ignored.
+ setLaneRowHint(raw.id,'lane-audio',0,{share:true});
+ assert.deepEqual(normalizeCloudProject(structuredClone(raw),{studioApi:true},{projectId:raw.id}).cloud.timelineLaneIds,[null,null,null,'lane-audio']);
+ resetLaneRowHintsForTest();
 });
