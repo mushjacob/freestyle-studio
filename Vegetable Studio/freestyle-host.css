@@ -1,3 +1,5 @@
 /* Inside Freestyle: Share · Save · Chat · Mozart live in the Freestyle cluster
-   left of the cloud button (top-right, same spot in every alternate view). */
-html.fs-embedded .toolbar .top-row > .brand-title { visibility: hidden; }
+   left of `#host-chrome-anchor` (top-right, same spot in every alternate view);
+   `.host-chrome-space` keeps that room free of the view's own buttons. */
+html.fs-embedded header.toolbar .top-row > .host-chrome-space { flex: 0 0 140px; width: 140px; }
+html.fs-embedded .toolbar .top-row > .brand-title { display: none; }

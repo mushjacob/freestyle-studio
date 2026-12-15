@@ -72,6 +72,10 @@ export class MirrorAudioPlayer{
  /** One binary message from `mirror-audio`. Returns true when it was played (scheduled for decoding). */
  push(data){
   if(!this.ready)return false;
+  // A context that is not running yet (no click in the page so far) has a frozen clock: blocks scheduled on it would
+  // all play at once, late, when it starts. Nothing is heard anyway, so the stream is picked up live on resume.
+  if(this.context?.state==='suspended'){this.stats.dropped++;if(!this.wasSuspended){this.wasSuspended=true;for(const lane of this.lanes.values()){lane.timeline.reset();lane.sequencer.reset();}}return false;}
+  this.wasSuspended=false;
   const bytes=data instanceof Uint8Array?data:new Uint8Array(data);
   if(bytes[0]===SOURCE_MIX){
    const packet=parseLiveAudioPacket(bytes);if(!packet)return false;
@@ -91,10 +95,11 @@ export class MirrorAudioPlayer{
  play(key,packet){
   const context=this.context,lane=this.lane(key),now=context.currentTime,latency=this.outputLatency();
   this.stats.packets++;lane.timeline.observe(packet.time,now);
-  let played=false;
+  let played=false,broken=false;
   for(const item of lane.sequencer.accept(packet)){
-   const slot=lane.timeline.schedule(item.time,now,{outputLatency:latency,dropIfLate:item.recovered});
-   if(slot.ctxTime===null)continue;
+   const slot=lane.timeline.schedule(item.time,now,{outputLatency:latency,dropIfLate:item.recovered,contiguous:item.contiguous===true&&!broken});
+   // A recovered frame that came too late leaves a hole: the frame after it is placed by its own time.
+   if(slot.ctxTime===null){broken=true;continue;}
    if(item.recovered)this.stats.recovered++;
    lane.pending.push({ctxTime:slot.ctxTime,time:item.time});
    try{lane.decoder.decode(this.createChunk({type:'key',timestamp:(this.timestamp+=20000),data:item.opus}));played=true;}
@@ -110,7 +115,7 @@ export class MirrorAudioPlayer{
    const channels=Math.max(1,data.numberOfChannels|0),frames=data.numberOfFrames|0,rate=this.context.sampleRate||PACKET_RATE;
    const planes=[];for(let c=0;c<Math.min(2,channels);c++){const plane=new Float32Array(frames);data.copyTo(plane,{planeIndex:c,format:'f32-planar'});planes.push(resample(plane,data.sampleRate||PACKET_RATE,rate));}
    const left=planes[0],right=planes[1]||planes[0].slice();
-   if(meta.ctxTime<this.context.currentTime)lane.timeline.underrun(this.context.currentTime);
+   // A block decoded after its time is reported by the output (`late`), once: see open().
    this.node.port.postMessage({type:'block',frame:Math.round(meta.ctxTime*rate),left,right},[left.buffer,right.buffer]);
    this.stats.decoded++;
   }finally{try{data.close?.();}catch{}}

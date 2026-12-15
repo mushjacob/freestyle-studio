@@ -516,3 +516,14 @@ header.toolbar .window-buttons > #view-browser .studio-icon {width:20px;height:2
 @media (max-width:1500px) {header.toolbar .top-row > .brand-title {display:none;}}
 @media (max-width:1280px) {header.toolbar .top-row > .cpu-panel canvas {display:none;} header.toolbar .cpu-panel {flex-basis:54px;width:54px;}}
 @media (max-width:1100px) {header.toolbar .top-row > .monitor {display:none;}}
+
+/* The top row ends at `#host-chrome-anchor` (zero width, the row's right edge). Inside Freestyle the host's own
+   buttons sit just left of it: `.host-chrome-space` is their room (freestyle-host.css gives it its width).
+   The FL Studio status chip and Follow are on the second row, left of the session status, so the top row fits
+   a 1500 px window with the host's buttons beside it. */
+header.toolbar .top-row > .host-chrome-space {order:14;display:block;flex:0 0 0;width:0;height:1px;margin:0 0 0 auto;padding:0;}
+header.toolbar .top-row > #host-chrome-anchor {order:15;flex:0 0 0;width:0;height:1px;margin:0;padding:0;}
+header.toolbar .top-row > .brand-title:not([hidden]) ~ .host-chrome-space {margin-left:0;}
+header.toolbar .second-row > .mirror-chip {order:5;margin-left:auto;}
+header.toolbar .second-row > .mirror-follow {order:5;}
+header.toolbar .second-row > .mirror-chip ~ .session-status {margin-left:0;}

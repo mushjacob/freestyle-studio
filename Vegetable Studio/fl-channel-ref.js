@@ -67,6 +67,15 @@ export function flViewChannels(project){
  return out;
 }
 
+/** The pattern source Freestyle offers for an FL channel no pattern uses yet (`dawView.channels[].sourceTemplate`):
+ *  Map channel -> source (kind `sample` or `plugin`). */
+export function flViewSourceTemplates(project){
+ const view=project?.dawView,out=new Map();
+ if(!record(view)||view.daw!=='fl'||!Array.isArray(view.channels))return out;
+ for(const entry of view.channels)if(record(entry)&&channelIndex(entry.channel)&&!out.has(entry.channel)&&record(entry.sourceTemplate)&&(entry.sourceTemplate.kind==='sample'||entry.sourceTemplate.kind==='plugin'))out.set(entry.channel,structuredClone(entry.sourceTemplate));
+ return out;
+}
+
 /** What FL Studio's own project holds, as Freestyle's `project.dawView` lists it: `{patterns: [{id, number, name}],
  *  channels: [{channel, name, kind}]}`. `patterns` are FL's numbered patterns and `channels` are the Channel Rack's
  *  channels, automation clips' channels included. The Studio's own records (`project.patterns`, pattern sources) can

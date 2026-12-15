@@ -199,8 +199,11 @@ function assertAttachSource(source){
   if(!source||typeof source!=='object'||Array.isArray(source))throw new Error('Attach a complete canonical sample or instrument source.');
   const identity=typeof source?.id==='string'&&source.id.length>0||typeof source?.id==='number'&&Number.isFinite(source.id),sample=source?.kind==='sample',plugin=source?.kind==='plugin';
   if(!identity||!sample&&!plugin)throw new Error('Attach a complete canonical sample or instrument source.');
-  if(sample&&(typeof source.audioFileId!=='string'||!source.audioFileId.trim()))throw new Error('A sample source needs its explicit canonical audioFileId.');
-  if(plugin&&(typeof source.laneId!=='string'||!source.laneId||source.laneId.length>64||source.laneId.trim()!==source.laneId||source.instrumentType!=null&&(typeof source.instrumentType!=='string'||!source.instrumentType.trim())))throw new Error('An instrument source needs its explicit durable laneId binding (and a non-empty instrumentType when one is given).');
+  // An FL Studio channel (`dawRef` / `rackId "fl:<n>"`) is FL's own sound: FL plays it, so its source needs no
+  // Freestyle audio file (a sampler) and no lane of its own (Freestyle binds the channel's lane).
+  const flChannel=source.dawRef?.daw==='fl'&&Number.isSafeInteger(source.dawRef.channel)&&source.dawRef.channel>=0&&source.dawRef.channel<=9999||typeof source.rackId==='string'&&/^fl:\d{1,4}$/.test(source.rackId);
+  if(sample&&!flChannel&&(typeof source.audioFileId!=='string'||!source.audioFileId.trim()))throw new Error('A sample source needs its explicit canonical audioFileId.');
+  if(plugin&&!(flChannel&&source.laneId==null)&&(typeof source.laneId!=='string'||!source.laneId||source.laneId.length>64||source.laneId.trim()!==source.laneId||source.instrumentType!=null&&(typeof source.instrumentType!=='string'||!source.instrumentType.trim())))throw new Error('An instrument source needs its explicit durable laneId binding (and a non-empty instrumentType when one is given).');
   assertSourceAttachmentJSON(source);
 }
 /** Attach an explicitly chosen canonical source; never invent a global binding.

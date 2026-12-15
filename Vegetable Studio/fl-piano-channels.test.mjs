@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {flPianoChannels,flPianoEntryFor,flPianoTarget} from './fl-piano-channels.js';
 import {projectRackView} from './project-rack-view.js';
-import {emptyRackSourceTemplate} from './rack-empty-score.js';
+import {emptyRackSourceTemplate,emptyRackSource} from './rack-empty-score.js';
+import {attachPatternSource} from './cloud-session.js';
 
 // The shape of a real FL-shaped project (RecRig1213): FL's channel list in `dawView.channels`, one lane per channel,
 // one source per channel in each pattern that uses it, plus Playlist track lanes that are not channels.
@@ -44,10 +45,10 @@ test('the list is FL\'s instrument channels, once each, by FL name: no track lan
  assert.ok(entries.every(entry=>entry.channelId===null),'the new pattern uses no channel yet');
 });
 
-test('a channel is usable when it is in the pattern, is a plug-in, or has a source in another pattern',()=>{
+test('every instrument channel is usable: in the pattern, a plug-in, a sampler another pattern uses, a sampler nothing uses yet',()=>{
  const byChannel=Object.fromEntries(flPianoChannels(rackRows('new')).map(entry=>[entry.channel,entry]));
  assert.equal(byChannel[4].usable,true);assert.equal(byChannel[0].usable,true,'a sampler another pattern uses');
- assert.equal(byChannel[1].usable,false,'a sampler no pattern has used has no sound in Freestyle yet');
+ assert.equal(byChannel[1].usable,true,'a sampler no pattern has used: FL Studio is its sound');
  const inPattern=flPianoChannels(rackRows('boof')).find(entry=>entry.channel===4);
  assert.equal(typeof inPattern.channelId,'string');assert.equal(inPattern.usable,true);
 });
@@ -69,7 +70,7 @@ test('a new pattern opens on an instrument channel, not on an audio channel or a
  assert.equal(flPianoTarget(rows,'boof:boof-kick').name,'808 Kick','another pattern\'s source of a channel is that channel');
  const kickRow=rows.find(row=>row.model.fl?.channel===0).id,clapRow=rows.find(row=>row.model.fl?.channel===1).id;
  assert.equal(flPianoTarget(rows,'audio-lane',{selectedRow:kickRow}).name,'808 Kick','the Channel Rack\'s selected row wins');
- assert.equal(flPianoTarget(rows,'audio-lane',{selectedRow:clapRow}).name,'FLEX Bass','an unusable selected row is skipped');
+ assert.equal(flPianoTarget(rows,'audio-lane',{selectedRow:clapRow}).name,'808 Clap','a sampler no pattern has used yet is taken like any other');
 });
 
 test('a pattern that has instrument channels keeps the Piano roll on one of them and adds nothing',()=>{
@@ -89,4 +90,30 @@ test('entry lookup and non-FL input',()=>{
  assert.deepEqual(flPianoChannels(null),[]);assert.deepEqual(flPianoChannels([{id:'a',channel:{id:'a'},model:null}]),[]);
  assert.equal(flPianoTarget([],'x'),null);
  assert.deepEqual(flPianoChannels([{id:'r',channel:null,model:{binding:{kind:'plugin',laneId:'l'},kind:'plugin',memberships:[]}}]),[],'a Studio lane row is not an FL channel');
+});
+
+// Owner report (round 6): steps could be entered on "808 HiHat" and "Midnight" only; Kick and Snare answered
+// "A sample source needs its explicit canonical audioFileId". An FL sampler's sound is FL Studio's own file, so its
+// source carries FL's identity and no Freestyle audio file.
+test('an FL sampler no pattern uses yet gets a source from its FL identity, or the one Freestyle offers',()=>{
+ const rows=rackRows('new'),clap=rows.find(row=>row.model.fl?.channel===1),made=emptyRackSourceTemplate(clap);
+ assert.deepEqual(made.source,{kind:'sample',rackId:'fl:1',dawRef:{daw:'fl',channel:1,name:'808 Clap',group:'Unsorted'},name:'808 Clap'});
+ const input=project('new');input.cloud={rawProject:input};input.channels=[];
+ input.dawView.channels[1].sourceTemplate={id:'fl-ch-1',name:'808 Clap',kind:'sample',rackId:'fl:1',dawRef:{daw:'fl',channel:1,name:'808 Clap'},outputLaneId:'clap-lane',busId:'master',volume:.78125,muted:false,solo:false};
+ const offered=projectRackView(input).rows.find(row=>row.fl?.channel===1);
+ assert.deepEqual(emptyRackSource(offered,{id:'fresh'}),{name:'808 Clap',kind:'sample',rackId:'fl:1',dawRef:{daw:'fl',channel:1,name:'808 Clap'},outputLaneId:'clap-lane',busId:'master',volume:.78125,muted:false,solo:false,id:'fresh'});
+ // Another channel's template is never used.
+ input.dawView.channels[1].sourceTemplate.rackId='fl:0';input.dawView.channels[1].sourceTemplate.dawRef.channel=0;
+ assert.equal(emptyRackSourceTemplate(projectRackView(input).rows.find(row=>row.fl?.channel===1)).source.rackId,'fl:1');
+});
+
+test('an FL channel\'s source attaches to a pattern without a Freestyle audio file or lane; any other sample still needs one',()=>{
+ const make=()=>{const pattern={id:'p1',name:'Pattern 1',bars:1,steps:{},notes:{},cloudSources:{},cloudRaw:patternDto('p1','Pattern 1',[])};return{project:{channels:[],patterns:[pattern]},pattern};};
+ for(const source of [{id:'s1',kind:'sample',rackId:'fl:1',name:'808 Clap'},{id:'s2',kind:'sample',dawRef:{daw:'fl',channel:1},name:'808 Clap'},{id:'s3',kind:'plugin',rackId:'fl:4',dawRef:{daw:'fl',channel:4},name:'FLEX Bass'}]){
+  const {project,pattern}=make(),channel=attachPatternSource(project,pattern,source);
+  assert.equal(pattern.cloudSources[channel.id],source.id);assert.equal(channel.type,source.kind==='plugin'?'instrument':'sample');assert.equal(pattern.steps[channel.id].length,16);
+ }
+ const {project,pattern}=make();
+ assert.throws(()=>attachPatternSource(project,pattern,{id:'s4',kind:'sample',rackId:'rack-1',name:'Loose'}),/audioFileId/);
+ assert.throws(()=>attachPatternSource(project,pattern,{id:'s5',kind:'plugin',name:'Loose'}),/laneId/);
 });

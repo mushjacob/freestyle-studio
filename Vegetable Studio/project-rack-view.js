@@ -1,4 +1,4 @@
-import {flSourceRef,flLaneRef,isFlProject,flViewChannels} from './fl-channel-ref.js';
+import {flSourceRef,flLaneRef,isFlProject,flViewChannels,flViewSourceTemplates} from './fl-channel-ref.js';
 /** Pure rack projection. Pattern-local source records remain authoritative;
  * shared rows are views of explicit bindings, never engine/global setters.
  */
@@ -155,6 +155,7 @@ export function projectRackView(project){
  // yet gets one (no memberships; its sources arrive with the project as it is used).
  if(flProject&&viewChannels.size){const have=new Set(rows.map(row=>row.fl?.channel).filter(Number.isSafeInteger));for(const [channel,entry]of viewChannels){if(have.has(channel))continue;const kind=entry.kind==='audio'?'audio':entry.kind==='sampler'||entry.kind==='sample'?'sample':'plugin',binding={kind:'fl-channel',channel},row=rowFor(key(['binding',binding]),kind,binding);row.fl={channel,name:null,group:null};rows.push(row);have.add(channel);}}
  if(viewChannels.size)for(const row of rows){const entry=Number.isSafeInteger(row.fl?.channel)?viewChannels.get(row.fl.channel):null;if(!entry)continue;if(entry.name)row.fl.name=entry.name;if(entry.group)row.fl.group=entry.group;if(entry.kind)row.fl.kind=entry.kind;if(entry.color)row.fl.color=entry.color;if(entry.insert!=null)row.fl.insert=entry.insert;}
+ if(viewChannels.size){const templates=flViewSourceTemplates(project.cloud?.rawProject??project);for(const row of rows){const template=Number.isSafeInteger(row.fl?.channel)?templates.get(row.fl.channel):null;if(template)row.fl.sourceTemplate=template;}}
  if(flProject){const taken=new Set(rows.map(row=>row.fl?.channel).filter(Number.isSafeInteger));let next=0;for(const row of rows.filter(item=>item.kind==='audio'&&item.fl&&!Number.isSafeInteger(item.fl.channel))){while(taken.has(next))next++;if(next>Math.max(-1,...taken))break;row.fl.channel=next;row.fl.inferred=true;taken.add(next);}}
  for(const row of rows){
   row.memberships.sort((a,b)=>compare(key([a.patternId,String(a.sourceId)]),key([b.patternId,String(b.sourceId)])));
