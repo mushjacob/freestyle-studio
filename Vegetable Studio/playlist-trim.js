@@ -1,6 +1,6 @@
 /** Immutable left-edge trim in normalized beat coordinates. No cloud writes. */
 import {patternLengthBeats,patternLoopPhaseBeats} from './pattern-preview.js';
-import {placementTiming} from './playlist-edits.js';
+import {placementTiming,AUDIO_SOURCE_TOLERANCE_SEC} from './playlist-edits.js';
 const finite=value=>typeof value==='number'&&Number.isFinite(value);
 const near=(a,b)=>Math.abs(a-b)<=Number.EPSILON*16*Math.max(1,Math.abs(a),Math.abs(b));
 const mod=(value,length)=>((value%length)+length)%length;
@@ -22,9 +22,13 @@ export function trimPlaylistClipStart(clip,{deltaBeats=0,snapBeats=.25,bpm=120,m
  let lower=-clip.start,upper=Math.max(0,clip.length-minimum);
  if(!clip.patternId){
   if(clip.offsetKnown!==true||!finite(clip.offset)||clip.offset<0)throw failure('Freestyle has not exposed this audio clip’s source offset. Reload its audio state before trimming the left edge.','playlist_trim_offset_unknown');
-  if(Object.hasOwn(clip,'sourceLength')&&(!finite(clip.sourceLength)||clip.sourceLength<0||clip.offset+clip.length>clip.sourceLength+1e-8))throw failure('The audio clip’s saved span exceeds its known source bounds. Reload its audio timing before trimming.');
+  // A saved span may pass the end of its source by a storage rounding step (6-decimal seconds; the tolerance is one
+  // sample at 44.1 kHz). Such a clip is the whole remaining source: it trims from the source's end, not from the excess.
+  const bounded=Object.hasOwn(clip,'sourceLength'),excess=bounded&&finite(clip.sourceLength)?clip.offset+clip.length-clip.sourceLength:0;
+  if(bounded&&(!finite(clip.sourceLength)||clip.sourceLength<0||excess>Math.max(1e-8,AUDIO_SOURCE_TOLERANCE_SEC*bpm/60)))throw failure('The audio clip’s saved span exceeds its known source bounds. Reload its audio timing before trimming.');
+  const length=excess>1e-8&&clip.sourceLength-clip.offset>0?clip.sourceLength-clip.offset:clip.length;if(length!==clip.length)upper=Math.max(0,length-minimum);
   lower=Math.max(lower,-clip.offset);const delta=Math.max(lower,Math.min(upper,requested));if(delta===0)return clip;
-  return{...clip,start:clip.start+delta,length:clip.length-delta,offset:clip.offset+delta};
+  return{...clip,start:clip.start+delta,length:length-delta,offset:clip.offset+delta};
  }
  if(pattern&&pattern.id!==clip.patternId)throw failure('Select this placement’s actual pattern before trimming its left edge.');
  const raw=clip.cloudRaw||{},duration=raw.durationMs??raw.duration_ms;

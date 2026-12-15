@@ -1,5 +1,6 @@
 import {assertCompleteCanonicalData,normalizeCloudProject,storedClipMs,storedClipSeconds} from './cloud-session.js';
 import {typedActionCapability} from './cloud-action-contract.js';
+import {audioDurationWithinSource,audioSourceSeconds} from './playlist-edits.js';
 const clone=value=>structuredClone(value),object=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const own=(value,key)=>Object.prototype.hasOwnProperty.call(value||{},key);
 const finite=value=>typeof value==='number'&&Number.isFinite(value);
@@ -27,7 +28,8 @@ export function captureAudioHistory(before,next){
   const old=a[index],clip=b[index];if(!same(omit(old,['start','length','offset']),omit(clip,['start','length','offset'])))return null;
   if(same([old.start,old.length,old.offset],[clip.start,clip.length,clip.offset]))continue;if(plan)return null;const side=audioHistorySide(before,old.cloudId),spb=60/before.bpm;
   // The session sends (and the server stores) whole ms and 6-decimal seconds.
-  const wanted={start_ms:clip.start===old.start?side.geometry.start_ms:storedClipMs(clip.start*spb*1000),duration_sec:clip.length===old.length?side.geometry.duration_sec:Math.max(.001,storedClipSeconds(clip.length*spb)),audio_offset_sec:clip.offset===old.offset?side.geometry.audio_offset_sec:storedClipSeconds(clip.offset*spb)};
+  // The duration is the one the session sends: kept inside the source when its 6-decimal rounding would pass the end.
+  const offsetSec=clip.offset===old.offset?side.geometry.audio_offset_sec:storedClipSeconds(clip.offset*spb),wanted={start_ms:clip.start===old.start?side.geometry.start_ms:storedClipMs(clip.start*spb*1000),duration_sec:clip.length===old.length&&clip.offset===old.offset?side.geometry.duration_sec:Math.max(.001,storedClipSeconds(audioDurationWithinSource(clip.length*spb,offsetSec,audioSourceSeconds(old.cloudRaw)))),audio_offset_sec:offsetSec};
   if(!Object.values(wanted).every(finite)||wanted.start_ms<0||wanted.duration_sec<=0||wanted.audio_offset_sec<0)return null;
   plan={kind:'audio',clipId:old.cloudId,laneId:old.laneId,before:side,wanted};
  }return plan;

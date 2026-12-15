@@ -20,6 +20,28 @@ export function computePlaylistGesture(clip,{deltaBeats=0,deltaTracks=0,snapBeat
  return next;
 }
 
+/** An audio clip's saved span (`audioOffsetSec + durationSec`) may pass the end of its source by less than this and
+ * still be the whole source: one sample at 44.1 kHz. Clip rows are stored at 6-decimal seconds, so a source of
+ * 6.9149375 s restored to full length is stored as 6.914938 s, half a microsecond over. */
+export const AUDIO_SOURCE_TOLERANCE_SEC=1/44100;
+const sixDecimals=value=>Math.round(value*1e6)/1e6;
+/** The duration to save for an audio clip, in seconds. When the 6-decimal values the server stores would reach past the
+ * end of the source by a rounding step (an excess inside the tolerance), the duration is the largest 6-decimal value
+ * that stays inside the source. Every other request is returned as it was given: an unknown source, a span inside the
+ * source, and a span that is over by more than the tolerance (not a rounding artefact; nothing is guessed for it). */
+export function audioDurationWithinSource(durationSec,offsetSec,sourceSec){
+ if(![durationSec,offsetSec,sourceSec].every(finiteNumber)||durationSec<=0||offsetSec<0||sourceSec<=0)return durationSec;
+ const offset=sixDecimals(offsetSec),excess=offset+sixDecimals(durationSec)-sourceSec;
+ if(!(excess>0)||excess>AUDIO_SOURCE_TOLERANCE_SEC)return durationSec;
+ const inside=Math.floor((sourceSec-offset)*1e6+1e-3)/1e6;
+ return inside>0?inside:durationSec;
+}
+/** The full length of a saved audio clip row's source in seconds (issue #22 `sourceDurationSec`), or null when unknown. */
+export function audioSourceSeconds(raw){
+ const value=[raw?.sourceDurationSec,raw?.audioFullDurationSec,raw?.effects?.timing?.audioFullDurationSec].find(item=>finiteNumber(item)&&item>0);
+ return value===undefined?null:value;
+}
+
 /* Whole-millisecond placement timing.
  * The Studio API stores a placement's start, cycle, offset, window and loop phase as integer
  * milliseconds. The UI works in beats, so at a tempo whose beat is not a whole number of

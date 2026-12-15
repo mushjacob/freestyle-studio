@@ -24,6 +24,8 @@ export function writeRecentSounds(list,storage=browserStorage()){try{storage?.se
 /** Current project sub-folder rows. `raw` is the project object, handed back to the app's editor callbacks. */
 export function automationEnvelopeRows(envelopes){const kinds={clip_gain:'Volume',lane_volume:'Volume',lane_pan:'Pan'};return(Array.isArray(envelopes)?envelopes:[]).filter(e=>e&&e.clipId!=null&&!e.deleted).map(e=>({id:`${e.clipId}|${e.targetKey??''}`,name:String(e.target?.name||kinds[e.target?.kind]||e.targetKey||'Automation'),raw:e}));}
 export function currentProjectFolders(project,{channels:shown,patterns:listed}={}){if(!project||typeof project!=='object')return{patterns:[],channels:[],automation:[]};const named=(rows,fallback)=>(Array.isArray(rows)?rows:[]).filter(row=>row&&row.id!=null).map(row=>({id:row.id,name:String(row.name||fallback),raw:row}));return{patterns:named(Array.isArray(listed)?listed:project.patterns,'Pattern'),channels:named(Array.isArray(shown)?shown:project.channels,'Channel'),automation:named([...(Array.isArray(project.clips)?project.clips:[]),...(Array.isArray(project.audioClips)?project.audioClips:[])],'Clip')};}
+/** Everything the Current project folders draw from their data: ids and names, in order. */
+export function projectTreeSignature({folders,lanes}={}){const rows=list=>(Array.isArray(list)?list:[]).map(row=>[row?.id??null,String(row?.name??'')]);return JSON.stringify([rows(folders?.patterns),rows(folders?.channels),rows(folders?.automation),(Array.isArray(lanes)?lanes:[]).map(lane=>[lane?.key??null,String(lane?.name??''),(lane?.plugins||[]).map(plugin=>[plugin?.position??null,String(plugin?.name??'')])])]);}
 /** How a Browser row is auditioned (339 contract, browseCatalogSounds):
  *  - 'engine': only rows that are ALREADY project samples (Project samples
  *    view): auditioned in the live engine, nothing is registered.
@@ -521,9 +523,23 @@ export class CloudLibraryBrowser{
  }
  rememberRecent(item){try{const storage=browserStorage();writeRecentSounds(recordRecentSound(readRecentSounds(storage),item),storage);}catch{}}
  /** Current project sub-folders: Patterns, Channels, Automation and Mixer effects. Each item calls the app's own select/open function. */
- projectTree(){
+ /** What the Current project folders list right now: `{folders, lanes}`, or null without a project. */
+ projectTreeData(){
   const project=this.getFeatureProject?.();if(!project||typeof project.then==='function')return null;
   let shown;try{shown=this.getRackChannels?.();}catch{shown=undefined;}let listed;try{listed=this.getProjectPatterns?.();}catch{listed=undefined;}const folders=currentProjectFolders(project,{channels:shown,patterns:listed});let envelopes=[];try{envelopes=automationEnvelopeRows(this.getAutomationEnvelopes?.());}catch{envelopes=[];}folders.automation=envelopes;try{const fl=this.getFlAutomation?.();if(Array.isArray(fl)&&fl.length)folders.automation=[...envelopes,...fl.map(row=>({id:row.id,name:String(row.name),fl:true}))];}catch{}let lanes=[];try{lanes=this.getMixerEffects?.()||[];}catch{lanes=[];}
+  return{folders,lanes};
+ }
+ /** Redraw only the Current project folders when what they list changed (a pattern, channel, automation clip or mixer
+  *  effect added, removed or renamed outside the Browser). The sound list, its selection and the open folders stay as
+  *  they are. Returns whether the folders were redrawn. */
+ refreshProjectTree(){
+  if(!this.mounted||!this.container)return false;
+  const current=this.container.querySelector?.('.library-project-tree');if(!current)return false;
+  const data=this.projectTreeData();if(!data||projectTreeSignature(data)===this.projectTreeShown)return false;
+  current.replaceWith(this.projectTree(data));return true;
+ }
+ projectTree(data=this.projectTreeData()){
+  if(!data)return null;const{folders,lanes}=data;this.projectTreeShown=projectTreeSignature(data);
   const openSet=this.projectFoldersOpen;
   const folder=(key,label,count,fill)=>{const group=node('details',null,`library-tree-folder library-tree-${key}`);group.open=openSet.has(key);group.dataset.treeFolder=key;group.append(node('summary',`${label} (${count})`));group.addEventListener('toggle',()=>{if(group.open)openSet.add(key);else openSet.delete(key);});fill(group);return group;};
   const items=(group,rows,pick,empty)=>{if(!rows.length)group.append(node('div',empty,'library-message'));for(const row of rows)group.append(button(row.name,`Open ${row.name}`,()=>this.execute(()=>pick(row)),'library-tree-item'));};
