@@ -3,7 +3,7 @@ import {flPlaylistLayout,sortFlPatterns,flClipRow} from './fl-playlist-rows.js';
 import {resolvedStepPianoPattern,isStepPianoNote,stepPianoEventId,retiredStepKey,retireSampleStep,retiredSampleStep} from './step-piano.js';
 /** Authoritative Freestyle cloud DAW session; no local instruments or audio rendering. */
 import {patternLengthBeats} from './pattern-preview.js';
-import {placementTiming,wholePhaseMs,wholePlacementMs} from './playlist-edits.js';
+import {placementTiming,wholePhaseMs,wholePlacementMs,audioDurationWithinSource,audioSourceSeconds} from './playlist-edits.js';
 import {typedActionCapability,typedIdentityActionArguments} from './cloud-action-contract.js';
 import {canonicalMidiInput,canonicalInstrumentNoteRequest,canonicalMidiWriteConfirmed} from './canonical-midi-notes.js';
 import {studioCompatibleRequest,adoptClipBatchEtag,adoptStudioWrite} from './studio-api-bridge.js';
@@ -438,7 +438,7 @@ export function planAudioTimingBatch(previous,next){
     // An unknown source offset cannot be guessed, so use the per-clip path.
     if(!offsetKnown)return null;
     if(!exactNumber(clip.start)||clip.start<0||!exactNumber(clip.length)||clip.length<=0||offsetChanged&&(!exactNumber(clip.offset)||clip.offset<0))return null;
-    const expected={start_ms:raw.startMs,duration_sec:raw.durationSec,audio_offset_sec:offsetValue},timing={...startChanged?{start_ms:clip.start*secondsPerBeat*1000}:{},...lengthChanged?{duration_sec:clip.length*secondsPerBeat}:{},...offsetChanged?{audio_offset_sec:clip.offset*secondsPerBeat}:{}},restore={};
+    const expected={start_ms:raw.startMs,duration_sec:raw.durationSec,audio_offset_sec:offsetValue},timing={...startChanged?{start_ms:clip.start*secondsPerBeat*1000}:{},...lengthChanged?{duration_sec:audioDurationWithinSource(clip.length*secondsPerBeat,offsetChanged?clip.offset*secondsPerBeat:offsetValue,audioSourceSeconds(raw))}:{},...offsetChanged?{audio_offset_sec:clip.offset*secondsPerBeat}:{}},restore={};
     for(const field of Object.keys(timing))restore[field]=expected[field];
     ops.push({op:'update',id,...timing,expected});inverseOps.push({op:'update',id,...restore,expected:{...expected,...timing}});beforeClips.push(structuredClone(old));
   }
@@ -1234,7 +1234,9 @@ export class CloudSession extends EventTarget {
         // seconds; live 30000.4 → 30000). An unsnapped drag otherwise saves a
         // rounded window that its own receipt/history cannot confirm.
         else if(clip.start!==old.start)await run('shift_clip',{...identity,start_ms:storedClipMs(numeric(clip.start)*secondsPerBeat*1000)});
-        if(clip.length!==old.length || clip.offset!==old.offset){const args={...identity,duration_sec:Math.max(.001,storedClipSeconds(numeric(clip.length)*secondsPerBeat))};if(clip.offset!==old.offset)args.audio_offset_sec=Math.max(0,storedClipSeconds(numeric(clip.offset)*secondsPerBeat));await run('trim_clip',args);}
+        // The saved span stays inside the source: a full-length duration that rounds up past the source's end
+        // (6.9149375 s -> 6.914938) is sent as the largest 6-decimal value inside it.
+        if(clip.length!==old.length || clip.offset!==old.offset){const offsetChanged=clip.offset!==old.offset,offsetSec=offsetChanged?Math.max(0,storedClipSeconds(numeric(clip.offset)*secondsPerBeat)):[old.cloudRaw?.audioOffsetSec,old.cloudRaw?.effects?.timing?.audioOffsetSec].find(value=>typeof value==='number'&&Number.isFinite(value)&&value>=0)??numeric(old.offset)*secondsPerBeat;const args={...identity,duration_sec:Math.max(.001,storedClipSeconds(audioDurationWithinSource(numeric(clip.length)*secondsPerBeat,offsetSec,audioSourceSeconds(old.cloudRaw))))};if(offsetChanged)args.audio_offset_sec=offsetSec;await run('trim_clip',args);}
         if(clip.volume!==old.volume)await run('set_clip_gain',{...identity,gain:Number(clip.volume)});
       }
       // 338: two or more pattern-clip writes of one gesture (multi-select move,
