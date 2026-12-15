@@ -142,6 +142,8 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
   sendOps(ops){const valid=validOps(ops);if(!state.joined||state.role==='viewer'||!valid.length||valid.length!==(Array.isArray(ops)?ops.length:0))return false;if(!send({type:'ops',ops:valid}))return false;applyOps(valid);emit(opsListeners,valid,{from:state.peerId,seq:null,own:true,local:true});return true;},
   iceServers:()=>state.iceServers,
   peers:()=>state.peers.slice(),
+  /** This page's peer id in the room (the welcome's `peerId`); null before the first join. */
+  selfId:()=>state.peerId,
   onState(cb){stateListeners.add(cb);return()=>stateListeners.delete(cb);},
  });
 }

@@ -109,3 +109,19 @@ test('the others’ positions are drawn where this page shows that track, note o
  assert.equal(layer.children[0].dataset.peer,'mac-a');assert.equal(layer.children[0].style.transform,'translate(1100px,200px)');assert.equal(layer.children[0].lastChild.textContent,'Ada');
  p.advance(CURSOR_EXPIRE_MS);p.run();assert.equal(layer.children.length,0);
 });
+
+test('the page knows itself from host.dawRoom.selfId(): before join answers, and when join names another id',async()=>{
+ const p=page();
+ // The host shares one membership: join() never resolves here, and its answer would not be trusted over selfId().
+ p.room.join=()=>new Promise(()=>{});p.room.selfId=()=>'web-host-id';
+ p.room.peers=()=>[{id:'web-host-id',name:'Me'},{id:'web-me',name:'Other tab'},{id:'mac-a',name:'Ada'}];
+ p.cursors.sync();await new Promise(resolve=>setImmediate(resolve));
+ p.listeners.get('pointermove')({clientX:1000,clientY:150,target:{within:[p.rack],closest:()=>null}});p.run();
+ assert.deepEqual(p.sent.map(([to])=>to),['web-me','mac-a']);
+ // Its own echo is not drawn; another tab's position is.
+ p.signal('web-host-id',{cursor:{v:1,c:{d:'fl',w:'rack',x:.5,y:.5}}});p.signal('web-me',{cursor:{v:1,c:{d:'fl',w:'rack',x:.5,y:.5}}});p.run();
+ assert.deepEqual(p.appended[0].children.map(dot=>dot.dataset.peer),['web-me']);
+ // A selfId() that is not a string yet falls back to what join() answered (nothing here): nobody is skipped.
+ p.room.selfId=()=>null;p.sent.length=0;p.advance(100);p.listeners.get('pointermove')({clientX:1010,clientY:150,target:{within:[p.rack],closest:()=>null}});p.run();
+ assert.deepEqual(p.sent.map(([to])=>to),['web-host-id','web-me','mac-a']);
+});

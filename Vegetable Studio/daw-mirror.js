@@ -4,6 +4,11 @@
  *  - Signalling over room `signal` frames `{mirror: {v: 2, s, r, t, ...}}` (section 4): `want` on join, on streamer
  *    change and every 10 s while not connected; the streamer offers (renegotiation included), the browser answers;
  *    trickle ICE; `bye` / `busy`; messages naming a dead session are ignored.
+ *  - Audio track (desktop 0.4.43): `want.caps.audioTrack: true` asks for FL's mix as an Opus track; the answer SDP
+ *    gets stereo Opus (`stereo=1;sprop-stereo=1`). The track is handed on as a `track` event with `kind: 'audio'`.
+ *  - Consent (desktop 0.4.43): the streamer answers `busy` with reason `awaiting-approval` until its user allowed
+ *    this person, `busy` with reason `declined` when they did not; after Allow it sends `ready` naming our last
+ *    `want` session (`r`), and a new `want` goes out at once.
  *  - Falls back to Mozart (state `none` / `busy` / `fallback`) when no streamer is online, the streamer is busy, or no
  *    connection is up 8 s after a `want`.
  *  - The streamer creates the data channels `mirror`, `mirror-audio` and `mirror-rec` (section 5); this side only
@@ -11,12 +16,16 @@
  *
  *  The peer connection, the room and the clock are injected so the whole state machine runs under node:test. */
 import {bytesOf} from './daw-mirror-wire.js';
+import {stereoOpusSdp} from './mirror-track-audio.js';
 
 export const MIRROR_VERSION=2;
 export const WANT_RETRY_MS=10_000;
 export const CONNECT_TIMEOUT_MS=8_000;
 export const DISCONNECT_GRACE_MS=5_000;
 export const BROWSER_DAW='Freestyle Studio';
+/** `busy` reasons that are the desktop member's answer about sharing, not a passing state of the streamer. */
+export const REASON_AWAITING='awaiting-approval',REASON_DECLINED='declined';
+const consentReason=reason=>reason===REASON_AWAITING||reason===REASON_DECLINED;
 const ROLE_RANK={owner:0,editor:1,viewer:2};
 const DESKTOP_DAWS=new Map([['fl studio','fl'],['fl','fl'],['logic pro','logic'],['logic','logic'],['ableton live','ableton'],['ableton','ableton'],['audacity','audacity'],['reaper','reaper']]);
 const DAW_NAMES={fl:'FL Studio',logic:'Logic Pro',ableton:'Ableton Live',audacity:'Audacity',reaper:'REAPER'};
@@ -42,16 +51,18 @@ const randomSession=()=>{const b=new Uint8Array(8);try{globalThis.crypto.getRand
 const CHANNEL_LABELS=new Set(['mirror','mirror-audio','mirror-rec']);
 
 export class DawMirror{
- constructor({room,createPeer=config=>new RTCPeerConnection(config),setTimeout:set=(fn,ms)=>globalThis.setTimeout(fn,ms),clearTimeout:clear=id=>globalThis.clearTimeout(id),newSession=randomSession,roomDaw=null,caps={audio:true,video:true,input:true,notes:true,record:true},log=()=>{}}={}){
+ constructor({room,createPeer=config=>new RTCPeerConnection(config),setTimeout:set=(fn,ms)=>globalThis.setTimeout(fn,ms),clearTimeout:clear=id=>globalThis.clearTimeout(id),newSession=randomSession,roomDaw=null,caps={audio:true,video:true,input:true,notes:true,record:true,audioTrack:true},log=()=>{}}={}){
   if(!room||typeof room.join!=='function'||typeof room.sendSignal!=='function')throw new TypeError('The DAW mirror needs a room with join() and sendSignal().');
   Object.assign(this,{room,createPeer,set,clear,newSession,roomDaw,caps,log});
   this.listeners=new Map();this.peers=[];this.selfId=null;this.role=null;this.iceServers=[];
   this.target=null;this.session=null;this.state='idle';this.reason=null;this.channels={};this.retryTimer=null;this.started=false;this.unsubscribe=[];
-  this.joinTimer=null;
+  this.joinTimer=null;this.lastWant=null;
  }
  on(event,fn){if(!this.listeners.has(event))this.listeners.set(event,new Set());this.listeners.get(event).add(fn);return()=>this.listeners.get(event)?.delete(fn);}
  emit(event,payload){for(const fn of [...(this.listeners.get(event)||[])]){try{fn(payload);}catch(error){this.log('listener failed',event,error);}}}
  /** The elected streamer's presence entry (or null). */
+ /** This page's peer id as the host knows it (`dawRoom.selfId()`, when the host has it). */
+ roomSelf(){try{const id=this.room.selfId?.();return typeof id==='string'&&id?id:null;}catch{return null;}}
  get streamer(){return this.target?this.peers.find(peer=>peer.id===this.target)||null:null;}
  get viewer(){return this.role==='viewer';}
  get connected(){return this.state==='connected';}
@@ -67,7 +78,7 @@ export class DawMirror{
   this.clear(this.joinTimer);this.joinTimer=null;
   try{
    const joined=await this.room.join();if(!this.started)return;
-   this.selfId=joined?.peerId||this.selfId;this.role=joined?.role||this.role;if(Array.isArray(joined?.iceServers))this.iceServers=joined.iceServers;
+   this.selfId=this.roomSelf()||joined?.peerId||this.selfId;this.role=joined?.role||this.role;if(Array.isArray(joined?.iceServers))this.iceServers=joined.iceServers;
    this.presence(joined?.peers||this.room.peers?.()||[]);
   }catch(error){
    if(!this.started)return;
@@ -79,12 +90,13 @@ export class DawMirror{
   if(!this.started)return;this.started=false;this.clear(this.joinTimer);this.joinTimer=null;
   this.teardown({bye:true});this.cancelRetry();for(const off of this.unsubscribe.splice(0))try{off();}catch{}
   try{this.room.leave?.();}catch{}
-  this.target=null;this.setState('idle');
+  this.target=null;this.lastWant=null;this.setState('idle');
  }
 
  presence(peers){
   if(!this.started)return;
   this.peers=Array.isArray(peers)?peers.filter(peer=>peer&&typeof peer.id==='string'):[];
+  this.selfId=this.roomSelf()||this.selfId;
   const self=this.selfId&&this.peers.find(peer=>peer.id===this.selfId);if(self?.role)this.role=self.role;
   const ice=this.room.iceServers?.();if(Array.isArray(ice)&&ice.length)this.iceServers=ice;
   const next=electStreamer(this.peers,{selfId:this.selfId,roomDaw:this.roomDaw})?.id||null;
@@ -95,17 +107,30 @@ export class DawMirror{
  }
 
  /** A new browser session and a `want` to the elected streamer; retried every 10 s while not connected. */
- want(){
+ want({retry=false}={}){
   if(!this.started||!this.target)return;
+  // A retry while the desktop member has not allowed (or has refused) keeps that state on screen: the streamer
+  // answers it with the same `busy` at once.
+  const waiting=retry&&this.state==='busy'&&consentReason(this.reason);
   this.teardown({bye:true});this.cancelRetry();
   const session=this.session={id:this.newSession(),streamer:this.target,remote:null,pc:null,pendingIce:[],queue:Promise.resolve(),connected:false,connectTimer:null,graceTimer:null};
+  this.lastWant=session.id;
   this.send('want',{caps:{...this.caps}},session);
-  this.setState('connecting');
+  if(!waiting)this.setState('connecting');
   session.connectTimer=this.set(()=>{if(this.session!==session||session.connected)return;this.log('no connection 8 s after want');this.teardown({bye:true});this.setState('fallback','timeout');},CONNECT_TIMEOUT_MS);
-  this.retryTimer=this.set(()=>{this.retryTimer=null;if(!this.connected)this.want();},WANT_RETRY_MS);
+  this.retryTimer=this.set(()=>{this.retryTimer=null;if(!this.connected)this.want({retry:true});},WANT_RETRY_MS);
+ }
+ /** `ready` from the streamer (its user just allowed this person): ask again now. It names our last `want`
+  *  session in `r` (or none, when the desktop no longer holds one); a `ready` for an older `want` is stale. */
+ ready(from,m){
+  if(from!==this.target||this.connected)return false;
+  if(m.r!=null&&m.r!==this.lastWant)return false;
+  // An offer for the current `want` is already being answered: that session goes on.
+  if(this.session&&(this.session.pc||this.session.remote!=null))return false;
+  this.want();return true;
  }
  cancelRetry(){if(this.retryTimer!==null)this.clear(this.retryTimer);this.retryTimer=null;}
- scheduleRetry(){this.cancelRetry();this.retryTimer=this.set(()=>{this.retryTimer=null;if(!this.connected)this.want();},WANT_RETRY_MS);}
+ scheduleRetry(){this.cancelRetry();this.retryTimer=this.set(()=>{this.retryTimer=null;if(!this.connected)this.want({retry:true});},WANT_RETRY_MS);}
 
  send(t,fields={},session=this.session){
   if(!session)return false;
@@ -115,6 +140,7 @@ export class DawMirror{
 
  signal(from,data){
   const m=data?.mirror;if(!this.started||!m||typeof m!=='object'||m.v!==MIRROR_VERSION)return;
+  if(m.t==='ready'){this.ready(from,m);return;}
   const session=this.session;
   // Only the elected streamer, and only messages addressed to the live browser session.
   if(!session||from!==session.streamer||from!==this.target||m.r!==session.id)return;
@@ -124,10 +150,12 @@ export class DawMirror{
    this.closePeer(session);session.remote=null;
   }
   switch(m.t){
-   case 'sdp':if(m.kind==='offer'&&typeof m.sdp==='string'){session.remote=m.s;this.offer(session,m.sdp);}return;
+   case 'sdp':if(m.kind==='offer'&&typeof m.sdp==='string'){session.remote=m.s;if(!session.connected)this.setState('connecting');this.offer(session,m.sdp);}return;
    case 'ice':if(session.remote==null)session.remote=m.s;this.remoteIce(session,m);return;
    case 'bye':this.teardown({bye:false});this.setState('fallback','bye');this.scheduleRetry();return;
    case 'busy':this.teardown({bye:false});this.setState('busy',typeof m.reason==='string'?m.reason:'busy');this.scheduleRetry();return;
+   // The desktop sends a refusal as `busy` with reason `declined`; a `declined` message means the same.
+   case 'declined':this.teardown({bye:false});this.setState('busy',REASON_DECLINED);this.scheduleRetry();return;
    default:return;
   }
  }
@@ -137,7 +165,7 @@ export class DawMirror{
   const pc=session.pc=this.createPeer({iceServers:this.iceServers});
   pc.onicecandidate=event=>{if(this.session!==session)return;const c=event?.candidate;this.send('ice',c?{candidate:c.candidate,mid:c.sdpMid??null,index:c.sdpMLineIndex??null}:{candidate:null});};
   pc.ondatachannel=event=>{if(this.session===session)this.bindChannel(session,event.channel);};
-  pc.ontrack=event=>{if(this.session!==session)return;this.emit('track',{mid:event.transceiver?.mid??event.track?.mid??null,track:event.track,streams:event.streams||[]});};
+  pc.ontrack=event=>{if(this.session!==session)return;this.emit('track',{mid:event.transceiver?.mid??event.track?.mid??null,kind:event.track?.kind??null,track:event.track,receiver:event.receiver??event.transceiver?.receiver??null,streams:event.streams||[]});};
   pc.onconnectionstatechange=()=>{
    if(this.session!==session)return;const state=pc.connectionState;
    if(state==='failed'||state==='closed'){this.log('peer',state);this.teardown({bye:true});this.setState('fallback',state);this.scheduleRetry();return;}
@@ -154,9 +182,12 @@ export class DawMirror{
    await pc.setRemoteDescription({type:'offer',sdp});
    if(this.session!==session)return;
    for(const candidate of session.pendingIce.splice(0))await this.addIce(pc,candidate);
-   const answer=await pc.createAnswer();await pc.setLocalDescription(answer);
+   const answer=await pc.createAnswer();
+   // Stereo Opus for FL's mix as an audio track (libwebrtc plays it mono without `stereo=1` in our description).
+   const local=this.caps?.audioTrack&&typeof answer?.sdp==='string'?{type:'answer',sdp:stereoOpusSdp(answer.sdp)}:answer;
+   await pc.setLocalDescription(local);
    if(this.session!==session)return;
-   this.send('sdp',{kind:'answer',sdp:pc.localDescription?.sdp??answer.sdp},session);
+   this.send('sdp',{kind:'answer',sdp:pc.localDescription?.sdp??local.sdp},session);
   }).catch(error=>{if(this.session!==session)return;this.log('offer failed',error);this.teardown({bye:true});this.setState('fallback','negotiation_failed');this.scheduleRetry();});
  }
  remoteIce(session,m){
@@ -188,6 +219,8 @@ export class DawMirror{
   if(label==='mirror-audio')this.emit('audio',bytes);
   else if(label==='mirror')this.emit('binary',bytes);
  }
+ /** The live peer connection's statistics (a promise), or null: the audio track's playhead reads them. */
+ stats(){const pc=this.session?.pc;try{return pc&&typeof pc.getStats==='function'?pc.getStats():null;}catch{return null;}}
  /** JSON on `mirror` (section 6). */
  sendMessage(message){const channel=this.channels.mirror;if(!channel||channel.readyState!=='open')return false;try{channel.send(JSON.stringify(message));return true;}catch{return false;}}
  /** Binary F7 on `mirror`. */

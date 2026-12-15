@@ -95,7 +95,8 @@ export function fractionInRect(clientX,clientY,rect){
 
 /**
  * The page's cursors. `deps`:
- *  - `getRoom()` -> `host.dawRoom` (needs `join`, `leave`, `sendSignal`, `onSignal`, `peers`; nothing new);
+ *  - `getRoom()` -> `host.dawRoom` (needs `join`, `leave`, `sendSignal`, `onSignal`, `peers`; its own id comes from
+ *    `selfId()` when the host has it, else from the `peerId` that `join()` answers);
  *  - `isActive()` -> an FL-shaped project is open and its live room is joined;
  *  - `getPpq()` -> the room's ticks per beat;
  *  - `panels` -> `{playlist, piano, rack, mixer}`: each `() => element|null` (the window, title bar included);
@@ -113,6 +114,8 @@ export function installFlCursors({getRoom,isActive,getPpq=()=>96,panels={},playl
  const shown=node=>!!node&&node.isConnected!==false&&!node.classList?.contains?.('hidden');
  const rectOf=node=>{try{return node?.getBoundingClientRect?.()||null;}catch{return null;}};
  const beatsPerBar=4;
+ /** This page's peer id: the host's `dawRoom.selfId()`, else what `join()` answered. */
+ const self=()=>{try{const id=room?.selfId?.();if(typeof id==='string'&&id)return id;}catch{}return me;};
 
  /** The position of a pointer event, or null when it is over none of the four windows. */
  function positionAt(event){
@@ -170,7 +173,7 @@ export function installFlCursors({getRoom,isActive,getPpq=()=>96,panels={},playl
  function tick(){
   if(!active()||!room){paint();return;}
   const due=sender.due(now());
-  if(due){let peers=[];try{peers=room.peers?.()||[];}catch{}for(const peer of peers)if(peer?.id&&peer.id!==me)try{room.sendSignal(peer.id,cursorSignal(due.position));}catch(error){log('fl cursor send failed',error);}}
+  if(due){let peers=[];try{peers=room.peers?.()||[];}catch{}for(const peer of peers)if(peer?.id&&peer.id!==self())try{room.sendSignal(peer.id,cursorSignal(due.position));}catch(error){log('fl cursor send failed',error);}}
   paint();
  }
  const onMove=event=>{if(holding)sender.point(positionAt(event));};
@@ -180,7 +183,7 @@ export function installFlCursors({getRoom,isActive,getPpq=()=>96,panels={},playl
   const want=active(),target=want?element(getRoom):null,capable=!!target&&typeof target.sendSignal==='function'&&typeof target.onSignal==='function'&&typeof target.join==='function';
   if(want&&capable&&!holding){
    room=target;holding=true;sender.reset();
-   stopSignal=room.onSignal((from,data)=>{const position=cursorFromSignal(data);if(position===undefined||from===me)return;remotes.receive(from,position,now());});
+   stopSignal=room.onSignal((from,data)=>{const position=cursorFromSignal(data);if(position===undefined||from===self())return;remotes.receive(from,position,now());});
    Promise.resolve().then(()=>room.join()).then(welcome=>{me=welcome?.peerId??me;},error=>{log('fl cursor join failed',error?.code||error);});
    doc.addEventListener('pointermove',onMove,{capture:true,passive:true});doc.addEventListener('pointerout',onLeave,true);doc.defaultView?.addEventListener?.('blur',onLeave);
    timer=every(tick,CURSOR_SEND_MS);
@@ -189,7 +192,7 @@ export function installFlCursors({getRoom,isActive,getPpq=()=>96,panels={},playl
  function stop(){
   if(!holding)return;holding=false;
   // Tell the others the pointer is gone before leaving.
-  try{for(const peer of room?.peers?.()||[])if(peer?.id&&peer.id!==me)room.sendSignal(peer.id,cursorSignal(null));}catch{}
+  try{const own=self();for(const peer of room?.peers?.()||[])if(peer?.id&&peer.id!==own)room.sendSignal(peer.id,cursorSignal(null));}catch{}
   try{stopSignal?.();}catch{}stopSignal=null;try{room?.leave?.();}catch{}room=null;me=null;
   doc.removeEventListener('pointermove',onMove,{capture:true});doc.removeEventListener('pointerout',onLeave,true);doc.defaultView?.removeEventListener?.('blur',onLeave);
   if(timer!=null)stopEvery(timer);timer=null;remotes.clear();sender.point(null);paint();layer?.remove();layer=null;
