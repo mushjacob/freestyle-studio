@@ -123,12 +123,16 @@ export function projectRackView(project){
  const rawLanes=project.cloud?.rawProject?.lanes??project.lanes;
  if(rawLanes!==undefined&&!Array.isArray(rawLanes))throw error('Reload the canonical lane list before projecting unused instruments.');
  const lanes=rawLanes??[],seenLanes=new Set(),flProject=isFlProject(project.patterns,lanes);complete(lanes);
+ const listedChannels=flProject?flViewChannels(project.cloud?.rawProject??project):new Map();
  for(const lane of lanes){
   if(!record(lane)||!durable(lane.id)||seenLanes.has(lane.id))throw error('The project contains ambiguous durable lane identities.','rack_membership_ambiguous');seenLanes.add(lane.id);
   if(lane.kind==='audio'&&flProject){
    // FL lists an audio clip's channel in the rack (group "Audio"). It has no steps of its own here.
    const fl=flLaneRef(lane),groupKey=key(fl?['binding',{kind:'fl-channel',channel:fl.channel}]:['fl-audio-lane',lane.id]);
    const existing=groups.get(groupKey);if(existing){existing.lane=clone(lane);continue;}
+   // With FL's own channel list (dawView.channels) every channel is already named there: an audio lane without a
+   // channel number is another Playlist row of one of them (a take placed twice), never a channel of its own.
+   if(!fl&&listedChannels.size)continue;
    const row=rowFor(groupKey,'audio',fl?{kind:'fl-channel',channel:fl.channel}:null);row.lane=clone(lane);row.fl={channel:fl?.channel??null,name:fl?.name??null,group:fl?.group??null};continue;
   }
   if(lane.kind!=='instrument')continue;
