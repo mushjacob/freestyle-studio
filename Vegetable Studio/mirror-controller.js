@@ -3,18 +3,30 @@
  *  Everything is injected so node:test can drive it with fakes; the app only calls the small API at the bottom. */
 import {DawMirror} from './daw-mirror.js';
 import {MirrorAudioPlayer} from './mirror-audio-player.js';
+import {MirrorTrackAudio} from './mirror-track-audio.js';
 import {MirrorRecorder} from './mirror-recorder.js';
 import {MirrorNotes} from './mirror-notes.js';
 import {MirrorWindows,WINDOW_UNAVAILABLE} from './mirror-windows.js';
-import {parseRecordingControl} from './daw-mirror-wire.js';
+import {parseRecordingControl,SOURCE_MIX} from './daw-mirror-wire.js';
 import {playheadTick} from './mirror-timeline.js';
 import {PlayheadSmoother} from './playhead-smoother.js';
 
+/** The desktop member's answer about sharing with this person: 'waiting' (asked, not answered yet), 'declined', or
+ *  null. It arrives as `busy` with reason `awaiting-approval` / `declined`. */
+export function mirrorConsent(status){
+ if(status?.state!=='busy')return null;
+ return status.reason==='awaiting-approval'?'waiting':status.reason==='declined'?'declined':null;
+}
+/** "FL" for an FL Studio member, else the DAW's name. */
+const consentDaw=status=>{const daw=status?.streamer?.daw||'FL Studio';return daw==='FL Studio'?'FL':daw;};
 /** Section 1 / toolbar chip: what the page is listening to. */
 export function mirrorChipText(status){
  const name=status?.streamer?.name||'the host',daw=status?.streamer?.daw||'FL Studio';
  if(status?.state==='connected')return `Hearing ${name}'s ${daw}`;
  if(status?.state==='connecting')return `Connecting to ${name}…`;
+ const consent=mirrorConsent(status);
+ if(consent==='waiting')return `Waiting for ${consentDaw(status)} user to allow`;
+ if(consent==='declined')return `${consentDaw(status)} user did not share`;
  return 'Mozart engine';
 }
 /** The chip's tooltip: why the page is on Mozart, or what it hears. */
@@ -23,7 +35,10 @@ export function mirrorChipTitle(status){
  switch(status?.state){
   case 'connected':return `You hear ${name}'s ${daw} live (native plug-ins included). The Freestyle engine monitor is muted while it plays.`;
   case 'connecting':return `Asking ${name}'s ${daw} to stream to this page.`;
-  case 'busy':return `${name}'s ${daw} cannot stream to this page now (${status.reason==='full'?'it already streams to 8 browsers':status.reason==='no-daw'?'its DAW is not connected':status.reason==='disabled'?'streaming is turned off there':'busy'}). Retrying every 10 s; playing the Freestyle engine meanwhile.`;
+  case 'busy':
+   if(status.reason==='awaiting-approval')return `${name} is being asked in Freestyle Lite whether to share their ${daw} audio and plug-in windows with you. It starts as soon as they allow it; you hear the Freestyle engine meanwhile.`;
+   if(status.reason==='declined')return `${name} chose not to share their ${daw} audio and plug-in windows with you. You hear the Freestyle engine.`;
+   return `${name}'s ${daw} cannot stream to this page now (${status.reason==='full'?'it already streams to 8 browsers':status.reason==='no-daw'?'its DAW is not connected':status.reason==='disabled'?'streaming is turned off there':'busy'}). Retrying every 10 s; playing the Freestyle engine meanwhile.`;
   case 'fallback':return `No connection to ${name}'s ${daw} yet (${status.reason||'retrying'}). Retrying every 10 s; playing the Freestyle engine meanwhile.`;
   case 'unavailable':return `The project's live room is not reachable (${status.reason||'unavailable'}). Playing the Freestyle engine.`;
   default:return 'No desktop DAW member is online: you hear the Freestyle (Mozart) engine.';
@@ -31,12 +46,14 @@ export function mirrorChipTitle(status){
 }
 
 export class MirrorController{
- constructor({room,monitor=null,hostAudio=null,shown=true,roomDaw=null,createMirror=options=>new DawMirror(options),createPlayer=options=>new MirrorAudioPlayer(options),createRecorder=options=>new MirrorRecorder(options),
+ constructor({room,monitor=null,hostAudio=null,shown=true,roomDaw=null,createMirror=options=>new DawMirror(options),createPlayer=options=>new MirrorAudioPlayer(options),createTrackAudio=options=>new MirrorTrackAudio(options),createRecorder=options=>new MirrorRecorder(options),
   createNotes=options=>new MirrorNotes(options),openWindow=null,now=()=>performance.now(),
   onChange=()=>{},onPosition=()=>{},onLayout=()=>{},onNoteChannel=()=>{},onRecordStatus=()=>{},onTake=()=>{},onNotice=()=>{},log=()=>{}}={}){
   Object.assign(this,{room,monitor,hostAudio,shown:!!shown,onChange,onPosition,onLayout,onNoteChannel,onRecordStatus,onTake,onNotice,log,now});
   this.mirror=createMirror({room,roomDaw,log});
   this.player=createPlayer({onPlaying:()=>this.refreshMute(),log});
+  // FL's mix as a WebRTC audio track (desktop 0.4.43): played by a media element; `FA` packets are the fallback.
+  this.track=createTrackAudio({getStats:()=>this.mirror.stats?.()??null,now,onPlaying:()=>this.refreshMute(),log});
   this.recorder=createRecorder({mirror:this.mirror,player:this.player,streamerName:()=>this.mirror.status().streamer?.name||'the host',onStatus:status=>this.onRecordStatus(status),onTake:take=>this.onTake(take),log});
   this.notes=createNotes({send:(bytes,json)=>this.mirror.sendRec(bytes)||this.mirror.sendNotesSignal(json)});
   this.windows=openWindow?new MirrorWindows({openWindow,send:message=>this.mirror.sendMessage(message),isViewer:()=>this.mirror.viewer}):null;
@@ -45,14 +62,17 @@ export class MirrorController{
   this.off=[
    m.on('state',()=>this.stateChanged()),
    m.on('message',message=>this.message(message)),
-   m.on('audio',bytes=>this.player.push(bytes)),
+   // While the audio track plays, the mix's `FA` packets are not played too (the recording cue still is).
+   m.on('audio',bytes=>{if(this.track.active&&bytes?.[0]===SOURCE_MIX)return;this.player.push(bytes);}),
    m.on('binary',bytes=>{const control=parseRecordingControl(bytes);if(control)this.recorder.receive(control);}),
-   m.on('track',track=>this.windows?.track(track)),
+   m.on('track',track=>{if((track?.kind??track?.track?.kind)==='audio')this.track.offer(track);else this.windows?.track(track);}),
    m.on('closed',()=>this.closed()),
   ];
  }
  start(){return this.mirror.start();}
- status(){return {...this.mirror.status(),hearing:this.connected&&this.player.playing,hello:this.hello,recording:this.recorder.state};}
+ status(){return {...this.mirror.status(),hearing:this.connected&&this.hearing,audio:this.track.active?'track':'packets',hello:this.hello,recording:this.recorder.state};}
+ /** The desktop member's audio is reaching the speakers: as the track, or as packets (`FA` mix or a take's cue). */
+ get hearing(){return !!this.player.playing||!!this.track.playing;}
  get connected(){return this.mirror.connected;}
  get viewer(){return this.mirror.viewer;}
  stateChanged(){
@@ -61,13 +81,13 @@ export class MirrorController{
  }
  emitChange(){try{this.onChange(this.status());}catch(error){this.log('onChange failed',error);}}
  closed(){
-  this.recorder.abort();this.notes.releaseAll();this.player.reset();this.hello=null;this.pos=null;this.layout=null;this.noteChannel=null;this.smoother.reset();
+  this.recorder.abort();this.notes.releaseAll();this.player.reset();this.track.reset();this.hello=null;this.pos=null;this.layout=null;this.noteChannel=null;this.smoother.reset();
   this.windows?.clear();this.refreshMute();this.emitChange();try{this.onPosition(null);}catch{}
  }
  /** Mozart's monitor (standalone) and the host's engine output (inside Freestyle, `host.audio`) are muted exactly
   *  while the mirror is connected, its audio is playing and this view is on screen. */
  refreshMute(){
-  const on=this.connected&&this.player.playing&&this.shown;
+  const on=this.connected&&this.hearing&&this.shown;
   this.applyHostMute(on);
   if(on===this.muted)return;this.muted=on;
   try{this.monitor?.setMirrorMuted?.(on);}catch(error){this.log('monitor mute failed',error);}
@@ -84,13 +104,15 @@ export class MirrorController{
   *  audio). Shown again: unmute and take the host's engine output back. */
  setShown(shown){
   shown=!!shown;if(shown===this.shown)return;this.shown=shown;
-  this.player.setOutputMuted?.(!shown);
+  this.player.setOutputMuted?.(!shown);this.track.setOutputMuted(!shown);
   if(!shown){if(this.recorder.active)this.recorder.stop();this.notes.releaseAll();}
   this.refreshMute();this.emitChange();
  }
  message(m){
   switch(m.t){
    case 'hello':this.hello=m;this.emitChange();return;
+   // FL's mix is on the audio m-line `mid`; `sessionMinusWall` is in seconds (mirror-track-audio.js).
+   case 'audio':this.track.announce({mid:m.mid??null,sessionMinusWall:Number(m.sessionMinusWall)});this.refreshMute();this.emitChange();return;
    case 'pos':if(Number.isFinite(m.tick)){this.pos={tick:m.tick,ppq:m.ppq>0?m.ppq:this.hello?.ppq||96,playing:!!m.playing,bpm:m.bpm>0?m.bpm:this.hello?.bpm||120,time:Number(m.time),at:this.now()};try{this.onPosition(this.pos);}catch(error){this.log('onPosition failed',error);}}return;
    case 'layout':this.layout=m;try{this.onLayout(m);}catch(error){this.log('onLayout failed',error);}return;
    case 'windows':this.windows?.update(m.list);return;
@@ -109,7 +131,8 @@ export class MirrorController{
   *  `at` is a performance-clock ms timestamp (rAF time). */
  positionAt(at=this.now()){
   const pos=this.pos;if(!this.connected||!pos)return null;
-  const audible=this.player.audibleSourceTime();
+  // Seconds on the streamer's session clock, as `pos.time`: from the track's statistics, or the packets' anchors.
+  const audible=this.track.active?this.track.audibleSourceTime():this.player.audibleSourceTime();
   let tick=playheadTick(pos,audible);
   // No audio yet: extrapolate from when `pos` arrived.
   if(pos.playing&&!Number.isFinite(audible))tick=pos.tick+Math.max(0,this.now()-pos.at)/1000*pos.bpm/60*pos.ppq;
@@ -132,12 +155,12 @@ export class MirrorController{
  openPlugin(flChannel){if(!this.canOpenWindows||!Number.isSafeInteger(flChannel))return false;return this.windows.open(flChannel);}
  /** A mixer effect's window: FL mixer track (0 = Master) and effect slot, as FL numbers them. */
  openEffect(mixerTrack,slot){if(!this.canOpenWindows||!Number.isSafeInteger(mixerTrack)||!Number.isSafeInteger(slot))return false;return this.windows.open({mixer_track:mixerTrack,slot});}
- setVolume(value){this.volume=Math.max(0,Math.min(1,Number(value)));if(!Number.isFinite(this.volume))this.volume=1;this.player.setVolume(this.volume);}
- /** A user gesture: let the mirror's audio start (autoplay policy). */
- resume(){return this.player.resume();}
+ setVolume(value){this.volume=Math.max(0,Math.min(1,Number(value)));if(!Number.isFinite(this.volume))this.volume=1;this.player.setVolume(this.volume);this.track.setVolume(this.volume);}
+ /** A user gesture: let the mirror's audio start (autoplay policy): the packets' context and the track's element. */
+ resume(){this.track.prime();return this.player.resume();}
  stop(){
   for(const off of this.off.splice(0))try{off();}catch{}
-  this.recorder.abort();this.notes.dispose();this.mirror.stop();this.windows?.clear();this.player.close();
+  this.recorder.abort();this.notes.dispose();this.mirror.stop();this.windows?.clear();this.player.close();this.track.close();
   if(this.muted){this.muted=false;try{this.monitor?.setMirrorMuted?.(false);}catch{}}
   this.applyHostMute(false);
  }

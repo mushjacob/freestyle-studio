@@ -16,6 +16,10 @@
  * | `ch/count`, `ch/<c>/name`, `ch/<c>/kind` | the Channel Rack: how many channels, their names and kinds |
  * | `ppq` | FL's ticks per beat (96 when absent) |
  * | `pt/muted` | the muted Playlist tracks: the whole list of 1-based track numbers `[2, 5]` (absent or `[]` = none) |
+ * | `pt/solo` | the soloed Playlist tracks: the whole list of 1-based track numbers, numbered as in `pt/muted` (absent or `[]` = none) |
+ * | `pt/names` | the renamed Playlist tracks: `{"<track number>": "name"}`, only tracks with a name of their own (absent or `{}` = none) |
+ * | `ch/<c>/solo` | 1 or 0: Channel Rack channel `c` (zero-based) is soloed; beside FL's `ch/<c>/mute` |
+ * | `mx/<n>/solo` | 1 or 0: mixer insert `n` (1..125) is soloed; beside FL's `mx/<n>/mute` |
  * | `cs/<channel>` | a channel's sample `{f: "m:<sha256>.<ext>", k: "sampler"|"audio_clip", n?: file name}` (fl-audio-drop.js) |
  *
  * Everything here is pure except `createFlRoom`, which holds the membership.
@@ -152,6 +156,72 @@ export function flTrackMuteOps(state,playlistTrack,muted){
  const list=flMutedTracks(state),next=muted===undefined?!list.has(playlistTrack):muted===true;
  if(next)list.add(playlistTrack);else list.delete(playlistTrack);
  return[['pt/muted',[...list].sort((a,b)=>a-b)]];
+}
+
+const playlistTrack=value=>{if(!int(value)||value<1||value>500)throw fail('Choose an FL Studio Playlist track (1 to 500).');return value;};
+/** FL's soloed Playlist tracks (`pt/solo`): a Set of 1-based track numbers, numbered as in `pt/muted`. */
+export function flSoloTracks(state){const list=state?.['pt/solo'];return new Set(Array.isArray(list)?list.filter(value=>int(value)&&value>=1&&value<=500):[]);}
+/** Ops that solo or unsolo one Playlist track: the whole list is written (ascending), as `pt/muted` is. `soloed`
+ * omitted toggles. `exclusive` (FL's own solo: one track at a time) leaves only this track in the list. */
+export function flTrackSoloOps(state,track,soloed,{exclusive=false}={}){
+ playlistTrack(track);
+ const list=flSoloTracks(state),next=soloed===undefined?!list.has(track):soloed===true;
+ if(exclusive&&next)list.clear();
+ if(next)list.add(track);else list.delete(track);
+ return[['pt/solo',[...list].sort((a,b)=>a-b)]];
+}
+/** Whether a Playlist track is heard: not muted, and soloed when any track is. */
+export function flTrackAudible(state,track){const solo=flSoloTracks(state);return !flMutedTracks(state).has(track)&&(!solo.size||solo.has(track));}
+/** The renamed Playlist tracks (`pt/names`): a Map from the 1-based track number to its name. Only tracks someone
+ * named are there; every other track shows FL's "Track N". */
+export function flTrackNames(state){
+ const names=new Map(),value=state?.['pt/names'];if(!record(value))return names;
+ for(const [key,name]of Object.entries(value)){const number=/^[1-9]\d{0,2}$/.test(key)?Number(key):0;if(number>=1&&number<=500&&typeof name==='string'&&name.trim())names.set(number,name.trim().slice(0,128));}
+ return names;
+}
+/** A Playlist track's own name in the room, or null (it shows "Track N"). */
+export function flTrackName(state,track){return flTrackNames(state).get(track)??null;}
+/** Ops that name one Playlist track: the whole object is written (keys ascending). An empty name, or FL's default
+ * "Track N" for that track, removes the entry. */
+export function flTrackNameOps(state,track,name){
+ playlistTrack(track);
+ const clean=typeof name==='string'?name.trim().slice(0,128):'';
+ if(/[\u0000-\u001f\u007f]/.test(clean))throw fail('A track name is plain text.');
+ const names=flTrackNames(state);
+ if(!clean||clean===`Track ${track}`)names.delete(track);else names.set(track,clean);
+ return[['pt/names',Object.fromEntries([...names].sort((a,b)=>a[0]-b[0]).map(([number,value])=>[String(number),value]))]];
+}
+const switchOn=value=>value===1||value===true;
+/** Channel Rack solo (`ch/<c>/solo`, 1|0; `c` is FL's zero-based channel): true, false, or null when the room does
+ * not say. */
+export function flChannelSolo(state,channel){if(!int(channel)||channel<0)return null;const value=state?.[`ch/${channel}/solo`];return value===undefined||value===null?null:switchOn(value);}
+export function flChannelSoloOps(channel,soloed){
+ if(!int(channel)||channel<0||channel>9999)throw fail('Choose an FL Studio channel.');
+ return[[`ch/${channel}/solo`,soloed?1:0]];
+}
+/** FL's channel solo (one channel at a time): solo this channel and unsolo every other one; on the only soloed
+ * channel it unsolos. One batch. */
+export function flChannelSoloExclusiveOps(state,channel){
+ const soloed=flSoloChannels(state),others=soloed.filter(n=>n!==channel);
+ if(soloed.includes(channel)&&!others.length)return flChannelSoloOps(channel,false);
+ return[...(soloed.includes(channel)?[]:flChannelSoloOps(channel,true)),...others.flatMap(n=>flChannelSoloOps(n,false))];
+}
+/** Every channel the room marks soloed, ascending. */
+export function flSoloChannels(state){const out=[];for(const [key,value]of Object.entries(state||{})){const m=/^ch\/(\d+)\/solo$/.exec(key);if(m&&switchOn(value))out.push(Number(m[1]));}return out.sort((a,b)=>a-b);}
+/** Mixer insert solo (`mx/<n>/solo`, 1|0; inserts 1..125, the Master has no solo): true, false, or null when the
+ * room does not say. */
+export function flInsertSolo(state,insert){if(!int(insert)||insert<1||insert>125)return null;const value=state?.[`mx/${insert}/solo`];return value===undefined||value===null?null:switchOn(value);}
+const insertNumber=value=>{if(!int(value)||value<1||value>125)throw fail('Choose an FL Studio insert (1 to 125) to solo.');return value;};
+export function flInsertSoloOps(insert,soloed){return[[`mx/${insertNumber(insert)}/solo`,soloed?1:0]];}
+/** Every insert the room marks soloed, ascending. */
+export function flSoloInserts(state){const out=[];for(const [key,value]of Object.entries(state||{})){const m=/^mx\/(\d+)\/solo$/.exec(key);if(m&&switchOn(value)&&Number(m[1])>=1&&Number(m[1])<=125)out.push(Number(m[1]));}return out.sort((a,b)=>a-b);}
+/** FL's solo from the mute switch (one insert at a time): solo this insert and unsolo every other one; a click on
+ * the only soloed insert unsolos it. One batch. */
+export function flInsertSoloExclusiveOps(state,insert){
+ insertNumber(insert);
+ const soloed=flSoloInserts(state),others=soloed.filter(n=>n!==insert);
+ if(soloed.includes(insert)&&!others.length)return flInsertSoloOps(insert,false);
+ return[...(soloed.includes(insert)?[]:flInsertSoloOps(insert,true)),...others.flatMap(n=>flInsertSoloOps(n,false))];
 }
 
 /** FL's pattern numbers a project already uses (`dawView.patterns`, each pattern's `importSource.patternId`, and the

@@ -57,6 +57,7 @@ host.dawRoom = {
   sendSignal(to, data),           // {"type":"signal","to","data"}; false when not joined
   onSignal(cb),                   // cb(from, data) -> unsubscribe
   iceServers(), peers(), onState(cb), // latest TURN servers (auto-refreshed), roster, {joined, ...}
+  selfId(),                       // this page's peer id in the room (string), null before the first join
   state(),                        // the room's keys as a frozen object ({} before join); same object until a change
   onOps(cb),                      // cb(ops, {from, seq, own, reset, local}) on every change -> unsubscribe
   sendOps(ops)                    // [[key, value|null], ...] -> false when not joined, a viewer, or an op is invalid
@@ -73,7 +74,10 @@ host.dawRoom = {
   the keys FL Studio members publish (`pn/…`, `ch/…`, `pl/…`, `mx/…`, `fx/…`, `at/…`, `am/…`, `pat/…`, `tempo`, `ppq`).
   `sendOps` sends `{"type":"ops","ops":[…]}`; the server relays it to the other members and keeps it. The Vegetable
   Studio view uses it for what Freestyle has no request for yet (FL insert effects, FL automation clips, a pattern's
-  FL name, a clip's left trim and mute, audio clips, Playlist track mutes as the whole `pt/muted` list, and an audio
+  FL name, a clip's left trim and mute, audio clips, Playlist track mutes as the whole `pt/muted` list, Playlist track
+  solos as the whole `pt/solo` list (same numbering), Playlist track names as the whole `pt/names` object
+  (`{"<track number>": "name"}`, renamed tracks only), channel solo `ch/<c>/solo` and insert solo `mx/<n>/solo`
+  (1 or 0, beside FL's `ch/<c>/mute` and `mx/<n>/mute`), and an audio
   file dropped on the Playlist as `cs/<next free channel>` plus `pl/<track>/<id>`): see `fl-room.js` and
   `fl-audio-drop.js`. The audio drop also uses `host.apiFetch` for `POST /api/v1/sync/projects/{id}/media` (with
   `/api/v1/sync/blobs/{sha256}/uploads|commit` for a file the session does not hold yet) and
@@ -85,12 +89,20 @@ host.dawRoom = {
 - `iceServers` are the room's TURN credentials, valid in the browser (`new RTCPeerConnection({iceServers})`);
   refreshed before `iceExpiresAt`.
 - `data` is relayed untouched; the DAW mirror uses `{"mirror": {...}}` and live notes `{"notes": {...}}`.
+  The mirror's `want` carries `caps.audioTrack: true`: a desktop from 0.4.43 then sends FL's mix as a WebRTC Opus
+  track on the mirror's own peer connection (played by a `<video playsinline>` element of the view, which a user
+  gesture primes) instead of `FA` packets on the data channel; an older desktop keeps sending the packets. The
+  streamer may answer `busy` with reason `awaiting-approval` (its user is being asked) or `declined`, and sends
+  `{"mirror":{"v":2,"t":"ready","r":<the view's last want session>}}` after Allow; all of it is ordinary `signal`
+  data, so the host needs nothing new. Where a host's frame policy blocks media playback in the view, the element
+  stays silent until the next click in the view (the view retries on every gesture).
   Cursor dots use `{"cursor": {"v": 1, "c": <position> | null}}` (`fl-cursors.js`): in an FL-shaped project the view
   sends where it points (`{"d":"fl","w":"playlist","x","y","tr","t"}`, `{"w":"piano","x","y","ch","p","k","t"}`,
   `{"w":"rack"|"mixer","x","y"}`) to every other peer of `peers()` with `sendSignal`, at most ten a second, and draws
   the positions it hears through `onSignal`. Desktop members send theirs to `web-…` peers the same way. This needs
-  nothing beyond `join`, `leave`, `peers`, `sendSignal` and `onSignal`; `join()` must answer the view's own `peerId`
-  (so it can skip itself) and `peers()` entries must carry `id` and `name`.
+  nothing beyond `join`, `leave`, `peers`, `sendSignal` and `onSignal`; the view reads its own id (to skip itself)
+  from `selfId()` when the host has it, else from the `peerId` that `join()` answers, and `peers()` entries must carry
+  `id` and `name`. The DAW mirror reads `selfId()` the same way, so it never elects this page as the streamer.
 - Never send edits through the room: Studio data and edits stay on the Studio API. A viewer's `ops` / `snapshot` /
   `transport` / `status.file` are refused with `editor_required`.
 - A dropped socket reconnects with a fresh ticket (1 s doubling to 15 s); switching project or unloading the view

@@ -1,7 +1,7 @@
 /** DAW mirror in Vegetable Studio's UI: the toolbar chip and Follow toggle, project binding, view follow, plug-in
  *  video windows, live-note and record routing. The app passes its own functions in; this module owns no editor
  *  state. Without `host.dawRoom` (tests, older hosts) it does nothing and every hook answers "not mirroring". */
-import {MirrorController,mirrorChipText,mirrorChipTitle} from './mirror-controller.js';
+import {MirrorController,mirrorChipText,mirrorChipTitle,mirrorConsent} from './mirror-controller.js';
 import {followPlan,FollowState,flChannelIndex,flChannelName} from './mirror-view-follow.js';
 import {createVideoWindow} from './mirror-windows.js';
 import {isFlProject} from './fl-channel-ref.js';
@@ -41,7 +41,8 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   const status=controller?.status()||{state:'none'};
   if(chip){
    chip.textContent=mirrorChipText(status);chip.title=mirrorChipTitle(status);chip.dataset.state=status.state;
-   chip.style.color=status.state==='connected'?'#b5e664':status.state==='connecting'?'#f6c44b':'#c9d3cf';
+   const consent=mirrorConsent(status);if(consent)chip.dataset.consent=consent;else delete chip.dataset.consent;
+   chip.style.color=status.state==='connected'?'#b5e664':status.state==='connecting'||consent==='waiting'?'#f6c44b':consent==='declined'?'#f08a7a':'#c9d3cf';
   }
   if(followButton){
    followButton.hidden=status.state!=='connected';
