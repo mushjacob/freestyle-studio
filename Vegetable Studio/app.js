@@ -125,7 +125,7 @@ import {ClipGesturePainter} from './clip-gesture-painter.js';
 import {ClipWaveformController,clipWaveformSvg} from './clip-waveform.js';
 import {attachCpuPanel,bindToolbarToggle} from './toolbar-panels.js';
 import {flChannelGroupOptions,filterRowsByGroup,FL_ALL_CHANNELS,flSourceRef,flChannelStripLaneId,flViewProjectLists} from './fl-channel-ref.js';
-import {flPianoChannels,flPianoTarget} from './fl-piano-channels.js';
+import {flPianoChannels,flPianoTarget,rackRowIdFor} from './fl-piano-channels.js';
 import {creatableInstruments,generatorMenuItems,effectSlotPickItems,instrumentBlockReason} from './plugin-add-menus.js';
 import {patternPlaybackAt} from './playback-view.js';
 import {CloudLibraryBrowser} from './library-browser.js';
@@ -717,7 +717,7 @@ function flBrowserChannels(fl){let rows=[];try{rows=rackDisplayRows();}catch{row
 function flBrowserAutomation(fl){if(!fl)return[];let rows=[];try{rows=rackDisplayRows();}catch{rows=[];}return fl.channels.filter(entry=>entry.kind==='automation').map(entry=>{const row=rows.find(item=>item.model?.fl?.channel===entry.channel);return{id:row?.id??`fl:${entry.channel}`,name:entry.name||row?.model?.fl?.name||'Automation'};});}
 function rackDisplayRows(){const view=currentProjectRack();if(!view)return rackPatternChannels().map(channel=>({id:channel.id,channel,model:null}));return view.rows.map(row=>({id:row.id,channel:row.current.status==='bound'?project.channels.find(channel=>channel.id===row.current.membership.channelId):null,model:row}));}
 function syncRackFocus(){const row=currentProjectRack()?.rows.find(row=>row.id===selectedRackRow);if(row?.current.status==='bound'&&row.current.membership.channelId)selectedChannel=row.current.membership.channelId;}
-function rackRowForChannel(id){return rackDisplayRows().find(row=>row.channel?.id===id)?.id??id;}
+function rackRowForChannel(id){return rackRowIdFor(rackDisplayRows(),id);}
 function rackFocusedRow(){const rows=rackDisplayRows();return rows.some(row=>row.id===selectedRackRow)?selectedRackRow:rows.find(row=>row.channel?.id===selectedChannel)?.id??null;}
 /** Right-click on a rack channel name: the channel menu; a project instrument
  * not used in this pattern gets its own menu (never the browser's). */
@@ -2622,7 +2622,7 @@ function pianoStroke(event,{erase=false}={}){
 let pianoScale=(()=>{try{return parseScaleChoice(localStorage.getItem(PIANO_SCALE_STORAGE_KEY));}catch{return normalizeScaleChoice(null);}})();
 function setPianoScale(next){pianoScale=normalizeScaleChoice({...pianoScale,...next});try{localStorage.setItem(PIANO_SCALE_STORAGE_KEY,serializeScaleChoice(pianoScale));}catch{}paintPianoScaleButton();renderPiano();}
 function paintPianoScaleButton(){const button=$('#piano-scale-snap');if(!button)return;const on=scaleActive(pianoScale);button.classList.toggle('selected',on);button.setAttribute('aria-pressed',String(on));}
-function selectPianoChannel(id){const c=project.channels.find(c=>c.id===id);if(!c)return;selectedChannel=id;selectedRackRow=rackRowForChannel(id);rackSelector.selection.focus(selectedRackRow);renderRack();renderPiano();}
+function selectPianoChannel(id){const c=project.channels.find(c=>c.id===id);if(!c)return;const rowId=rackRowForChannel(id);selectedChannel=id;/* no rack row for it in this pattern: the selector refuses to focus it, and a throw here left the Piano roll drawn for another channel (dead keys) */if(rowId!==null){selectedRackRow=rowId;rackSelector.selection.focus(rowId);}renderRack();renderPiano();}
 /* FL-shaped project: the Piano roll works on the Channel Rack's instrument channels (fl-piano-channels.js). Notes reach
  * FL Studio only on a channel's FL source (`rackId "fl:<n>"`), so a channel the shown pattern does not use yet is taken
  * into it exactly as a click on its name in the Channel Rack does, never as a source made from the channel's lane. */
@@ -4617,6 +4617,7 @@ engine.session.onFlEdit=detail=>{
 engine.session.flRoomState=()=>flLive?.state()||{};
 engine.session.addEventListener('placement-created',event=>{const id=event.detail?.placementId;if(typeof id==='string')engine.session.onFlEdit({placement:id});});
 var mirrorUi=null;
+let followedChannel=null;
 try{
  mirrorUi=installMirrorUi({host:freestyleHost(),monitor:engine.monitor,getProject:()=>project,getProjectId:()=>{/* the host's project too: a project that failed to load (e.g. an empty FL project) can still be heard */let hosted='';try{hosted=String(freestyleHost()?.getProjectId?.()||'');}catch{}return engine.projectId||project?.cloud?.projectId||hosted;},
   anchor:$('.second-row .session-status'),dialog,decorate:(d,options)=>decoratePluginWindow(d,options),toast,playlistElement:$('#arrangement-scroll'),recordButton:$('#record'),
@@ -4624,7 +4625,10 @@ try{
   onPosition:pos=>{lastTickKey='';if(pos?.playing)startTransportFrames();else{if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;updateTick(mirrorUi?.positionAt(performance.now())||engine.positionAt());}},
   applyFollow:plan=>{
    if(plan.patternId&&plan.patternId!==pattern()?.id)selectPattern(plan.patternId);
-   if(plan.channelId&&plan.channelId!==selectedChannel&&project.channels.some(c=>c.id===plan.channelId))selectPianoChannel(plan.channelId);
+   // The host's channel may have no source in this pattern; the Piano roll then settles on one that has. That counts as
+   // followed, or every further layout message would redraw the roll and cut off a held key.
+   const followKey=`${pattern()?.id}|${plan.channelId}`,settled=followedChannel?.key===followKey&&followedChannel.selected===selectedChannel;
+   if(plan.channelId&&plan.channelId!==selectedChannel&&!settled&&project.channels.some(c=>c.id===plan.channelId)){selectPianoChannel(plan.channelId);followedChannel={key:followKey,selected:selectedChannel};}
    if(plan.window)showWindow(plan.window,true);
    if(plan.playlist){barWidth=Math.min(PLAYLIST_MAX_BAR_PX,plan.playlist.barWidth);document.documentElement.style.setProperty('--bar',`${barWidth}px`);lastTickKey='';renderTimelineGeometry();$('#arrangement-scroll').scrollLeft=plan.playlist.scrollLeft;playlistNavigator?.refresh?.();updateTick(mirrorUi?.positionAt(performance.now())||engine.positionAt());}
   }});

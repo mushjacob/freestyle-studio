@@ -1,7 +1,7 @@
 /** The Piano roll's channel list and target in an FL Studio project (fl-piano-channels.js). */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {flPianoChannels,flPianoEntryFor,flPianoTarget} from './fl-piano-channels.js';
+import {flPianoChannels,flPianoEntryFor,flPianoTarget,rackRowIdFor} from './fl-piano-channels.js';
 import {projectRackView} from './project-rack-view.js';
 import {emptyRackSourceTemplate,emptyRackSource} from './rack-empty-score.js';
 import {attachPatternSource} from './cloud-session.js';
@@ -116,4 +116,15 @@ test('an FL channel\'s source attaches to a pattern without a Freestyle audio fi
  const {project,pattern}=make();
  assert.throws(()=>attachPatternSource(project,pattern,{id:'s4',kind:'sample',rackId:'rack-1',name:'Loose'}),/audioFileId/);
  assert.throws(()=>attachPatternSource(project,pattern,{id:'s5',kind:'plugin',name:'Loose'}),/laneId/);
+});
+
+test('a followed channel the shown pattern does not use is found by its FL channel, and an unknown one has no row',()=>{
+ const row=(id,channel,fl,memberships=[],lane=null)=>({id,channel,model:{binding:{kind:'fl-channel',channel:fl},kind:'sample',fl:{kind:'sampler',name:id},memberships,lane}});
+ const rows=[row('row-kick',null,0,[{channelId:'kick-in-boof'}],{id:'kick-lane'}),row('row-flex',{id:'flex-here'},4)];
+ assert.equal(rackRowIdFor(rows,'flex-here'),'row-flex');
+ assert.equal(rackRowIdFor(rows,'kick-in-boof'),'row-kick');
+ assert.equal(rackRowIdFor(rows,'kick-lane'),'row-kick');
+ assert.equal(rackRowIdFor(rows,'pattern-unknown'),null);
+ assert.equal(rackRowIdFor(rows,null),null);
+ assert.equal(rackRowIdFor([{id:'plain',channel:{id:'plain'},model:null}],'plain'),'plain');
 });

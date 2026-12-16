@@ -45,6 +45,13 @@ export function flPianoEntryFor(rows,channelId){
  return null;
 }
 
+/** The Channel Rack row of a Studio channel: the row it is bound to in the shown pattern, else the row of the same FL
+ *  channel. Null when the rack has no row for it (it cannot be focused there). */
+export function rackRowIdFor(rows,channelId){
+ if(channelId==null)return null;
+ return (Array.isArray(rows)?rows:[]).find(row=>row.channel?.id===channelId)?.id??flPianoEntryFor(rows,channelId)?.rowId??null;
+}
+
 /** Where the Piano roll should be when `selectedChannel` is not an instrument channel of the shown pattern (a new
  *  pattern, an audio channel, a lane). Null when the selection is fine or the rack has no instrument channel.
  *
