@@ -141,3 +141,12 @@ test('an FL-shaped project counts its patterns and channels from dawView, for th
  assert.equal(currentProjectFolders(project).patterns.length,4,'without FL lists the tree keeps the Studio patterns');
  assert.equal(currentProjectFolders(project).channels.length,5);
 });
+
+test('a take placed several times is one channel: audio lanes without a channel number add no row when FL listed its channels',()=>{
+ const lane=(id,dawRef)=>({id,name:'take',kind:'audio',trackType:'audio',...(dawRef?{dawRef}:{})});
+ const raw={lanes:[lane('a',{daw:'fl',channel:0}),lane('b'),lane('c')],patterns:[],dawView:{daw:'fl',v:1,channels:[{channel:0,name:'take',kind:'audio'},{channel:1,name:'Kick',kind:'sampler'}]}};
+ const rows=raw=>projectRackView({id:'p',patterns:[],lanes:raw.lanes,cloud:{projectId:'p',rawProject:raw}}).rows;
+ assert.deepEqual(rows(raw).map(row=>row.fl.channel).sort(),[0,1]);
+ const older=structuredClone(raw);delete older.dawView;
+ assert.equal(rows(older).length,3,'without FL\'s list every audio lane still shows');
+});
