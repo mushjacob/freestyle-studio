@@ -1,3 +1,4 @@
+import {flEntryPattern,flPatternLabel} from './fl-playlist-rows.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CloudSession} from './cloud-session.js';
@@ -57,4 +58,36 @@ test('missing legacy track and incomplete REST data still fail closed',async t=>
  delete saved.truncated;
  delete saved._studioApi;
  await assert.rejects(session.load('room'),/has no track/);
+});
+
+
+test('first live FL pattern replaces the ambiguous browser default without discarding its edits',t=>{
+ const {session}=fixture(t),engine=new CloudEngine({session});
+ const web={id:'starter',name:'Pattern 1',steps:{kick:[3]}};
+ const fl={id:'native',name:'Pattern 1',cloudRaw:{id:'native'}};
+ const project={id:'room',selectedPattern:'starter',patterns:[web],clips:[{patternId:'starter'}],cloud:{rawProject:{dawView:{daw:'fl',patterns:[]}}}};
+ const mapped=structuredClone(project);
+ mapped.patterns.push(fl);
+ mapped.cloud.rawProject.dawView.patterns.push({number:1,patternId:'native'});
+ assert.equal(flEntryPattern(mapped,'starter'),'native');
+ engine.onProject=()=>{};
+ engine.selectedPattern='starter';
+ engine.accept(project);
+ engine.accept(mapped);
+ assert.equal(engine.selectedPattern,'native');
+ assert.equal(mapped.selectedPattern,'native');
+ assert.deepEqual(mapped.patterns[0],web);
+ assert.equal(flPatternLabel(fl,mapped),'Pattern 1 (FL 1)');
+ assert.equal(flPatternLabel(mapped.patterns[0],mapped),'Pattern 1 (Browser)');
+ engine.selectedPattern='starter';
+ engine.accept(structuredClone(mapped));
+ assert.equal(engine.project.selectedPattern,'starter');
+});
+
+test('FL entry preserves ordinary projects and an existing FL selection',()=>{
+ const patterns=['one','two'].map((id,i)=>({id,name:id,cloudRaw:{pattern:{importSource:{format:'flp',shape:'fl-v2',patternId:i+1}}}}));
+ const project={patterns,cloud:{rawProject:{dawView:{daw:'fl'}}}};
+ assert.equal(flEntryPattern(project,'two'),'two');
+ assert.equal(flPatternLabel(patterns[0],project),'one');
+ assert.equal(flEntryPattern({patterns},'two'),'two');
 });

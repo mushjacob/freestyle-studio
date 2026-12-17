@@ -107,3 +107,25 @@ export function sortFlPatterns(entries,project){
  if(!numbered.some(item=>item.number!=null))return list;
  return numbered.sort((a,b)=>(a.number??Infinity)-(b.number??Infinity)||a.index-b.index).map(item=>item.entry);
 }
+
+/** A browser starter pattern can predate the first FL edit and share its name.
+ * Prefer a linked pattern on entry and when the first mapping arrives. Later
+ * refreshes respect a deliberate selection of a browser-only pattern. */
+export function flEntryPattern(project,preferred,previous=null){
+ const raw=project?.cloud?.rawProject;
+ if(!dawView(raw))return preferred;
+ const linked=(p,r)=>flPatternNumber(p.cloudRaw??{id:p.cloudId??p.id},r)!=null;
+ const prior=previous?.cloud?.rawProject;
+ if(previous?.id===project.id&&dawView(prior)&&previous.patterns.some(p=>linked(p,prior)))return preferred;
+ const current=project.patterns.find(p=>p.id===preferred);
+ if(current&&linked(current,raw))return preferred;
+ const mapped=project.patterns.filter(p=>linked(p,raw));
+ return (mapped.find(p=>p.name===current?.name)??mapped[0])?.id??preferred;
+}
+
+export function flPatternLabel(pattern,project){
+ const raw=project?.cloud?.rawProject;
+ if(!dawView(raw)||!project.patterns.some(p=>p!==pattern&&p.name===pattern.name))return pattern.name;
+ const number=flPatternNumber(pattern.cloudRaw??{id:pattern.cloudId??pattern.id},raw);
+ return pattern.name+(number==null?' (Browser)':' (FL '+number+')');
+}
