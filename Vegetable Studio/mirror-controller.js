@@ -67,7 +67,7 @@ export class MirrorController{
   this.recorder=createRecorder({mirror:this.mirror,player:this.player,streamerName:()=>this.mirror.status().streamer?.name||'the host',onStatus:status=>this.onRecordStatus(status),onTake:take=>this.onTake(take),log});
   this.notes=createNotes({send:(bytes,json)=>this.mirror.sendRec(bytes)||this.mirror.sendNotesSignal(json)});
   this.windows=openWindow?new MirrorWindows({openWindow,send:message=>this.mirror.sendMessage(message),isViewer:()=>this.mirror.viewer}):null;
-  this.hello=null;this.pos=null;this.layout=null;this.noteChannel=null;this.muted=false;this.hostMuted=false;this.smoother=new PlayheadSmoother();this.volume=1;
+  this.hello=null;this.pos=null;this.pendingSeek=null;this.layout=null;this.noteChannel=null;this.muted=false;this.hostMuted=false;this.smoother=new PlayheadSmoother();this.volume=1;
   const m=this.mirror;
   this.off=[
    m.on('state',()=>this.stateChanged()),
@@ -91,7 +91,7 @@ export class MirrorController{
  }
  emitChange(){try{this.onChange(this.status());}catch(error){this.log('onChange failed',error);}}
  closed(){
-  this.recorder.abort();this.notes.reset();this.player.reset();this.track.reset();this.hello=null;this.pos=null;this.layout=null;this.noteChannel=null;this.smoother.reset();
+  this.recorder.abort();this.notes.reset();this.player.reset();this.track.reset();this.hello=null;this.pos=null;this.pendingSeek=null;this.layout=null;this.noteChannel=null;this.smoother.reset();
   this.windows?.clear();this.refreshMute();this.emitChange();try{this.onPosition(null);}catch{}
  }
  /** Mozart's monitor (standalone) and the host's engine output (inside Freestyle, `host.audio`) are muted exactly
@@ -123,14 +123,17 @@ export class MirrorController{
    case 'hello':this.hello=m;this.emitChange();return;
    // FL's mix is on the audio m-line `mid`; `sessionMinusWall` is in seconds (mirror-track-audio.js).
    case 'audio':this.track.announce({mid:m.mid??null,sessionMinusWall:Number(m.sessionMinusWall)});this.refreshMute();this.emitChange();return;
-   case 'pos':if(Number.isFinite(m.tick)){this.pos={tick:m.tick,ppq:m.ppq>0?m.ppq:this.hello?.ppq||96,playing:!!m.playing,bpm:m.bpm>0?m.bpm:this.hello?.bpm||120,time:Number(m.time),at:this.now()};try{this.onPosition(this.pos);}catch(error){this.log('onPosition failed',error);}}return;
+   case 'pos':if(Number.isFinite(m.tick)){if(m.tick===this.pendingSeek)this.pendingSeek=null;this.pos={tick:m.tick,ppq:m.ppq>0?m.ppq:this.hello?.ppq||96,playing:!!m.playing,bpm:m.bpm>0?m.bpm:this.hello?.bpm||120,time:Number(m.time),at:this.now()};try{this.onPosition(this.pos);}catch(error){this.log('onPosition failed',error);}}return;
    case 'layout':this.layout=m;try{this.onLayout(m);}catch(error){this.log('onLayout failed',error);}return;
    case 'windows':this.windows?.update(m.list);return;
    case 'note-channel':this.noteChannel=Number.isSafeInteger(m.channel)?{channel:m.channel,name:typeof m.name==='string'?m.name:null}:null;try{this.onNoteChannel(this.noteChannel);}catch{}return;
    case 'rec':this.recorder.receiveState(m);return;
    case 'error':this.log('mirror error',m.code,m.message);
     // The host cannot show this plug-in's own picture: say so (it never falls back to FL's whole window).
-    if(m.code==='transport_failed'||m.code==='transport_unavailable')this.onNotice(m.message||'Playback unavailable',m);
+    if(m.code==='transport_failed'||m.code==='transport_unavailable'){
+     if(this.pendingSeek!=null)this.restoreCursor();
+     this.onNotice(m.message||'Playback unavailable',m);
+    }
     if(m.code==='window_unavailable')try{this.onNotice(WINDOW_UNAVAILABLE,m);}catch(error){this.log('onNotice failed',error);}
     return;
    default:return;
@@ -138,19 +141,40 @@ export class MirrorController{
  }
  /** Playback stays on the DAW sending this view its audio. A failed send must not start the cloud engine. */
  get canTransport(){return this.shown&&this.connected&&!this.viewer&&this.hello?.caps?.transport===true;}
- transport(action,beat){
+ // The Playlist is always in song time. FL can otherwise clamp a ruler seek
+ // to the last tick of the current pattern before starting playback.
+ seekPlaylist(beat){
+  if(this.transport('seek',beat,'song'))return true;
+  this.restoreCursor();
+  return false;
+ }
+ restoreCursor(){
+  this.pendingSeek=null;
+  if(this.pos)this.onPosition?.({...this.pos,restoreCursor:true});
+ }
+ togglePlayback(mode){
+  return this.pos?.playing?this.transport('stop'):this.transport('play',undefined,mode);
+ }
+ transport(action,beat,mode){
   if(!this.canTransport){
    if(this.connected)this.onNotice(this.viewer?'Only editors can control FL Studio playback':'Use the desktop playback controls while mirroring this version of FL Studio');
    return false;
   }
   if(!['play','stop','seek'].includes(action))return false;
   const command={t:'transport',action};
+  if(mode!==undefined){
+   if(!['song','pattern'].includes(mode)||action==='stop')return false;
+   command.mode=mode;
+  }
   if(action==='seek'){
    const ppq=this.pos?.ppq||this.hello?.ppq;
    if(!Number.isFinite(beat)||beat<0||!Number.isSafeInteger(ppq)||ppq<=0)return false;
    command.tick=Math.round(beat*ppq);if(command.tick>2147483647)return false;
   }
-  if(this.mirror.sendMessage(command))return true;
+  if(this.mirror.sendMessage(command)){
+   if(action==='seek')this.pendingSeek=command.tick;
+   return true;
+  }
   this.onNotice('FL Studio lost the playback connection');return false;
  }
  /** True while `pos` from the streamer drives the playhead. */

@@ -1,0 +1,124 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {normalizeCloudProject,serializeCloudPattern} from './cloud-session.js';
+import {CloudEngine} from './cloud-engine.js';
+import {editTargetsUnchanged} from './cloud-edit-rebase.js';
+import {syncProjectStepPiano} from './step-piano.js';
+import {growPatternForNotes} from './pattern-length.js';
+import {movePianoGesture} from './piano-gesture.js';
+import {flSamplerNoteOps} from './fl-sampler-notes.js';
+
+function fixture({remove=false,extra=false}={}){
+ function view(projected){
+  const sourceId=projected?'sample:synthetic#5':'b9b81121-0000-4300-8000-123456789012';
+  const source={id:sourceId,kind:'sample',rackId:'fl:0',name:'Kick',rootPitch:60,dawRef:{daw:'fl',channel:0}};
+  const hit={id:projected?'fl:0:s-1234abcd':'1234abcd',type:'sample',sourceId,tick:216,startTick:216,durationTick:48,
+    pitch:62,note:62,velocity:.8,...(projected?{pan:42}: {})};
+  const steps=[0,4,8,12];
+  if(projected&&extra)steps.push(14);
+  const events=[...steps.map(i=>({id:'fl:0:step-'+i,type:'sample',sourceId,tick:i*24,startTick:i*24,velocity:.8})),hit];
+  const dto={id:'p',name:'Pattern 1',ppq:96,bars:1,lengthTicks:384,pattern:{
+   version:1,importSource:{format:'flp',patternId:1,shape:'fl-v2'},sources:[source],events}};
+  const raw={id:'room',patterns:[dto],placements:[],clips:[],lanes:[],dawView:{daw:'fl'},timelineRevision:projected?8:7};
+  // CloudEngine's edit snapshot is a JSON clone, before opening the Piano.
+  return JSON.parse(JSON.stringify(normalizeCloudProject(raw,{studioApi:true},{projectId:'room'})));
+ }
+ const base=view(false),fresh=view(true),next=syncProjectStepPiano(structuredClone(base));
+ const notes=Object.values(next.patterns[0].notes)[0],index=notes.findIndex(n=>n.id==='1234abcd');
+ if(remove)notes.splice(index,1);
+ else {
+  [notes[index]]=movePianoGesture([notes[index]],{deltaBeats:2,deltaPitch:-2});
+  growPatternForNotes(next.patterns[0],[notes[index]]);
+ }
+ let reads=0;
+ const engine={ready:true,projectId:'room',loadVersion:1,session:{projectId:'room',trackId:null,contextVersion:1,
+    refresh:async()=>{reads++;engine.session.project=fresh;}},
+    patternHistory:{captureEdit:(from,to)=>({from,to})}};
+ const retry=(error={},requests=[])=>CloudEngine.prototype.retryAfterTimelineConflict.call(engine,{status:412,...error},{base,next,requests});
+ return {engine,base,fresh,next,retry,reads:()=>reads};
+}
+
+test('first pitched Kick move after a 412 uses the projected event and latest score without a reload',async()=>{
+ const {base,next,fresh,retry,reads}=fixture({extra:true});
+ const original=structuredClone(fresh);
+ assert.equal(editTargetsUnchanged(base,next,fresh).ok,false);
+ const result=await retry();
+ assert.ok(result);
+ assert.equal(reads(),1);
+ assert.deepEqual(fresh,original);
+ assert.deepEqual(result.base,fresh);
+ assert.equal(result.historyPlan.from,fresh);
+ assert.equal(result.historyPlan.to,result.next);
+ const before=serializeCloudPattern(result.base.patterns[0],result.base);
+ const after=serializeCloudPattern(result.next.patterns[0],result.next);
+ const event=after.pattern.events.find(e=>e.durationTick!=null);
+ assert.equal(event.id,'fl:0:s-1234abcd');
+ assert.equal(event.sourceId,'sample:synthetic#5');
+ assert.equal(event.pan,42);
+ assert.equal(event.startTick,408);
+ assert.equal(after.lengthTicks,768);
+ assert.equal(event.note,60);
+ assert.deepEqual(after.pattern.events.filter(e=>e.durationTick==null),before.pattern.events.filter(e=>e.durationTick==null));
+ assert.equal(after.pattern.events.length,6);
+ const key='pn/1/0/s-1234abcd',live={t:216,l:48,k:62,v:.8,pan:42};
+ assert.deepEqual(flSamplerNoteOps({ppq:96,[key]:live},before,after),[[key,{...live,t:408,k:60}]]);
+});
+
+test('first pitched Kick deletion keeps the four original rack steps',async()=>{
+ const {retry}=fixture({remove:true});
+ const result=await retry();
+ assert.ok(result);
+ const dto=serializeCloudPattern(result.next.patterns[0],result.next);
+ assert.deepEqual(dto.pattern.events.map(e=>e.tick),[0,96,192,288]);
+});
+
+test('reject changed, ambiguous or missing targets and scope changes',async()=>{
+ for(const mutate of [
+  ({fresh})=>{Object.values(fresh.patterns[0].notes)[0][0].start=2;},
+  ({fresh})=>{fresh.patterns[0].cloudRaw.pattern.events.at(-1).velocity=.5;},
+  ({fresh})=>{fresh.patterns[0].cloudRaw.pattern.sources[0].dawRef.channel=1;},
+  ({fresh})=>{fresh.patterns[0].cloudRaw.pattern.importSource.patternId=2;},
+  ({fresh})=>{fresh.patterns[0].cloudRaw.pattern.events.push({...fresh.patterns[0].cloudRaw.pattern.events.at(-1),id:'1234abcd'});},
+  ({fresh})=>{Object.values(fresh.patterns[0].notes)[0].length=0;},
+  ({next})=>{Object.values(next.patterns[0].steps)[0][2]=true;},
+  ({next})=>{next.title='different';},
+  ({engine,fresh})=>{engine.session.refresh=async()=>{engine.session.project=fresh;engine.loadVersion++;};},
+  ({engine,fresh})=>{engine.session.refresh=async()=>{engine.session.project=fresh;engine.pending={};};},
+ ]){
+  const data=fixture();mutate(data);
+  assert.equal(await data.retry(),null,String(mutate));
+ }
+ const data=fixture();
+ assert.equal(await data.retry({operationUncertain:true}),null);
+ assert.equal(await data.retry({operationCommitted:true}),null);
+ assert.equal(await data.retry({},[{}]),null);
+ assert.equal(data.reads(),0);
+});
+
+test('one refused PATCH gets one conditional retry with a fresh timeline and a matching history baseline',async t=>{
+ const prior=globalThis.document;
+ globalThis.document={body:{classList:{add(){},remove(){}}}};
+ t.after(()=>{if(prior===undefined)delete globalThis.document;else globalThis.document=prior;});
+ const {engine,base,next,fresh,reads}=fixture();
+ const writes=[],history=[];
+ Object.assign(engine,{
+  snapshot:base,pending:next,editSeq:1,onStatus(){},settleSaveWaiters(){},accept(){},onEditSettled(){},
+  retryAfterTimelineConflict:CloudEngine.prototype.retryAfterTimelineConflict,
+ });
+ Object.assign(engine.session,{
+  addEventListener(){},removeEventListener(){},
+  async applyProject(before,after){
+   writes.push([before.cloud.rawProject.timelineRevision,serializeCloudPattern(after.patterns[0],after)]);
+   if(writes.length===1)throw Object.assign(new Error('timeline changed'),{status:412,explicitRejection:true});
+   engine.session.project=after;
+  }
+ });
+ engine.patternHistory.record=plan=>history.push(plan);
+ await CloudEngine.prototype.flushBatch.call(engine);
+ assert.deepEqual(writes.map(([revision])=>revision),[7,8]);
+ assert.deepEqual(writes.map(([,dto])=>dto.pattern.events.find(event=>event.durationTick!=null).id),['1234abcd','fl:0:s-1234abcd']);
+ assert.equal(reads(),1);
+ assert.equal(history.length,1);
+ assert.equal(history[0].from,fresh);
+ assert.equal(engine.savedSeq,1);
+});

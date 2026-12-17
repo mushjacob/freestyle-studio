@@ -1,3 +1,8 @@
+import {projectedSamplerId} from './fl-sampler-notes.js';
+import {isStepPianoNote} from './step-piano.js';
+import {growPatternForNotes} from './pattern-length.js';
+import {patternLengthBeats} from './pattern-preview.js';
+
 /** Rebase local edits made while an earlier batch was in flight.
  *
  * `base` is the local model that batch sent, `confirmed` the saved project it
@@ -89,4 +94,58 @@ export function editTargetsUnchanged(base,next,fresh){
  }
  for(const key of Object.keys(next)){if(KEYED.includes(key)||['cloud','selectedPattern','loop'].includes(key))continue;if(!same(next[key],base[key])&&!same(fresh[key],base[key])){changedIds.push(key);label??='The project';}}
  return changedIds.length?{ok:false,ids:changedIds,label}:{ok:true};
+}
+
+// A first sampler save can come back twice: first under the browser event ID,
+// then under FL's canonical ID on a newer timeline revision. Never resend the
+// original whole score. Recover only a single move/resize or deletion, applied
+// to a clone of the fresh project so every unrelated edit stays intact.
+export function rebaseProjectedSamplerEdit(base,next,fresh){
+ if(!base?.id||base.id!==fresh?.id||base.id!==next?.id||
+    [base,fresh].some(p=>p.cloud?.rawProject?.dawView?.daw!=='fl'))return null;
+ const other=({patterns,selectedPattern,cloud,...rest})=>rest;
+ if(!same(other(base),other(next))||base.patterns.length!==next.patterns.length)return null;
+ const header=({notes,cloudStepPiano,...rest})=>rest;
+ // The Piano shows rack steps as temporary notes. Their actual edits are in
+ // pattern.steps, which must be unchanged, including velocities.
+ const pitched=notes=>notes.filter(n=>!isStepPianoNote(n));
+ let edit=null;
+ for(const [i,p] of base.patterns.entries()){
+  const changed=next.patterns[i];
+  if(!same(Object.keys(p.notes).sort(),Object.keys(changed.notes).sort()))return null;
+  for(const channel of Object.keys(p.notes)){
+   const before=pitched(p.notes[channel]),after=pitched(changed.notes[channel]);
+   if(same(before,after))continue;
+   const old=before.find((note,j)=>!same(note,after[j]));
+   if(edit||!old)return null;
+   const moved=after.find(n=>n.id===old.id);
+   const patch=moved?{start:moved.start,duration:moved.duration,pitch:moved.pitch}:null;
+   const expected=before.flatMap(n=>n!==old?[n]:patch?[{...old,...patch}]:[]);
+   if(!same(expected,after))return null;
+   edit={p,old,patch};
+  }
+  // The first drag may extend a one-bar pattern. Reproduce only that
+  // automatic extension, never copy a stale explicit length onto fresh data.
+  const expected=header(p);
+  if(edit?.p===p&&edit.patch){
+   expected.cloudRaw=clone(p.cloudRaw);
+   growPatternForNotes(expected,[edit.patch]);
+  }
+  if(!same(expected,header(changed)))return null;
+ }
+ if(!edit)return null;
+ const {p,old,patch}=edit,rebased=clone(fresh),saved=rebased.patterns.find(row=>row.id===p.id);
+ if(!saved||saved.cloudId!==p.cloudId)return null;
+ const id=projectedSamplerId(p,saved,old.id);if(!id)return null;
+ const matches=Object.values(saved.notes).flat().filter(note=>note.id===id);
+ const note=matches[0];
+ if(matches.length!==1||note.start!==old.start||note.duration!==old.duration||note.pitch!==old.pitch||
+    !!note.slide!==!!old.slide||!!note.muted!==!!old.muted)return null;
+ if(patch){
+  if(patternLengthBeats(saved)<patternLengthBeats(p))return null;
+  Object.assign(note,patch);
+  growPatternForNotes(saved,[note]);
+ }
+ else for(const notes of Object.values(saved.notes)){const index=notes.indexOf(note);if(index>=0)notes.splice(index,1);}
+ return rebased;
 }

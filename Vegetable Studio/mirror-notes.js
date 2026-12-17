@@ -60,7 +60,7 @@ export class LiveNoteSender{
 export class MirrorNotes{
  constructor({send,now=()=>performance.now(),setTimeout:set=(fn,ms)=>globalThis.setTimeout(fn,ms),clearTimeout:clear=id=>globalThis.clearTimeout(id),stream}={}){
   if(typeof send!=='function')throw new TypeError('Mirror notes need a send function.');
-  Object.assign(this,{send,now,set,clear});this.sender=new LiveNoteSender(stream?{stream}:{});this.timer=null;
+  Object.assign(this,{send,now,set,clear});this.sender=new LiveNoteSender(stream?{stream}:{});this.timer=null;this.generation=0;
  }
  get stream(){return this.sender.stream;}
  deliver(json){if(!json)return;try{this.send(encodeLiveNotes(json),json);}catch{}this.schedule();}
@@ -75,11 +75,13 @@ export class MirrorNotes{
   *  `velocity` is 0-1 as the app uses it. */
  voice(channel,note,velocity=.8,name=null){
   const v=Math.max(1,Math.min(127,Math.round((Number(velocity)||0)*127)));let released=false;
-  const sender=this.sender;
+  const generation=this.generation;
   this.noteOn(channel,note,v,name);
-  return {ready:Promise.resolve(true),release:()=>{if(released||this.sender!==sender)return;released=true;this.noteOff(channel,note);},mirror:true};
+  return {ready:Promise.resolve(true),release:()=>{if(released||generation!==this.generation)return;released=true;this.noteOff(channel,note);},mirror:true};
  }
- releaseAll(){const packet=this.sender.releaseAll(this.now());if(packet)this.deliver(packet);}
+ // Hiding the view releases every lease without necessarily replacing the
+ // connection. A delayed pointer-up must not silence a new press of the key.
+ releaseAll(){this.generation++;const packet=this.sender.releaseAll(this.now());if(packet)this.deliver(packet);}
  // A new streamer must never hear redundant packets or releases from the previous connection.
  reset(){this.releaseAll();if(this.timer!==null)this.clear(this.timer);this.timer=null;this.sender=new LiveNoteSender();}
  dispose(){this.reset();}

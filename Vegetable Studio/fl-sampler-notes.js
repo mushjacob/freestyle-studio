@@ -75,3 +75,15 @@ export function flSamplerRefresh(engine){
   },
  };
 }
+
+// A room projection may replace both the event ID and the sample source ID.
+// Only the stable FL pattern/channel/key proves these are the same piano note.
+export function projectedSamplerId(before,saved,id){
+ const dto=p=>p.cloudRaw?.data?.pattern?p.cloudRaw.data:p.cloudRaw;
+ const a=dto(before),b=dto(saved);
+ if(!a?.ppq||a.ppq!==b?.ppq)return null;
+ const first=samplerNotes(a,a.ppq),latest=samplerNotes(b,b.ppq);
+ const old=first?.notes.get(id),current=latest?.notes.get(id);
+ if(!old||old.projected||!current?.projected||old.key!==current.key||!same(old.value,current.value))return null;
+ return latest.events.get(id).id;
+}

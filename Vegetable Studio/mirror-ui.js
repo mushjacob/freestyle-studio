@@ -91,7 +91,7 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
    onPosition:pos=>{try{onPosition(pos);}catch(error){log('position failed',error);}},
    onLayout:layout=>applyLayout(layout),
    onRecordStatus:({text,problem})=>{setStatus(text);if(problem)toast(text);paint();},
-   onNotice:text=>{try{toast(`${text}.`);}catch(error){log('notice failed',error);}},
+   onNotice:text=>{try{const message=String(text).trim();toast(/[.!?…]$/.test(message)?message:message+'.');}catch(error){log('notice failed',error);}},
    onTake:take=>showTake(take)});
   controller.start().catch(error=>log('mirror start failed',error));
   paint();return controller;

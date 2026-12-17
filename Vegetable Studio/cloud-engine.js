@@ -15,7 +15,7 @@ import {CloudRecordingPersistence} from './cloud-recording-persistence.js';
 import {placeTake,confirmSaved} from './recording-finalize.js';
 import {CloudInteractiveSession} from './cloud-interactive-session.js';
 import {CloudPatternHistory} from './cloud-pattern-history.js';
-import {rebaseLocalEdits,editTargetsUnchanged} from './cloud-edit-rebase.js';
+import {rebaseLocalEdits,editTargetsUnchanged,rebaseProjectedSamplerEdit} from './cloud-edit-rebase.js';
 import {CloudInstrumentAudition} from './cloud-instrument-audition.js';
 import {assertStudioApiFeature} from './studio-api-features.js';
 import {studioCompatibleRequest} from './studio-api-bridge.js';
@@ -282,18 +282,20 @@ export class CloudEngine{
     throw e;}finally{this.session.removeEventListener('action',capture);this.applying=false;this.flushing=false;this.sending=null;document.body.classList.remove('cloud-pending');this.onEditSettled();}}
  /** QA round 19: an edit refused with 412 before anything was written (the
   * timeline moved since this client's tag) is re-sent once on one fresh read,
-  * only when every target it touches is unchanged there; otherwise null and
+  * only when every target it touches is unchanged there (including a sampler
+  * note identified by its projected FL key); otherwise null and
   * the refusal names what changed. */
  async retryAfterTimelineConflict(error,{base,next,requests}){
-  if(Number(error?.status)!==412||error?.operationUncertain===true||requests.length>0||this.pending)return null;
-  const blockedBefore=this.patternHistory.blocked;
+  if(Number(error?.status)!==412||error?.operationUncertain===true||error?.operationCommitted===true||requests.length>0||this.pending)return null;
+  const blockedBefore=this.patternHistory.blocked,scope=cloudScope(this);
   try{await this.session.refresh();}catch{return null;}
-  const fresh=this.session.project;if(!fresh)return null;
+  const fresh=this.session.project;if(!fresh||this.pending||requests.length||this.session.closed||!currentCloudScope(this,scope))return null;
   // The read is not an edit: a baseline that moved only by it does not block history.
   if(!blockedBefore&&this.patternHistory.blocked)this.patternHistory.adoptAfterRefusal?.(fresh);
   const targets=editTargetsUnchanged(base,next,fresh);
-  if(!targets.ok){clientLog('edit-conflict-retry',{retried:false,targets:targets.ids.slice(0,8)});error.conflictTargets=targets.ids;error.message=`Not saved: ${targets.label} changed in Freestyle after this edit started, so it was not overwritten. ${error.message||''}`.trim();return null;}
-  let rebased;try{rebased=rebaseLocalEdits(next,base,fresh,{});}catch{return null;}
+  let rebased;
+  try{rebased=targets.ok?rebaseLocalEdits(next,base,fresh,{}):rebaseProjectedSamplerEdit(base,next,fresh);}catch{return null;}
+  if(!rebased){clientLog('edit-conflict-retry',{retried:false,targets:targets.ids.slice(0,8)});error.conflictTargets=targets.ids;error.message=`Not saved: ${targets.label} changed in Freestyle after this edit started, so it was not overwritten. ${error.message||''}`.trim();return null;}
   let historyPlan;try{historyPlan=this.patternHistory.captureEdit(fresh,rebased);}catch{historyPlan={kind:'unsupported',scope:this.patternHistory.context()};}
   clientLog('edit-conflict-retry',{retried:true});
   return{base:clone(fresh),next:rebased,historyPlan};
