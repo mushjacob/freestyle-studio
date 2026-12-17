@@ -332,12 +332,22 @@ export function createFlRoom({getRoom,log=()=>{}}={}){
  * room shows another start, length or offset than the unchanged saved clip) for the caller to save. A clip no key
  * matches is left alone: nothing is invented. */
 export function flAudioClipSync(state,tracked,clips,{ppq=flRoomPpq(state),bpm=120}={}){
+ // A missing collection or unidentified row cannot prove that a saved clip was removed.
+ if(!Array.isArray(clips)||clips.some(clip=>typeof clip?.id!=='string'||!clip.id.trim())){
+  return {ops:[],tracked:new Map(tracked),adopt:[]};
+ }
  const tick=60000/(Number(bpm)>0?Number(bpm):120)/ppq,round2=value=>Math.round(value*100)/100,next=new Map(),ops=[],claimed=new Set([...(tracked||new Map()).values()].map(entry=>entry.key));
  const keys=Object.entries(state||{}).filter(([key,value])=>/^pl\/\d+\/[^/]+$/.test(key)&&value&&typeof value==='object'&&Number.isSafeInteger(value.a));
  const seen=new Set(),adopt=[],unpaired=[];
- for(const clip of clips||[]){
-  if(!clip||typeof clip.id!=='string'||!Number.isSafeInteger(clip.channel)||!Number.isSafeInteger(clip.track)||clip.track<1||!Number.isFinite(clip.startMs)||!(clip.durationSec>0))continue;
+ for(const clip of clips){
   seen.add(clip.id);
+  // A take can exist before its audio metadata or lane is ready. Keep the last known pairing so
+  // this partial read cannot erase the clip in FL, and the next complete read can still sync it.
+  if(!Number.isSafeInteger(clip.channel)||clip.channel<0||!Number.isSafeInteger(clip.track)||clip.track<1||!Number.isFinite(clip.startMs)||!Number.isFinite(clip.durationSec)||clip.durationSec<=0){
+   const previous=tracked?.get(clip.id);
+   if(previous)next.set(clip.id,previous);
+   continue;
+  }
   const lengthTicks=clip.durationSec*1000/tick,offsetTicks=Math.max(0,Number(clip.offsetSec)||0)*1000/tick,current={track:clip.track,s:Math.round(clip.startMs/tick),l:Math.round(lengthTicks),ss:round2(offsetTicks),m:clip.muted===true};
   let entry=tracked?.get(clip.id);
   if(!entry){
