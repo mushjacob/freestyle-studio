@@ -170,7 +170,7 @@ import {normalizeClipWaveform,clipWaveformRequest} from './clip-waveform.js';
 import {startEmbeddedStudio} from './freestyle-embed.js';
 import {setFlInsertMix,applyFlInsertAnswer} from './fl-insert-mix.js';
 import {installFlLive} from './fl-live-ui.js';
-import {flSamplerNoteOps} from './fl-sampler-notes.js';
+import {flSamplerNoteOps,flSamplerRefresh} from './fl-sampler-notes.js';
 import {flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync,flPlacementOffsetTicks,flPairedClipMoves,flAudioClipTrackOps,flMutedTracks,flTrackMuteOps,flSoloTracks,flTrackSoloOps,flTrackAudible,flTrackName,flTrackNameOps,flChannelSolo,flChannelSoloExclusiveOps,flSoloChannels,flInsertSolo,flInsertSoloOps,flInsertSoloExclusiveOps,flSoloInserts} from './fl-room.js';
 import {flAudioDropOps,flDropRollbackOps,flMediaExtension,sha256Hex,publishFlMedia,uploadFlPairedAudio} from './fl-audio-drop.js';
 import {installFlCursors} from './fl-cursors.js';
@@ -4413,7 +4413,8 @@ async function pauseForHiddenView(){
  if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;
  try{setPlaylistCursor(engine.positionAt().beat);}catch{}$('#play').classList.remove('playing');$('#play').textContent='▶';$('#status-message').textContent='Paused';
 }
-const embeddedStudio=startEmbeddedStudio({engine,stop:()=>stop(),pause:()=>pauseForHiddenView(),releaseInput:()=>{typingAudition.releaseAll();midiInput?.releaseAll();cloudLibrary?.stopPreview();},onLoaded:()=>requestMixerInspection(),onError:fail,repaint:()=>{animate();try{updateTick(engine.positionAt?.()||{beat:engine.beat,playing:engine.playing,mode});}catch{}},log:clientLog,
+const samplerRefresh=flSamplerRefresh(engine);
+const embeddedStudio=startEmbeddedStudio({engine,onProjectUpdated:samplerRefresh.updated,stop:()=>stop(),pause:()=>pauseForHiddenView(),releaseInput:()=>{typingAudition.releaseAll();midiInput?.releaseAll();cloudLibrary?.stopPreview();},onLoaded:()=>requestMixerInspection(),onError:fail,repaint:()=>{animate();try{updateTick(engine.positionAt?.()||{beat:engine.beat,playing:engine.playing,mode});}catch{}},log:clientLog,
  onStatus:({hint,status,session})=>{$('#hint').textContent=hint;$('#status-message').textContent=status;$('#session-status').textContent=session;}});
 animate();
 // Small read-only diagnostic surface for verifying the currently running workstation.
@@ -4639,7 +4640,7 @@ engine.session.onFlEdit=detail=>{
  if(!flLive?.active)return;
  if(detail?.samplerEdit&&flLive.room.canSend){
   const {before,after}=detail.samplerEdit,ops=flSamplerNoteOps(flLive.state(),before,after);
-  if(ops.length)try{flLive.send(ops);}catch{toast('The notes were saved, but FL Studio did not receive the live edit.');}
+  if(ops.length)try{flLive.send(ops);samplerRefresh.sent();}catch{toast('The notes were saved, but FL Studio did not receive the live edit.');}
  }
  // Freestyle numbers and names the new FL pattern itself. A pattern the page named "Pattern N" by its own guess takes
  // the number Freestyle gave it (one rename, which Freestyle publishes to FL Studio).

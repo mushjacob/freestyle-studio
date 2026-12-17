@@ -13,7 +13,7 @@
 import {freestyleHost,hostFetch,VIEW_ID} from './freestyle-host-transport.js';
 
 const noop=()=>{};
-export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=noop,onLoaded=noop,onStatus=noop,onError=noop,repaint=noop,log=noop}={}){
+export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=noop,onLoaded=noop,onProjectUpdated=noop,onStatus=noop,onError=noop,repaint=noop,log=noop}={}){
  const host=freestyleHost();
  if(!host){onStatus({hint:'Open Vegetable Studio from Freestyle Studio (View menu).',status:'Not inside Freestyle',session:'FREESTYLE STUDIO ONLY'});return null;}
  const session=engine.session,root=globalThis.document?.documentElement;
@@ -97,7 +97,7 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
  const view=id=>String(id||'default')===VIEW_ID?activate():deactivate();
  const unsubscribe=[
   host.on('project',next=>{const id=String(next?.id||'');if(id!==wanted)load(id);}),
-  host.on('project-updated',()=>{if(!active)dirty=true;}),
+  host.on('project-updated',project=>{if(!active)dirty=true;else onProjectUpdated(project);}),
   host.on('view',view),
  ];
  let initial='default';try{initial=host.getActiveView();}catch{}

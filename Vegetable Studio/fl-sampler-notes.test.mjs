@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {flSamplerNoteOps} from './fl-sampler-notes.js';
+import {flSamplerNoteOps,flSamplerRefresh} from './fl-sampler-notes.js';
 
 const source={kind:'sample',id:'kick',dawRef:{daw:'fl',channel:0}};
 const hit={id:'1234abcd',type:'sample',sourceId:'kick',note:63,startTick:24,durationTick:48,velocity:.8};
@@ -54,4 +54,30 @@ test('canonical FL DTO through the real Rack/Piano serializer keeps the sampler 
  assert.equal(after.pattern.events.length,2);
  assert.deepEqual(flSamplerNoteOps({ppq:96,'ch/0/g/1':'01'},before,after),[
   ['pn/1/0/s-e5da801f',{t:144,k:62,l:48,v:.75}]]);
+});
+
+test('moves and deletes the projected sampler id without re-adding or duplicating its piano key',()=>{
+ const saved={...hit,id:'fl:0:s-1234abcd'},raw=pattern([hit]),before=pattern([saved]);
+ const live={...state,[key]:{...note,v:.8031,pan:47}},move=pattern([{...saved,note:65,startTick:48}]);
+ assert.deepEqual(flSamplerNoteOps(live,before,move),[[key,{...note,t:96,k:65,pan:47}]]);
+ assert.deepEqual(flSamplerNoteOps(live,before,pattern()),[[key,null]]);
+ assert.deepEqual(flSamplerNoteOps(live,raw,before),[]);
+ assert.deepEqual(flSamplerNoteOps(state,pattern(),before),[]);
+ assert.deepEqual(flSamplerNoteOps(state,before,move),[]);
+ assert.deepEqual(flSamplerNoteOps({...live,[key]:{...note,t:96}},before,move),[]);
+ assert.deepEqual(flSamplerNoteOps(live,before,pattern([saved,hit])),[]);
+ assert.deepEqual(flSamplerNoteOps(live,before,pattern([{...saved,id:'fl:1:s-1234abcd'}])),[]);
+});
+
+test('coalesces sampler saves into an idle refresh for the same host project and edit context',()=>{
+ const calls=[],engine={session:{contextVersion:4},projectId:'one',loadVersion:1,scheduleInteractiveRefresh:changed=>calls.push(changed)};
+ const {sent,updated}=flSamplerRefresh(engine);
+ updated({id:'one'});sent();sent();updated({id:'other'});
+ assert.deepEqual(calls,[]);
+ updated({id:'one'});updated({id:'one'});
+ assert.deepEqual(calls,[true]);
+ sent();engine.loadVersion++;updated({id:'one'});
+ sent();engine.session.contextVersion++;updated({id:'one'});
+ sent();engine.projectId='two';updated({id:'one'});
+ assert.deepEqual(calls,[true]);
 });
