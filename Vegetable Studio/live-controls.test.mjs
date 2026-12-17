@@ -67,3 +67,24 @@ test('FLEX Rack steps survive acknowledgement and editing without converting han
  p.steps[id][0]=false;
  assert.deepEqual(events().map(e=>e.id),[manual.id,edited.id]);
 });
+
+test('the first pattern save can adopt its newly created lane without aborting the completed edit',async t=>{
+ const id='room',saved={id,title:'New project',bpm:120,lanes:[],clips:[],patterns:[],placements:[],_studioApi:{projectId:id},dawView:{daw:'fl',channels:[],patterns:[]}};
+ const session=new CloudSession({call:async(name,args)=>{
+  if(name==='get_project')return structuredClone(saved);
+  if(name==='list_buses')return {buses:[]};
+  assert.equal(args.action,'create_pattern');
+  const pattern={...args.arguments.pattern,id:'first'};
+  saved.patterns.push(pattern);
+  saved.lanes.push({id:'lane',name:'Pattern 1',kind:'pattern'});
+  return {pattern};
+ }});
+ t.after(()=>session.close());
+ const before=await session.load(id),next=structuredClone(before);
+ next.patterns=[{id:'local',name:'Pattern 1',bars:1,steps:{},notes:{}}];
+ next.selectedPattern='local';
+ const after=await session.applyProject(before,next);
+ assert.equal(after.cloud.trackId,'lane');
+ assert.equal(after.selectedPattern,'first');
+ assert.equal(saved.patterns.length,1);
+});

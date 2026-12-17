@@ -1366,7 +1366,18 @@ export class CloudSession extends EventTarget {
       const clipTiming=studioApi&&!trackDeletion&&!mixLaneIds.length&&next.title===previous.title&&writes.length>0&&writes.every(write=>['shift_clip','trim_clip'].includes(write.name));
       if(projectable&&this.projectSavedWrites(writes,placementRevision,expectedContext,{requireReturnedRows:!deferred})){this.lastApplyProjected=true;checkEditScope();}
       else if(clipTiming&&this.projectClipTimingWrites(writes,expectedContext)){this.lastApplyProjected=true;checkEditScope();}
-      else if(laneMixOnly&&this.rawProject&&this.rawState)await this.refreshLaneMix(mixLaneIds);else await this.refresh();checkEditScope();
+      else if(laneMixOnly&&this.rawProject&&this.rawState)await this.refreshLaneMix(mixLaneIds);
+      else{
+        const refreshed=await this.refresh();
+        // The server creates the first lane when the first pattern is saved.
+        // Accept only the track adopted by this scope's complete saved read.
+        if(studioApi&&!expectedContext.trackId&&writes.some(write=>write.name==='create_pattern')&&
+           refreshed===this.project&&refreshed?.cloud?.projectId===expectedContext.projectId&&
+           this.rawProject?.id===expectedContext.projectId&&refreshed.cloud.trackId===this.trackId&&this.trackId===savedTrackId(this.rawProject)){
+          expectedContext.trackId=this.trackId;
+        }
+      }
+      checkEditScope();
       if(studioApi&&mixLaneIds.length)await this.confirmRestLaneMix(previous,next,mixLaneIds,mixFields,expectedContext);
       if(trackDeletion){
         if(this.rawProject?.id!==expectedContext.projectId||!Array.isArray(this.rawProject?.lanes)||trackDeletion.trackIds.some(id=>this.rawProject.lanes.some(lane=>lane.id===id))){trackDeletion.status='unconfirmed';throw Object.assign(new Error('Freestyle acknowledged track deletion, but the full canonical project has not confirmed removal of every persisted lane. No deletion will be repeated.'),{code:'track_delete_unconfirmed'});}
