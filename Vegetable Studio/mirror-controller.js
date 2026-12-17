@@ -200,6 +200,7 @@ export class MirrorController{
  get recording(){return this.recorder.active;}
  toggleRecord(){
   if(this.recorder.active){this.recorder.stop();return 'stopped';}
+  if(!this.canRecord)return 'unavailable';
   this.player.resume();return this.recorder.start()?'requested':'failed';
  }
  /** Clicking a channel whose plug-in lives in FL: ask FL to open its window (section 6 `open`). */

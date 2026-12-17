@@ -143,7 +143,17 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   toggleRecord(){
    if(!controller)return false;
    if(controller.recording){controller.toggleRecord();paint();return true;}
-   if(!controller.canRecord){if(controller.connected&&!controller.viewer&&controller.hello?.caps?.record&&controller.hello?.recordReady===false){toast(`${controller.status().streamer?.name||'The host'}'s FL Studio is not ready to record (add the Freestyle Recording plug-in there).`);return true;}return false;}
+   // A connected mirror owns the recording destination. Never let a missing
+   // grant or plug-in fall through to the cloud microphone recorder.
+   if(!controller.connected)return false;
+   if(!controller.canRecord){
+    const name=controller.status().streamer?.name||'The host';
+    if(controller.viewer)toast('Only editors can record into FL Studio.');
+    else if(!controller.hello?.caps?.record)toast('The host has not enabled recording into FL Studio.');
+    else if(controller.hello.recordReady===false)toast(name+"'s FL Studio is not ready to record (add the Freestyle Recording plug-in there).");
+    else toast('Show the mirrored project before recording.');
+    return true;
+   }
    controller.toggleRecord();paint();return true;
   },
   stop(){call?.stop();controller?.stop();controller=null;boundProject='';for(const off of hostOff.splice(0))try{off?.();}catch{}doc?.removeEventListener?.('pointerdown',gesture,true);doc?.removeEventListener?.('keydown',gesture,true);chip?.remove();followButton?.remove();},
