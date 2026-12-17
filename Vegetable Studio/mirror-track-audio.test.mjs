@@ -145,15 +145,15 @@ test('the statistics are polled every 100 ms while the track is attached and giv
 });
 
 // The controller with a fake mirror, packet player and track player.
-function rig(){
+function rig(shown=true){
  const listeners=new Map(),pushed=[],calls=[];
  const mirror={connected:true,viewer:false,on(event,fn){listeners.set(event,fn);return()=>listeners.delete(event);},status:()=>({state:'connected',reason:null,streamer:{id:'mac',name:'Ana',daw:'FL Studio'}}),start:async()=>{},stop(){},sendRec:()=>false,sendNotesSignal:()=>false,sendMessage:()=>true,stats:()=>null};
- const player={ready:true,playing:false,push:bytes=>{pushed.push(bytes[0]);return true;},audibleSourceTime:()=>111,reset(){calls.push('player.reset');},setVolume(){},setOutputMuted(){},resume:()=>Promise.resolve(),close(){},open:()=>Promise.resolve()};
+ const player={ready:true,playing:false,push:bytes=>{pushed.push(bytes[0]);return true;},audibleSourceTime:()=>111,reset(){calls.push('player.reset');},setVolume(){},setOutputMuted(on){calls.push(`player.muted ${on}`);},resume:()=>Promise.resolve(),close(){},open:()=>Promise.resolve()};
  const track={active:false,playing:false,time:null,offered:[],announced:[],offer(t){this.offered.push(t);},announce(a){this.announced.push(a);},audibleSourceTime(){return this.time;},reset(){calls.push('track.reset');},setVolume(v){calls.push(`track.volume ${v}`);},setOutputMuted(on){calls.push(`track.muted ${on}`);},prime(){calls.push('track.prime');},close(){calls.push('track.close');}};
  const recorder={state:'idle',active:false,abort(){},receive(){},receiveState(){},stop(){}},notes={releaseAll(){},dispose(){},voice:()=>null};
  const monitor={muted:null,setMirrorMuted(on){this.muted=on;}},windows=[];
  let clock=0;
- const controller=new MirrorController({room:{},monitor,now:()=>clock,createMirror:()=>mirror,createPlayer:()=>player,createTrackAudio:options=>{track.options=options;return track;},createRecorder:()=>recorder,createNotes:()=>notes,
+ const controller=new MirrorController({room:{},shown,monitor,now:()=>clock,createMirror:()=>mirror,createPlayer:()=>player,createTrackAudio:options=>{track.options=options;return track;},createRecorder:()=>recorder,createNotes:()=>notes,
   openWindow:()=>({setTrack(t){windows.push(t);},setTitle(){},close(){}})});
  return {controller,mirror,player,track,pushed,calls,monitor,windows,emit:(event,payload)=>listeners.get(event)?.(payload),tick(ms){clock+=ms;}};
 }
@@ -194,4 +194,19 @@ test('controller: a gesture primes the element; hiding, volume, drop and stop re
  const r=rig();
  r.controller.resume();r.controller.setShown(false);r.controller.setVolume(.5);r.emit('closed',{wasConnected:true});r.controller.stop();
  assert.deepEqual(r.calls.filter(c=>c.startsWith('track.')),['track.prime','track.muted true','track.volume 0.5','track.reset','track.close']);
+});
+test('a mirror created in a background view starts silent for both audio paths',()=>{
+ const r=rig(false);
+ assert.deepEqual(r.calls,['player.muted true','track.muted true']);
+ r.controller.setShown(true);
+ assert.deepEqual(r.calls.slice(-2),['player.muted false','track.muted false']);
+});
+test('mirror audio requests low latency with either supported receiver hint',()=>{
+ const p=page(),audio=new MirrorTrackAudio(p.options);
+ const receiver={jitterBufferTarget:null,playoutDelayHint:null};
+ audio.offer({mid:'0',track:p.track(),receiver});
+ assert.equal(receiver.jitterBufferTarget,5);assert.equal(receiver.playoutDelayHint,.005);
+ const fallback={set jitterBufferTarget(value){throw new Error('unsupported');},playoutDelayHint:null};
+ audio.offer({mid:'0',track:p.track(),receiver:fallback});
+ assert.equal(fallback.playoutDelayHint,.005);
 });

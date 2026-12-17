@@ -3,12 +3,13 @@
  *  window chrome; pointer, wheel and key input go back in the video's intrinsic pixels. */
 
 /** Client point -> window pixels of a video drawn with `object-fit: contain` in `rect`. Null outside the picture. */
-export function videoPoint({clientX,clientY},rect,videoWidth,videoHeight){
+export function videoPoint({clientX,clientY},rect,videoWidth,videoHeight,clamp=false){
  if(!rect||!(rect.width>0)||!(rect.height>0)||!(videoWidth>0)||!(videoHeight>0))return null;
  const scale=Math.min(rect.width/videoWidth,rect.height/videoHeight),w=videoWidth*scale,h=videoHeight*scale;
  const left=rect.left+(rect.width-w)/2,top=rect.top+(rect.height-h)/2,x=(clientX-left)/scale,y=(clientY-top)/scale;
- if(!(x>=0&&y>=0&&x<videoWidth&&y<videoHeight))return null;
- return {x:Math.round(x),y:Math.round(y)};
+ if(!Number.isFinite(x)||!Number.isFinite(y))return null;
+ if(!clamp&&!(x>=0&&y>=0&&x<videoWidth&&y<videoHeight))return null;
+ return {x:Math.min(videoWidth-1,Math.max(0,Math.round(x))),y:Math.min(videoHeight-1,Math.max(0,Math.round(y)))};
 }
 export const mods=event=>({shift:!!event.shiftKey,ctrl:!!event.ctrlKey,alt:!!event.altKey,meta:!!event.metaKey});
 /** The `input` message for a DOM event (null when it should not be sent). */
@@ -41,7 +42,19 @@ export class MirrorWindows{
   if(typeof openWindow!=='function'||typeof send!=='function')throw new TypeError('Mirror windows need openWindow and send.');
   Object.assign(this,{openWindow,send,isViewer});this.tracks=new Map();this.windows=new Map();this.list=[];this.fronted=null;this.raising=null;
  }
- track({mid,track}){if(mid==null||!track)return;this.tracks.set(String(mid),track);for(const [id,entry] of this.windows)if(entry.own&&String(entry.info.mid)===String(mid))entry.view.setTrack?.(track);track.addEventListener?.('ended',()=>{if(this.tracks.get(String(mid))===track)this.tracks.delete(String(mid));});}
+ track({mid,track}){
+  if(mid==null||!track||track.readyState==='ended')return;
+  const key=String(mid);
+  this.tracks.set(key,track);
+  const display=next=>{
+   for(const entry of this.windows.values())if(entry.own&&String(entry.info.mid)===key)entry.view.setTrack?.(next);
+  };
+  display(track);
+  track.addEventListener?.('ended',()=>{
+   if(this.tracks.get(key)!==track)return;
+   this.tracks.delete(key);display(null);
+  },{once:true});
+ }
  update(list){
   this.list=Array.isArray(list)?list.filter(w=>w&&w.id!=null):[];
   const seen=new Set();
@@ -50,7 +63,7 @@ export class MirrorWindows{
    const own=ownPicture(info);
    // The same window changing between its own picture and not: build it again, never reuse the video.
    if(existing&&existing.own!==own){this.windows.delete(id);existing.replaced=true;try{existing.view.close?.();}catch{}}
-   else if(existing){existing.info=info;existing.view.setTitle?.(info.title||'Plug-in');if(track&&own)existing.view.setTrack?.(track);continue;}
+   else if(existing){existing.info=info;existing.view.setTitle?.(info.title||'Plug-in');if(own)existing.view.setTrack?.(track);continue;}
    if(!own){const entry={info,own:false,view:null};entry.view=this.openWindow({id,title:info.title||'Plug-in',w:info.w,h:info.h,track:null,interactive:false,unavailable:WINDOW_UNAVAILABLE,onInput:()=>{},onClose:()=>{if(!entry.replaced&&this.windows.get(id)===entry)this.windows.delete(id);}});if(entry.view)this.windows.set(id,entry);continue;}
    const view=this.openWindow({id,title:info.title||'Plug-in',w:info.w,h:info.h,track,interactive:!this.isViewer(),
     onInput:message=>this.input(id,message),
@@ -111,20 +124,51 @@ export function createVideoWindow({id,title,w,h,track,interactive,unavailable=nu
   const left=parseFloat(d.style.left),top=parseFloat(d.style.top);if(Number.isFinite(left)&&left+width>pageW-6)d.style.left=`${Math.max(6,pageW-width-6)}px`;if(Number.isFinite(top)&&top+Math.round((width-34)*h/w)+110>pageH)d.style.top=`${Math.max(minTop,pageH-Math.round((width-34)*h/w)-110)}px`;
  }
  video.style.width='100%';video.style.display='block';video.style.objectFit='contain';video.tabIndex=0;
- const setTrack=next=>{if(!next)return;const MS=globalThis.MediaStream;if(!MS)return;video.srcObject=new MS([next]);video.play?.().catch(()=>{});wait.hidden=true;};
+ let current=null,moveQueued=null,drag=null,closed=false;
+ const setTrack=next=>{
+  // Layout messages repeat while the host moves a window. Replacing srcObject restarts the decoder.
+  if(closed||current===next)return;
+  if(!next){current=null;video.srcObject=null;wait.hidden=false;return;}
+  const MS=globalThis.MediaStream;if(!MS)return;
+  video.srcObject=new MS([next]);current=next;video.play?.().catch(()=>{});wait.hidden=true;
+ };
  setTrack(track);
- let moveQueued=null,closed=false;
- const point=event=>videoPoint(event,video.getBoundingClientRect(),video.videoWidth||w,video.videoHeight||h);
+ const point=(event,clamp=false)=>videoPoint(event,video.getBoundingClientRect(),video.videoWidth||w,video.videoHeight||h,clamp);
  const send=event=>{const message=inputMessage(id,event,event.type==='keydown'?null:point(event));if(message)onInput(message);};
+ const flushMove=()=>{
+  const last=moveQueued;moveQueued=null;
+  if(!last||closed)return;
+  const position=point(last,!!drag);if(!position)return;
+  if(drag)drag.position=position;
+  onInput(inputMessage(id,last,position));
+ };
+ const release=event=>{
+  if(!drag||event.pointerId!==drag.pointerId)return;
+  // A quick gesture can end before the next animation frame. Send its last move before releasing.
+  flushMove();
+  const {button,position}=drag;drag=null;
+  const end=event.type==='pointerup'?point(event,true):null;
+  onInput({window:id,kind:'up',button,mods:mods(event),...(end||position)});
+ };
  if(interactive){
-  video.addEventListener('pointerdown',event=>{video.focus({preventScroll:true});try{video.setPointerCapture(event.pointerId);}catch{}event.preventDefault();send(event);});
-  video.addEventListener('pointerup',event=>{try{video.releasePointerCapture(event.pointerId);}catch{}send(event);});
-  video.addEventListener('pointermove',event=>{if(moveQueued){moveQueued=event;return;}moveQueued=event;raf(()=>{const last=moveQueued;moveQueued=null;if(last)send(last);});});
+  video.addEventListener('pointerdown',event=>{
+   const position=point(event);if(!position||drag||closed)return;
+   moveQueued=null;
+   drag={position,pointerId:event.pointerId,button:event.button|0};
+   video.focus({preventScroll:true});try{video.setPointerCapture(event.pointerId);}catch{}
+   event.preventDefault();onInput(inputMessage(id,event,position));
+  });
+  for(const type of ['pointerup','pointercancel','lostpointercapture'])video.addEventListener(type,release);
+  video.addEventListener('pointermove',event=>{
+   if(closed||(drag&&event.pointerId!==drag.pointerId))return;
+   if(!moveQueued)raf(flushMove);
+   moveQueued=event;
+  });
   video.addEventListener('wheel',event=>{event.preventDefault();send(event);},{passive:false});
   video.addEventListener('keydown',event=>{event.preventDefault();event.stopPropagation();send(event);});
   video.addEventListener('contextmenu',event=>event.preventDefault());
  }
- const finish=()=>{if(closed)return;closed=true;try{video.srcObject=null;}catch{}};
+ const finish=()=>{if(closed)return;if(drag)release(drag);closed=true;current=null;try{video.srcObject=null;}catch{}};
  d.addEventListener('close',()=>{if(!closed){finish();onClose();}d.remove();});
  if(!d.open)try{d.show();}catch{}
  return {

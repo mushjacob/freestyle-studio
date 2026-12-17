@@ -54,6 +54,7 @@ export class MirrorController{
   this.player=createPlayer({onPlaying:()=>this.refreshMute(),log});
   // FL's mix as a WebRTC audio track (desktop 0.4.43): played by a media element; `FA` packets are the fallback.
   this.track=createTrackAudio({getStats:()=>this.mirror.stats?.()??null,now,onPlaying:()=>this.refreshMute(),log});
+  if(!this.shown){this.player.setOutputMuted?.(true);this.track.setOutputMuted(true);}
   this.recorder=createRecorder({mirror:this.mirror,player:this.player,streamerName:()=>this.mirror.status().streamer?.name||'the host',onStatus:status=>this.onRecordStatus(status),onTake:take=>this.onTake(take),log});
   this.notes=createNotes({send:(bytes,json)=>this.mirror.sendRec(bytes)||this.mirror.sendNotesSignal(json)});
   this.windows=openWindow?new MirrorWindows({openWindow,send:message=>this.mirror.sendMessage(message),isViewer:()=>this.mirror.viewer}):null;

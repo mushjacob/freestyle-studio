@@ -1,3 +1,4 @@
+import {tuneAudioReceiver} from './cloud-monitor.js';
 /** DAW mirror audio as a WebRTC track (desktop 0.4.43 and later).
  *
  *  A browser that sends `caps.audioTrack: true` in its `want` gets FL Studio's mix as a send-only Opus track (48 kHz
@@ -134,8 +135,9 @@ export class MirrorTrackAudio{
   else{this.blocked=false;this.refreshPlaying();}
  }
  /** An audio track of the peer connection (`ontrack`). */
- offer({mid,track}={}){
+ offer({mid,track,receiver}={}){
   if(this.closed||mid==null||!track)return;
+  tuneAudioReceiver(receiver);
   const key=String(mid);this.tracks.set(key,track);
   if(this.mid===key)this.attach();
  }
