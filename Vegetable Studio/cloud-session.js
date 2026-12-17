@@ -51,6 +51,10 @@ const NON_MUTATING_ACTIONS=new Set(['preview_pattern','preview_pattern_sample','
 export function projectMutationCall(name,args){if(typeof name!=='string'||/^(get|list|browse|search)_/.test(name)||NON_MUTATING_CALLS.has(name))return false;if(name==='execute_pro_action')return !NON_MUTATING_ACTIONS.has(args?.action)&&!/^(get|list)_/.test(String(args?.action||''));return true;}
 const READ_STALE=Symbol('stale canonical read'),READ_FENCE_ATTEMPTS=3,READ_FENCE_WAIT_MS=5000;
 const uid = () => globalThis.crypto?.randomUUID?.() || `v-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+// Saved patterns can exist before an engine lane. Never hand a blank track ID
+// to the adapter or let native actions bypass their context requirement.
+const SAVED_PATTERN_ACTIONS=new Set(['create_pattern','update_pattern','delete_pattern','write_pattern_notes',
+ 'create_pattern_placement','update_pattern_placement','delete_pattern_placement','restore_pattern_placement']);
 const PLACEMENT_WRITES=new Set(['create_pattern_placement','update_pattern_placement','delete_pattern_placement']);
 // QA round 19: audio clip writes of one edit (shift then trim, erase) chain the
 // timeline revision each returns, like placement writes, instead of inheriting
@@ -167,6 +171,14 @@ export function flRackStepHit(event,ppq=96){
  if(event?.type!=='sample'||!/^fl:\d{1,4}:step-\d{1,5}$/.test(String(event.id)))return false;
  const tick=Number(event.tick??event.startTick);
  return Number.isInteger(tick/ppq*4)&&tick>=0&&Number(event.note??event.pitch??60)===60&&Number(event.playbackRate??1)===1;
+}
+// A plug-in Rack step is persisted as a MIDI note, with an explicit cell identity.
+// Edited pitches, durations and manual notes must keep their Piano roll semantics.
+function pluginRackStep(event,ppq){
+ const tick=event.startTick;
+ return event.type==='midi'&&event.id===`vegetable-step:${event.sourceId}:${tick}`&&
+  Number.isInteger(tick/ppq*4)&&tick>=0&&event.durationTick===ppq/4&&event.note===60&&
+  !event.muted&&!event.slide&&event.velocity!==0;
 }
 /** A sample hit the Rack shows as a step: an unlengthened grid hit, or an FL step hit. */
 const rackStepHit=(event,ppq)=>event?.type==='sample'&&(event.durationTick==null||flRackStepHit(event,ppq));
@@ -315,7 +327,11 @@ export function serializeCloudPattern(pattern,project) {
       if(!active){if(source.kind==='sample'){const hits=oldEvents.filter(e=>rackStepHit(e,ppq)&&String(e.sourceId)===String(sourceId)&&Number(e.tick??e.startTick)===tick&&!notes.some(note=>!isStepPianoNote(note)&&String(note.id)===String(e.id)));if(hits.length===1)retireSampleStep(retiredKey,hits[0]);}return;}
       const velocity=typeof active==='number'?active:DEFAULT_STEP_VELOCITY;
       if(source.kind==='sample'&&protectedStepKeys.has(sampleStepKey(sourceId,tick)))throw Object.assign(new Error('This cell contains a canonical zero-velocity sample event that the step editor cannot replace. Edit that event in Freestyle before adding a step here.'),{code:'unsupported_zero_step_collision',sourceId,tick});
-      if(source.kind==='plugin')events.push({id:`vegetable-step:${sourceId}:${tick}`,type:'midi',sourceId,note:60,startTick:tick,durationTick:ppq/4,velocity});
+      if(source.kind==='plugin'){
+        const id=`vegetable-step:${sourceId}:${tick}`,original=oldEvents.find(event=>event.id===id&&pluginRackStep(event,ppq));
+        if(notes.some(note=>!isStepPianoNote(note)&&note.id===id))throw new Error('This step has been edited as a Piano roll note.');
+        events.push(original?{...original,...(active===(original.velocity??true)?{}:{velocity})}:{id,type:'midi',sourceId,note:60,startTick:tick,durationTick:ppq/4,velocity});
+      }
       else {const originals=oldEvents.filter(e=>!notes.some(note=>!isStepPianoNote(note)&&String(note.id)===String(e.id))&&rackStepHit(e,ppq)&&String(e.sourceId)===String(sourceId)&&Number(e.tick??e.startTick)===tick),oldEvent=originals.at(-1);
         if(originals.length&&active===(oldEvent.velocity??true))events.push(...originals);
         else {if(originals.length>1)throw new Error('This Rack cell contains several canonical hits. Edit them in Freestyle before changing its velocity.');// QA round 23: the Piano step projection reuses the retired id for its entry, so a step-piano id equal to it is the same hit.
@@ -524,7 +540,7 @@ export function normalizeCloudProject(project,state={},context={}) {
       const steps=Array(Math.max(16,Math.ceil(patternLengthBeats(pattern)*4))).fill(false),notes=[];
       for(const event of array(content.events).filter(e=>String(e.sourceId)===sourceId)) {
         if(unpitchedSampleStep(event)&&protectedStepKeys.has(sampleStepKey(event.sourceId,event.tick)))continue;
-        if(flRackStepHit(event,ppq)){const position=Number(event.tick??event.startTick)/ppq*4;if(position<steps.length){steps[position]=event.velocity ?? true;pattern.cloudMappedEventIds.push(event.id);continue;}}
+        if(flRackStepHit(event,ppq)||source.kind==='plugin'&&pluginRackStep(event,ppq)){const position=Number(event.tick??event.startTick)/ppq*4;if(position<steps.length){steps[position]=event.velocity ?? true;pattern.cloudMappedEventIds.push(event.id);continue;}}
         if(['midi','sample'].includes(event.type)&&event.startTick!=null&&event.durationTick!=null){notes.push({id:String(event.id),pitch:numeric(event.note ?? event.pitch,60),start:numeric(event.startTick)/ppq,duration:numeric(event.durationTick)/ppq,velocity:numeric(event.velocity,.8),...(event.muted===true?{muted:true}:{}),...(event.slide===true?{slide:true}:{}),cloudRaw:event});pattern.cloudMappedEventIds.push(event.id);}
         else if(event.type==='sample'&&event.tick!=null&&Number.isFinite(Number(event.tick))){const position=Number(event.tick)/ppq*4;if(Number.isInteger(position)&&position>=0&&position<steps.length){steps[position]=event.velocity ?? true;pattern.cloudMappedEventIds.push(event.id);}}
       }
@@ -1048,13 +1064,14 @@ export class CloudSession extends EventTarget {
     const task=async()=>{
       const checkScope=()=>{if(this.closed||this.projectId!==expectedContext.projectId||this.trackId!==expectedContext.trackId||(this.contextVersion||0)!==(expectedContext.contextVersion||0))throw Object.assign(new Error('The cloud project changed before this action completed.'),{name:'AbortError',code:'action_scope_changed'});};
       checkScope();
-      if(!this.projectId || !this.trackId)throw new Error('Load a Freestyle cloud project first.');
+      const savedPattern=this.rawState?.studioApi===true&&this.rawProject?._studioApi?.projectId===this.projectId&&SAVED_PATTERN_ACTIONS.has(name);
+      if(!this.projectId || (!this.trackId&&!savedPattern))throw new Error('Load a Freestyle cloud project first.');
       const studioApi=this.rawState?.studioApi===true||this.project?.cloud?.rawState?.studioApi===true;let result;
       if(!studioApi&&this.interactive?.ready&&!this.isGenerativeAction(name)&&!MCP_SLOW_ACK_ACTIONS.has(name)){
         const acknowledgement=await this.interactive.command(name,args,{...(options.confirmedDestructive?{confirmed_destructive:true}:{}),...(options.baseRevision!==undefined?{base_revision:options.baseRevision}:{}),...(options.requireBase!==undefined?{require_base:options.requireBase}:{})});
         if(acknowledgement.status!=='applied'||acknowledgement.committed!==true)throw Object.assign(new Error('The interactive command was not committed as this edit. Inspect canonical state before repeating it.'),{code:acknowledgement.status==='coalesced'?'interactive_coalesced':'interactive_uncommitted',sent:true,uncertain:false,fallbackAllowed:false,receipt:acknowledgement});
         result=acknowledgement.result;
-      }else try{result=await this.call('execute_pro_action',{project_id:this.projectId,track_id:this.trackId,action:name,arguments:args,...(options.confirmedDestructive?{confirmed_destructive:true}:{})},Object.fromEntries(['idempotencyKey','ifMatch'].filter(key=>options[key]!==undefined).map(key=>[key,options[key]])));}
+      }else try{result=await this.call('execute_pro_action',{project_id:this.projectId,...(this.trackId?{track_id:this.trackId}:{}),action:name,arguments:args,...(options.confirmedDestructive?{confirmed_destructive:true}:{})},Object.fromEntries(['idempotencyKey','ifMatch'].filter(key=>options[key]!==undefined).map(key=>[key,options[key]])));}
       catch(error){if(studioApi&&PLACEMENT_WRITES.has(name)){if(error.operationUncertain===undefined)error.operationUncertain=![400,403,404,409,412,422,428].includes(error.status);if(options.idempotencyKey!==undefined&&error.idempotencyKey===undefined)error.idempotencyKey=options.idempotencyKey;}throw name==='restore_pattern_placement'?redactedPlacementError(error,options.placementRestoreHandle):error;}
       checkScope();
       const decoded=studioApi?unpack(result):result;let response=body(decoded);const metadata=studioApi?decoded?._studioApi:null;
@@ -1275,7 +1292,12 @@ export class CloudSession extends EventTarget {
           const flNumber=flShaped?flCreatedPatternNumber(made):null;
           if(Number.isSafeInteger(flNumber))notifyFl(this,{patternCreated:{id,localId:pattern.id,number:flNumber,name:body.name}});
           if(!id)throw new Error('Freestyle created a pattern without returning its ID. Refresh the project before adding placements.');idMap[pattern.id]=id;this.lastApplyIdMap.patterns[pattern.id]=id;
-        } else if(changed(previousPatternDTOs.get(old),dto)){await run('update_pattern',{pattern_id:pattern.cloudId || pattern.id,pattern:dto});}
+        } else if(changed(previousPatternDTOs.get(old),dto)){
+          const before=previousPatternDTOs.get(old);
+          await run('update_pattern',{pattern_id:pattern.cloudId || pattern.id,pattern:dto});
+          checkEditScope();
+          if(previous.cloud?.rawProject?.dawView?.daw==='fl')notifyFl(this,{samplerEdit:{before,after:dto}});
+        }
       }
       for(const clip of next.clips){
         const wholeMs=value=>studioApi?wholeMsPlacement(value):value;

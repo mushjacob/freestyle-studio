@@ -130,10 +130,28 @@ export class MirrorController{
    case 'rec':this.recorder.receiveState(m);return;
    case 'error':this.log('mirror error',m.code,m.message);
     // The host cannot show this plug-in's own picture: say so (it never falls back to FL's whole window).
+    if(m.code==='transport_failed'||m.code==='transport_unavailable')this.onNotice(m.message||'Playback unavailable',m);
     if(m.code==='window_unavailable')try{this.onNotice(WINDOW_UNAVAILABLE,m);}catch(error){this.log('onNotice failed',error);}
     return;
    default:return;
   }
+ }
+ /** Playback stays on the DAW sending this view its audio. A failed send must not start the cloud engine. */
+ get canTransport(){return this.shown&&this.connected&&!this.viewer&&this.hello?.caps?.transport===true;}
+ transport(action,beat){
+  if(!this.canTransport){
+   if(this.connected)this.onNotice(this.viewer?'Only editors can control FL Studio playback':'Use the desktop playback controls while mirroring this version of FL Studio');
+   return false;
+  }
+  if(!['play','stop','seek'].includes(action))return false;
+  const command={t:'transport',action};
+  if(action==='seek'){
+   const ppq=this.pos?.ppq||this.hello?.ppq;
+   if(!Number.isFinite(beat)||beat<0||!Number.isSafeInteger(ppq)||ppq<=0)return false;
+   command.tick=Math.round(beat*ppq);if(command.tick>2147483647)return false;
+  }
+  if(this.mirror.sendMessage(command))return true;
+  this.onNotice('FL Studio lost the playback connection');return false;
  }
  /** True while `pos` from the streamer drives the playhead. */
  get drivesPlayhead(){return this.connected&&!!this.pos;}
