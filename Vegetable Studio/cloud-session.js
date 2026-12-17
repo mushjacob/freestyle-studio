@@ -566,6 +566,7 @@ export function normalizeCloudProject(project,state={},context={}) {
   const master=array(state.buses?.buses).find(b=>b.bus_id==='master'||b.id==='master');
   return {id:project.id || context.projectId,title:project.title || 'Freestyle project',name:project.title || 'Freestyle project',bpm,master:numeric(studioApi?project.masterGain:master?.gain,1),channels,patterns,clips,audioClips,trackNames,...(flLayout?{trackColors:{...flLayout.colors}}:{}),mutedTracks,selectedPattern:patterns[0]?.id || '',loop:!!state.transport?.loop_enabled,metronome:!!state.transport?.metronome,cloud:{projectId:context.projectId || project.id,trackId:context.trackId,studioUrl:project.studioUrl || project.projectUrl,patternLaneId:placements[0]?.laneId || placements[0]?.lane_id || lanes.find(l=>l.kind==='pattern')?.id,timelineLaneIds,rawProject:project,rawState:state,warnings:[]}};
 }
+function savedTrackId(saved){return saved.clips?.find(clip=>clip?.id&&!clip.deleted&&!clip.isBacking&&clip.id!=='backing')?.id||saved.lanes?.find(lane=>lane?.id&&lane.id!=='backing')?.id||saved.lanes?.[0]?.id||'';}
 /** Rebuild a complete saved REST snapshot without treating an old transport
  * payload, saved gain, or lane UUID as a fresh native engine observation. */
 function restSavedSnapshot(project,busesResult,current,projectId){
@@ -631,8 +632,11 @@ export class CloudSession extends EventTarget {
     if(saved?.id!==projectId)throw new Error('Freestyle returned saved state for another or invalid project.');
     const metadata=saved._studioApi,rest=metadata&&typeof metadata==='object'&&!Array.isArray(metadata)&&metadata.projectId===projectId;
     if(metadata?.projectId!=null&&metadata.projectId!==projectId)throw new Error('The saved project metadata belongs to another project.');
-    this.rawProject=saved;this.trackId=expectedTrackId=expectedTrackId||saved.clips?.find(clip=>clip?.id&&!clip.deleted&&!clip.isBacking&&clip.id!=='backing')?.id||saved.lanes?.find(lane=>lane?.id&&lane.id!=='backing')?.id||saved.lanes?.[0]?.id;
-    if(!this.trackId)throw new Error('This Freestyle project has no track. Create an audio lane in the cloud panel, then load it again.');
+    // A desktop room can exist before its first lane. Ignore stale workspace hints
+    // only for an empty Studio snapshot. The full saved read is validated below.
+    const emptyRoom=rest&&Array.isArray(saved.lanes)&&!saved.lanes.length&&Array.isArray(saved.clips)&&!saved.clips.length;
+    this.rawProject=saved;this.trackId=expectedTrackId=emptyRoom?'':expectedTrackId||savedTrackId(saved);
+    if(!this.trackId&&!emptyRoom)throw new Error('This Freestyle project has no track. Create an audio lane in the cloud panel, then load it again.');
     if(rest){
       // get_project is already the adapter's complete, revisioned saved read.
       // Cold Mozart startup is not required to display/edit that persisted score.
@@ -718,12 +722,12 @@ export class CloudSession extends EventTarget {
     }
   }
   async readCanonical({project=true,native=false,requestOptions}={}) {
-    if(!this.projectId || !this.trackId)return null;
+    const savedOnly=project&&this.rawState?.studioApi===true&&!native;
+    if(!this.projectId || (!this.trackId&&!savedOnly))return null;
     const readOrder=this.readOrder=(this.readOrder||0)+1,mutationEpoch=this.mutationEpoch||0,overlapped=(this.mutationsInFlight||0)>0;
     const stale=()=>overlapped||mutationEpoch!==(this.mutationEpoch||0);
     const canonicalRead=project?(this.canonicalProjectReadRequested=(this.canonicalProjectReadRequested||0)+1):null;
     const id=this.projectId,trackId=this.trackId,contextVersion=this.contextVersion||0,placementVersion=this.placementReceiptVersion||0,startedAt=this.now(),transportVersion=this.transportVersion,observationVersion=this.transportObservationVersion||0,interactiveGeneration=this.interactive?.generation,interactiveRevision=this.interactive?.revision;
-    const savedOnly=project&&this.rawState?.studioApi===true&&!native;
     const read=(name,args)=>requestOptions?this.call(name,args,requestOptions):this.call(name,args);
     const requests=savedOnly?[read('get_project',{project_id:id}),read('list_buses',{project_id:id})]:[read('get_pro_state',{project_id:id,track_id:trackId})];
     if(project&&!savedOnly)requests.push(read('get_project',{project_id:id}));
@@ -751,6 +755,8 @@ export class CloudSession extends EventTarget {
       rawProject={...rawProject,placements:this.rawProject.placements};
     }
     const currentTransport=this.rawState?.transport,metronomeFresh=!savedOnly&&typeof state.transport?.metronome==='boolean';
+    // Adopt the first real track only once the saved refresh passes the scope and write fences.
+    if(savedOnly&&!this.trackId)this.trackId=savedTrackId(rawProject);
     if(savedOnly){state.project=rawProject;if(currentTransport)state.transport=currentTransport;else delete state.transport;}
     this.rawState=state;if(project){this.rawProject=rawProject;this.projectedRevision=undefined;}
     // get_pro_state can omit loop fields even after a successful loop write.

@@ -165,7 +165,7 @@ export class CloudEngine{
     await this.flush();await this.session.queue;
     if(version!==this.loadVersion)return null;
     return await load();
-   }finally{if(version===this.loadVersion){this.loading=false;this.onEditSettled();try{this.onProjectLoaded?.();}catch{}if(this.ready){this.prewarmMonitor();this.patternArm.attach();this.patternArm.schedule('project-loaded');this.sampleAudition.attach();this.connectInteractive().catch(()=>{});const saved=this.session.rawProject;if(this.session.rawState?.studioApi===true&&saved?.id===this.projectId&&saved?._studioApi?.projectId===this.projectId&&!sessionTransportKnown(this,this.session.positionAt?.()))this.ensureTransportKnown().catch(()=>{});}}}
+   }finally{if(version===this.loadVersion){this.loading=false;this.onEditSettled();try{this.onProjectLoaded?.();}catch{}if(this.ready&&this.session.trackId){this.prewarmMonitor();this.patternArm.attach();this.patternArm.schedule('project-loaded');this.sampleAudition.attach();this.connectInteractive().catch(()=>{});const saved=this.session.rawProject;if(this.session.rawState?.studioApi===true&&saved?.id===this.projectId&&saved?._studioApi?.projectId===this.projectId&&!sessionTransportKnown(this,this.session.positionAt?.()))this.ensureTransportKnown().catch(()=>{});}}}
   });
   return this.loadQueue;
  }
