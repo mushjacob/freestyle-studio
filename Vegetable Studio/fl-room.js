@@ -61,6 +61,14 @@ export function flEffectAddOps({mixerTrack,slot,name,mix=1}){
  if(/^Fruity Wrapper$/i.test(clean))throw fail('A VST or AU plug-in travels with the FL Studio project file; add it in FL Studio.');
  return[[`mx/${track(mixerTrack)}/${slotNumber(slot)}`,{n:clean,m:round(clamp(finite(mix)?mix:1,0,1))}]];
 }
+/** The effect key owns its format and state reference too. A mix edit must keep them and must
+ * never load an old plug-in back into a slot that somebody else has replaced. */
+export function flEffectMixOps(state,{mixerTrack,slot,name,mix}){
+ const key=`mx/${track(mixerTrack)}/${slotNumber(slot)}`,current=state?.[key];
+ if(!record(current)||typeof name!=='string'||!name.trim()||current.n!==name)throw fail('The effect in this slot changed. Try again.');
+ if(!finite(mix)||mix<0||mix>1)throw fail('Choose an effect mix between 0 and 100%.');
+ return [[key,{...current,m:round(mix)}]];
+}
 export function flEffectRemoveOps({mixerTrack,slot}){return[[`mx/${track(mixerTrack)}/${slotNumber(slot)}`,null]];}
 /** Bypass or enable the plug-in in a slot: `[name, 1|0]`, the form FL Studio members publish. */
 export function flEffectEnableOps({mixerTrack,slot,name,enabled}){if(typeof name!=='string'||!name.trim())throw fail('That slot is empty.');return[[`fx/${track(mixerTrack)}/${slotNumber(slot)-1}/enabled`,[name,enabled?1:0]]];}
