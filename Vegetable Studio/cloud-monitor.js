@@ -70,6 +70,12 @@ export function nativeMonitorPlaybackProfile(navigator=globalThis.navigator) {
     :{qualityProfile:'regional_music',lowLatency:true,receiverTargetMs:5};
 }
 
+/** Apply the same playout budget to the DAW mirror and engine monitor. Browser support varies. */
+export function tuneAudioReceiver(receiver,profile=nativeMonitorPlaybackProfile()){
+  try{if(receiver&&'jitterBufferTarget'in receiver)receiver.jitterBufferTarget=profile.receiverTargetMs;}catch{}
+  try{if(receiver&&'playoutDelayHint'in receiver)receiver.playoutDelayHint=profile.receiverTargetMs/1000;}catch{}
+}
+
 /** Diagnostics only: per-channel message type counts (type names/counts, never payloads). */
 function countChannelMessage(monitor,label,data){try{const stats=monitor.channelStats||=({channels:{}}),channel=stats.channels[label]||=({messages:0,binary:0,unparsed:0,types:{}});channel.messages++;if(typeof data!=='string'){channel.binary++;return;}let type='(none)';try{const parsed=JSON.parse(data);type=typeof parsed?.type==='string'?parsed.type.slice(0,40):'(none)';}catch{channel.unparsed++;return;}if(type in channel.types||Object.keys(channel.types).length<40)channel.types[type]=(channel.types[type]||0)+1;}catch{}}
 export class CloudMonitor extends EventTarget {
@@ -177,8 +183,7 @@ export class CloudMonitor extends EventTarget {
         if(generation!==this.generation||event.track?.kind!=='audio')return;
         this.audio.srcObject=event.streams?.[0]||new MediaStream([event.track]);
         const receiver=event.receiver;
-        try{if(receiver&&'jitterBufferTarget'in receiver)receiver.jitterBufferTarget=playbackProfile.receiverTargetMs;}catch{}
-        try{if(receiver&&'playoutDelayHint'in receiver)receiver.playoutDelayHint=playbackProfile.receiverTargetMs/1000;}catch{}
+        tuneAudioReceiver(receiver,playbackProfile);
         this.resume().catch(()=>{});
         dispatch(this,'track',{track:event.track});
       };

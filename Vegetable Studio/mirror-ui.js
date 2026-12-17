@@ -17,7 +17,7 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
  setStatus=()=>{},onPosition=()=>{},applyFollow=()=>{},playlistElement=null,recordButton=null,createController=options=>new MirrorController(options),viewId='vegetable-studio',log=(...args)=>console.warn('[daw-mirror]',...args)}={}){
  const room=host?.dawRoom;
  if(!room||typeof room.join!=='function')return null;
- let controller=null,boundProject='',lastTakeUrl=null;
+ let controller=null,boundProject='';
  // Inside Freestyle: the host's engine-output mute (capabilities.hostAudioMute) and which view is on screen.
  const hostAudio=host?.capabilities?.hostAudioMute===true&&typeof host?.audio?.setMuted==='function'?host.audio:null;
  let shown=true;try{if(typeof host?.getActiveView==='function')shown=String(host.getActiveView()||'default')===viewId;}catch{}
@@ -49,7 +49,11 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
    followButton.classList.toggle('lit',follow.enabled);followButton.setAttribute('aria-pressed',String(follow.enabled));
    followButton.title=follow.enabled?'Following the host’s FL Studio view (pattern, editor, channel, Playlist scroll). Scroll yourself to stop following.':'Not following the host’s view. Click to follow it again.';
   }
-  if(recordButton){const recording=controller?.recorder?.state==='recording';recordButton.classList.toggle('mirror-recording',!!controller?.recording);if(recording)recordButton.classList.add('recording');}
+  if(recordButton){
+   const owned=recordButton.classList.contains('mirror-recording');
+   if(owned||controller?.recording)recordButton.classList.toggle('recording',controller?.recorder?.state==='recording');
+   recordButton.classList.toggle('mirror-recording',!!controller?.recording);
+  }
  }
  function applyLayout(layout){
   if(!follow.enabled||!controller)return;
@@ -58,12 +62,14 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   if(plan)follow.apply(()=>{try{applyFollow(plan);}catch(error){log('follow failed',error);}});
  }
  function showTake({wav,seconds}){
+  let url;
   try{
-   if(lastTakeUrl)URL.revokeObjectURL(lastTakeUrl);
-   lastTakeUrl=URL.createObjectURL(new Blob([wav],{type:'audio/wav'}));
+   if(typeof dialog!=='function')return;
+   url=URL.createObjectURL(new Blob([wav],{type:'audio/wav'}));
    const name=`take-${new Date().toISOString().replace(/[:.]/g,'-')}.wav`;
-   if(typeof dialog==='function'){const d=dialog('Your take',`<p>A dry copy of your ${seconds.toFixed(1)} s take (your microphone only).</p><p><a class="mirror-take-download" download="${name}" href="${lastTakeUrl}">Download WAV</a></p>`,{modeless:true});d.classList.add('mirror-take-dialog');}
-  }catch(error){log('take download failed',error);}
+   const d=dialog('Your take',`<p>A dry copy of your ${seconds.toFixed(1)} s take (your microphone only).</p><p><a class="mirror-take-download" download="${name}" href="${url}">Download WAV</a></p>`,{modeless:true});d.classList.add('mirror-take-dialog');
+   d.addEventListener('close',()=>URL.revokeObjectURL(url),{once:true});
+  }catch(error){if(url)URL.revokeObjectURL(url);log('take download failed',error);}
  }
  function syncProject(){
   const pid=String(getProjectId()||'');
@@ -91,6 +97,17 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   playlistElement.addEventListener('keydown',event=>{if(['PageUp','PageDown','Home','End','ArrowLeft','ArrowRight'].includes(event.key))follow.local();});
   playlistElement.addEventListener('pointerdown',event=>{const el=event.currentTarget;if(el&&(event.offsetY>el.clientHeight||event.offsetX>el.clientWidth))follow.local();});
  }
+ // Live FL instruments do not need a separate cloud-engine lane. Their FL channel identifies
+ // both held voices and short previews, including a first step on an unused row.
+ function noteBinding(channel){
+  if(!controller?.canPlayNotes)return null;
+  const project=getProject(),patterns=project?.patterns;
+  const index=channel?.binding?.kind==='fl-channel'?channel.binding.channel:flChannelIndex(channel,patterns);
+  if(Number.isSafeInteger(index)&&index>=0)return {channel:index,name:flChannelName(channel,patterns)};
+  // Never send an unmapped FL instrument to somebody else's selected channel.
+  if(channel&&roomDawFor(project)==='fl')return null;
+  return controller.noteChannel??null;
+ }
  syncProject();
  return {
   syncProject,follow,
@@ -99,18 +116,21 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   localNavigation(){follow.local();},
   get drivesPlayhead(){return !!controller?.drivesPlayhead;},
   positionAt(at){return controller?.drivesPlayhead?controller.positionAt(at):null;},
+  noteBinding,
   /** A voice lease that plays `pitch` on the desktop member's FL channel, or null (Mozart plays it). */
   noteVoice(channel,pitch,velocity){
-   if(!controller?.canPlayNotes)return null;
-   const project=getProject(),index=flChannelIndex(channel,project?.patterns)??controller.noteChannel?.channel??null;
-   if(!Number.isSafeInteger(index))return null;
-   return controller.noteVoice(index,pitch,velocity,flChannelName(channel,project?.patterns)||controller.noteChannel?.name||null);
+   const target=noteBinding(channel);
+   return target?controller.noteVoice(target.channel,pitch,velocity,target.name):null;
   },
   /** Clicking an FL channel while mirroring opens its plug-in window in FL (streamed back as video). */
   openPlugin(channel){if(!controller?.canOpenWindows)return false;const index=flChannelIndex(channel,getProject()?.patterns);return Number.isSafeInteger(index)&&controller.openPlugin(index);},
   /** Opens a mixer effect's window in FL (mixer track 0 = Master; slot as FL numbers it), streamed back as video. */
   openEffect(mixerTrack,slot){return !!controller?.canOpenWindows&&controller.openEffect(mixerTrack,slot);},
   /** Record while mirroring: section 8. True when the mirror handled the press. */
+  stopRecording(){
+   if(!controller?.recording)return false;
+   controller.recorder.stop();paint();return true;
+  },
   toggleRecord(){
    if(!controller)return false;
    if(controller.recording){controller.toggleRecord();paint();return true;}

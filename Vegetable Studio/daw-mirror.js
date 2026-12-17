@@ -113,12 +113,16 @@ export class DawMirror{
   // answers it with the same `busy` at once.
   const waiting=retry&&this.state==='busy'&&consentReason(this.reason);
   this.teardown({bye:true});this.cancelRetry();
-  const session=this.session={id:this.newSession(),streamer:this.target,remote:null,pc:null,pendingIce:[],queue:Promise.resolve(),connected:false,connectTimer:null,graceTimer:null};
+  const session=this.beginSession(this.newSession());
   this.lastWant=session.id;
   this.send('want',{caps:{...this.caps}},session);
   if(!waiting)this.setState('connecting');
+ }
+ beginSession(id){
+  const session=this.session={id,streamer:this.target,remote:null,pc:null,pendingIce:[],queue:Promise.resolve(),connected:false,connectTimer:null,graceTimer:null};
   session.connectTimer=this.set(()=>{if(this.session!==session||session.connected)return;this.log('no connection 8 s after want');this.teardown({bye:true});this.setState('fallback','timeout');},CONNECT_TIMEOUT_MS);
   this.retryTimer=this.set(()=>{this.retryTimer=null;if(!this.connected)this.want({retry:true});},WANT_RETRY_MS);
+  return session;
  }
  /** `ready` from the streamer (its user just allowed this person): ask again now. It names our last `want`
   *  session in `r` (or none, when the desktop no longer holds one); a `ready` for an older `want` is stale. */
@@ -141,13 +145,15 @@ export class DawMirror{
  signal(from,data){
   const m=data?.mirror;if(!this.started||!m||typeof m!=='object'||m.v!==MIRROR_VERSION)return;
   if(m.t==='ready'){this.ready(from,m);return;}
-  const session=this.session;
+  let session=this.session;
   // Only the elected streamer, and only messages addressed to the live browser session.
   if(!session||from!==session.streamer||from!==this.target||m.r!==session.id)return;
   if(session.remote!=null&&m.s!==session.remote){
    // A new streamer session answering our current want (the streamer restarted its side): start over with it.
    if(!(m.t==='sdp'&&m.kind==='offer'))return;
-   this.closePeer(session);session.remote=null;
+   // Preserve our signalling id but isolate late callbacks, timers and tracks from the old peer.
+   this.teardown({bye:false});this.cancelRetry();
+   session=this.beginSession(session.id);
   }
   switch(m.t){
    case 'sdp':if(m.kind==='offer'&&typeof m.sdp==='string'){session.remote=m.s;if(!session.connected)this.setState('connecting');this.offer(session,m.sdp);}return;

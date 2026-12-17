@@ -1,7 +1,7 @@
 /** An audio file dropped on FL Studio's Playlist: the room keys, the session media and the paired upload (fl-audio-drop.js). */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {flAudioDropOps,flMediaRef,flMediaExtension,flMediaName,sha256Hex,publishFlMedia,uploadFlPairedAudio,bytesBase64} from './fl-audio-drop.js';
+import {flAudioDropOps,flDropRollbackOps,flMediaRef,flMediaExtension,flMediaName,sha256Hex,publishFlMedia,uploadFlPairedAudio,bytesBase64} from './fl-audio-drop.js';
 import {flRoomChannelCount,flMutedTracks,flTrackMuteOps} from './fl-room.js';
 
 const sha='ab'.repeat(32);
@@ -96,4 +96,19 @@ test('a Playlist track mute writes the whole list of muted tracks',()=>{
  assert.deepEqual(flTrackMuteOps({'pt/muted':[2]},2),[['pt/muted',[]]]);
  assert.deepEqual(flTrackMuteOps({},4,true),[['pt/muted',[4]]]);assert.deepEqual(flTrackMuteOps({'pt/muted':[4]},4,true),[['pt/muted',[4]]]);assert.deepEqual(flTrackMuteOps({'pt/muted':[4]},7,false),[['pt/muted',[4]]]);
  assert.throws(()=>flTrackMuteOps({},0),/Playlist track/);
+});
+test('an ambiguous upload retries with its original key and cannot erase the live clip',async()=>{
+ const made=flAudioDropOps({},{sha256:sha,ext:'wav',name:'a.wav',playlistTrack:2,startTick:0,lengthTicks:96,id:'s-abcd'});
+ const room=Object.fromEntries(made.ops),keys=[];
+ const request={projectId:'p1',key:made.key,filename:'a.wav',bytes:new Uint8Array(1),idempotencyKey:'stable',sleep:async()=>{}};
+ await assert.rejects(uploadFlPairedAudio({...request,apiFetch:async(_,init)=>{
+  keys.push(init.headers['Idempotency-Key']);if(keys.length===1)throw new Error('offline');return answer(403,{});
+ }}),error=>{assert.deepEqual(flDropRollbackOps(room,made,error),[]);return error.operationUncertain;});
+ assert.deepEqual(keys,['stable','stable']);
+ const refusal={status:413};
+ assert.deepEqual(flDropRollbackOps(room,made,refusal),[[made.key,null],['cs/0',null]]);
+ assert.deepEqual(flDropRollbackOps({...room,'pl/4/other':{a:0}},made,refusal),[[made.key,null]]);
+ assert.deepEqual(flDropRollbackOps({...room,'cs/0':{f:'other'}},made,refusal),[]);
+ assert.deepEqual(flDropRollbackOps({...room,[made.key]:null},made,refusal),[]);
+ for(const status of [408,409,500,504])assert.deepEqual(flDropRollbackOps(room,made,{status}),[]);
 });

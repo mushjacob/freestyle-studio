@@ -12,7 +12,8 @@
  * Nothing is drawn or sent for a project that is not FL-shaped, and nothing is sent when the host's room cannot
  * carry ops: the person is told so instead.
  */
-import {createFlRoom,flEffectSlots,flEffectAddOps,flEffectRemoveOps,flEffectEnableOps,flEffectNames,flAutomationClips,flAutomationCreateOps,flAutomationClipOps,flAutomationClipDeleteOps,flAutomationPointsOps,flRoomPpq,flRoomAudioClips} from './fl-room.js';
+import {bindSlotMix,slotMixMarkup,slotMixState} from './mixer-slot-mix.js';
+import {createFlRoom,flEffectMixOps,flEffectSlots,flEffectAddOps,flEffectRemoveOps,flEffectEnableOps,flEffectNames,flAutomationClips,flAutomationCreateOps,flAutomationClipOps,flAutomationClipDeleteOps,flAutomationPointsOps,flRoomPpq,flRoomAudioClips} from './fl-room.js';
 
 const SVG='http://www.w3.org/2000/svg';
 const clamp=(value,min,max)=>Math.min(max,Math.max(min,value));
@@ -92,13 +93,30 @@ export function installFlLive({getRoom,getRawProject,isFlProject,$,esc,menu,toas
  function renderEffects(row){
   const track=mixerTrack(row);effectsRow=null;if(track===null)return false;
   const host=$('#effect-rack');if(!host)return false;effectsRow=row.key;
+  // Local and remote room ops both request a repaint. Keep the range input under the pointer.
+  if(host.querySelector?.(`[data-fl-mixer-track="${track}"] [data-slot-mix]:active`))return true;
   const title=`<div class="effects-title"><span class="effect-lane-name">${esc(row.name||(track===0?'Master':`Insert ${track}`))}</span></div>`;
   if(!room.available){host.innerHTML=`${title}<p class="effect-read-status" role="status">This Freestyle host does not pass FL Studio’s effect slots to the browser yet.</p>`;return true;}
   if(!room.joined){host.innerHTML=`${title}<p class="effect-read-status" role="status">Connecting to FL Studio’s live room…</p>`;return true;}
   const slots=flEffectSlots(state(),track),channels=Array.isArray(row.fl?.channels)&&row.fl.channels.length?`<p class="fl-insert-channels" title="Channels routed to this insert">← ${esc(row.fl.channels.map(channel=>channel.name).join(', '))}</p>`:'';
   host.innerHTML=`${title}<div class="effect-slots fl-effect-slots" data-fl-mixer-track="${track}">${slots.map(entry=>entry.name
-   ?`<div class="effect-slot effect-slot-loaded${entry.enabled?'':' bypassed'}"><button class="effect-slot cloud-plugin-slot" data-fl-slot="${entry.slot}" title="Slot ${entry.slot} · ${esc(entry.name)} in FL Studio · click for options"><span class="effect-slot-arrow" aria-hidden="true">▸</span><span class="effect-slot-name">${esc(entry.name)}</span></button><button class="effect-slot-led" data-fl-bypass="${entry.slot}" aria-label="${entry.enabled?'Bypass':'Enable'} ${esc(entry.name)}" aria-pressed="${entry.enabled}" title="${entry.enabled?'On · click to bypass':'Bypassed · click to enable'}"></button></div>`
+   ?`<div class="effect-slot effect-slot-loaded${entry.enabled?'':' bypassed'}"><button class="cloud-plugin-slot effect-open" data-fl-slot="${entry.slot}" title="Slot ${entry.slot} · ${esc(entry.name)} in FL Studio · click for options"><span class="effect-slot-arrow" aria-hidden="true">▸</span><span class="effect-slot-name">${esc(entry.name)}</span></button>${slotMixMarkup(entry.slot-1,slotMixState(entry,{feature:true}))}<button class="effect-slot-led" data-fl-bypass="${entry.slot}" aria-label="${entry.enabled?'Bypass':'Enable'} ${esc(entry.name)}" aria-pressed="${entry.enabled}" title="${entry.enabled?'On · click to bypass':'Bypassed · click to enable'}"></button></div>`
    :`<button class="effect-slot empty-effect-slot" data-fl-slot="${entry.slot}" title="Add an FL Studio effect to slot ${entry.slot}"><span class="effect-slot-arrow" aria-hidden="true">▸</span><span class="effect-slot-name">Slot ${entry.slot}</span></button>`).join('')}</div>${channels}`;
+  const projectId=getRawProject?.()?.id;
+  const writeMix=({plugin,value})=>{
+   if(!canEdit()||getRawProject?.()?.id!==projectId)throw new Error('Finish the current edit first.');
+   send(flEffectMixOps(state(),{mixerTrack:track,slot:plugin.slot,name:plugin.name,mix:value}));
+  };
+  bindSlotMix(host,{
+   getPlugin:index=>slots[index],
+   getState:plugin=>slotMixState(plugin,{feature:true}),
+   onLive:writeMix,onCommit:writeMix,onError:fail,
+  });
+  for(const knob of host.querySelectorAll('[data-slot-mix]')){
+   const repaint=()=>later(()=>{if(knob.isConnected)onRoomChange({effects:true});},0);
+   knob.addEventListener('pointerup',repaint);
+   knob.addEventListener('pointercancel',repaint);
+  }
   for(const button of host.querySelectorAll('[data-fl-slot]'))button.onclick=event=>{const slot=Number(button.dataset.flSlot),entry=flEffectSlots(state(),track)[slot-1],r=button.getBoundingClientRect();effectMenu({clientX:event?.clientX||r.left,clientY:event?.clientY||r.bottom,preventDefault(){},stopPropagation(){}},track,slot,entry.name?entry:null);};
   for(const button of host.querySelectorAll('[data-fl-bypass]'))button.onclick=guarded(event=>{event?.stopPropagation?.();const slot=Number(button.dataset.flBypass),entry=flEffectSlots(state(),track)[slot-1];if(entry.name)send(flEffectEnableOps({mixerTrack:track,slot,name:entry.name,enabled:!entry.enabled}));});
   return true;

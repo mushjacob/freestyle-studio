@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {flClipRow} from './fl-playlist-rows.js';
-import {flPairedClipMoves,flAudioClipTrackOps} from './fl-room.js';
+import {flPairedClipMoves,flAudioClipTrackOps,flAudioClipSync} from './fl-room.js';
 import {CloudSession,normalizeCloudProject} from './cloud-session.js';
 import {setLaneRowHint,resetLaneRowHintsForTest} from './playlist-row-hints.js';
 
@@ -93,4 +93,21 @@ test('a lane the page made by dropping audio on an FL track joins that track: no
  setLaneRowHint(raw.id,'lane-audio',0,{share:true});
  assert.deepEqual(normalizeCloudProject(structuredClone(raw),{studioApi:true},{projectId:raw.id}).cloud.timelineLaneIds,[null,null,null,'lane-audio']);
  resetLaneRowHintsForTest();
+});
+
+test('incomplete audio metadata never erases a paired FL take and other clips can still sync',()=>{
+ const first={id:'take',channel:1,track:2,startMs:0,durationSec:1},other={...first,id:'second',channel:3};
+ const room={ppq:96,'pl/2/a':{a:1,s:0,l:192},'pl/2/b':{a:3,s:0,l:192}};
+ const {tracked}=flAudioClipSync(room,new Map(),[first,other]);
+ for(const missing of [{durationSec:null},{durationSec:0},{startMs:null},{track:null},{channel:undefined}]){
+  const partial=flAudioClipSync(room,tracked,[{...first,...missing},{...other,muted:true}]);
+  assert.deepEqual(partial.ops,[['pl/2/b',{a:3,s:0,l:192,m:true}]]);
+  assert.deepEqual(partial.tracked.get(first.id),tracked.get(first.id));
+  const restored=flAudioClipSync(room,partial.tracked,[{...first,startMs:500},{...other,muted:true}]);
+  assert.deepEqual(restored.ops,[['pl/2/a',{a:1,s:96,l:192,m:false}]]);
+ }
+ for(const incomplete of [null,[{}],[{...first,id:''}]]){
+  assert.deepEqual(flAudioClipSync(room,tracked,incomplete),{ops:[],tracked,adopt:[]});
+ }
+ assert.deepEqual(flAudioClipSync(room,tracked,[other]).ops,[['pl/2/a',null]]);
 });

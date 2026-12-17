@@ -51,6 +51,19 @@ export function flAudioDropOps(state,{sha256,ext,name,playlistTrack,startTick,le
  return{channel,key,ops:[[`cs/${channel}`,{f:flMediaRef(sha256,ext),k:'audio_clip',...(label?{n:label}:{})}],[key,{a:channel,s:Math.round(startTick),l:Math.max(1,Math.round(lengthTicks))}]]};
 }
 
+/** A late refusal may arrive after another member moved the clip, replaced its sample or
+ * reused the channel. Only undo a definite refusal of a drop we still recognize in full. */
+export function flDropRollbackOps(state,made,error){
+ const status=error?.status;
+ if(!int(status)||status<400||status>=500||status===408||status===409&&error.code!=='daw_clip_not_in_room'||error.operationUncertain)return [];
+ for(const [key,expected] of made.ops){
+  const current=state?.[key];
+  if(!current||Object.keys(current).length!==Object.keys(expected).length||Object.keys(expected).some(field=>expected[field]!==current[field]))return [];
+ }
+ const shared=Object.entries(state).some(([key,value])=>key!==made.key&&key.startsWith('pl/')&&value?.a===made.channel);
+ return shared?[[made.key,null]]:[[made.key,null],[`cs/${made.channel}`,null]];
+}
+
 const BLOCK=4<<20;
 const blockId=index=>btoa(`block-${String(index).padStart(8,'0')}`);
 async function json(response){try{return await response.json();}catch{return null;}}
@@ -101,11 +114,20 @@ export function bytesBase64(bytes){const view=bytes instanceof Uint8Array?bytes:
 export async function uploadFlPairedAudio({apiFetch,projectId,key,filename,bytes,idempotencyKey,tries=8,waitMs=700,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
  if(typeof key!=='string'||!/^pl\/\d+\/[A-Za-z0-9_-]+$/.test(key))throw fail('The audio clip has no FL Studio Playlist key.');
  const body=JSON.stringify({base64:bytesBase64(bytes),project_id:projectId,kind:'audio',daw_clip_key:key,filename:String(filename||'audio').slice(0,160)});
+ let uncertain=false;
  for(let attempt=0;;attempt++){
-  const response=await apiFetch('/api/v1/media/upload',{method:'POST',headers:{'Content-Type':'application/json',...(idempotencyKey?{'Idempotency-Key':idempotencyKey}:{})},body}),data=await json(response);
+  let response;
+  try{response=await apiFetch('/api/v1/media/upload',{method:'POST',headers:{'Content-Type':'application/json',...(idempotencyKey?{'Idempotency-Key':idempotencyKey}:{})},body});}
+  catch(error){
+   if(error?.name==='AbortError')throw error;
+   if(!uncertain&&idempotencyKey&&attempt+1<tries){uncertain=true;await sleep(waitMs);continue;}
+   throw Object.assign(new Error('Could not confirm the audio upload. Check the Playlist before dropping the file again.'),{operationUncertain:true,cause:error});
+  }
+  const data=await json(response);
   if(response.ok)return data||{};
   const code=data?.error?.code||data?.code||(typeof data?.error==='string'?data.error:null)||`http_${response.status}`;
+  if(!uncertain&&idempotencyKey&&response.status>=500&&attempt+1<tries){uncertain=true;await sleep(waitMs);continue;}
   if(response.status===409&&code==='daw_clip_not_in_room'&&attempt+1<tries){await sleep(waitMs);continue;}
-  throw Object.assign(new Error(data?.error?.message||data?.message||`Freestyle did not save the audio clip (${code}).`),{status:response.status,code});
+  throw Object.assign(new Error(data?.error?.message||data?.message||`Freestyle did not save the audio clip (${code}).`),{status:response.status,code,operationUncertain:uncertain||response.status>=500||response.status===408});
  }
 }

@@ -61,6 +61,14 @@ export function flEffectAddOps({mixerTrack,slot,name,mix=1}){
  if(/^Fruity Wrapper$/i.test(clean))throw fail('A VST or AU plug-in travels with the FL Studio project file; add it in FL Studio.');
  return[[`mx/${track(mixerTrack)}/${slotNumber(slot)}`,{n:clean,m:round(clamp(finite(mix)?mix:1,0,1))}]];
 }
+/** The effect key owns its format and state reference too. A mix edit must keep them and must
+ * never load an old plug-in back into a slot that somebody else has replaced. */
+export function flEffectMixOps(state,{mixerTrack,slot,name,mix}){
+ const key=`mx/${track(mixerTrack)}/${slotNumber(slot)}`,current=state?.[key];
+ if(!record(current)||typeof name!=='string'||!name.trim()||current.n!==name)throw fail('The effect in this slot changed. Try again.');
+ if(!finite(mix)||mix<0||mix>1)throw fail('Choose an effect mix between 0 and 100%.');
+ return [[key,{...current,m:round(mix)}]];
+}
 export function flEffectRemoveOps({mixerTrack,slot}){return[[`mx/${track(mixerTrack)}/${slotNumber(slot)}`,null]];}
 /** Bypass or enable the plug-in in a slot: `[name, 1|0]`, the form FL Studio members publish. */
 export function flEffectEnableOps({mixerTrack,slot,name,enabled}){if(typeof name!=='string'||!name.trim())throw fail('That slot is empty.');return[[`fx/${track(mixerTrack)}/${slotNumber(slot)-1}/enabled`,[name,enabled?1:0]]];}
@@ -324,12 +332,22 @@ export function createFlRoom({getRoom,log=()=>{}}={}){
  * room shows another start, length or offset than the unchanged saved clip) for the caller to save. A clip no key
  * matches is left alone: nothing is invented. */
 export function flAudioClipSync(state,tracked,clips,{ppq=flRoomPpq(state),bpm=120}={}){
+ // A missing collection or unidentified row cannot prove that a saved clip was removed.
+ if(!Array.isArray(clips)||clips.some(clip=>typeof clip?.id!=='string'||!clip.id.trim())){
+  return {ops:[],tracked:new Map(tracked),adopt:[]};
+ }
  const tick=60000/(Number(bpm)>0?Number(bpm):120)/ppq,round2=value=>Math.round(value*100)/100,next=new Map(),ops=[],claimed=new Set([...(tracked||new Map()).values()].map(entry=>entry.key));
  const keys=Object.entries(state||{}).filter(([key,value])=>/^pl\/\d+\/[^/]+$/.test(key)&&value&&typeof value==='object'&&Number.isSafeInteger(value.a));
  const seen=new Set(),adopt=[],unpaired=[];
- for(const clip of clips||[]){
-  if(!clip||typeof clip.id!=='string'||!Number.isSafeInteger(clip.channel)||!Number.isSafeInteger(clip.track)||clip.track<1||!Number.isFinite(clip.startMs)||!(clip.durationSec>0))continue;
+ for(const clip of clips){
   seen.add(clip.id);
+  // A take can exist before its audio metadata or lane is ready. Keep the last known pairing so
+  // this partial read cannot erase the clip in FL, and the next complete read can still sync it.
+  if(!Number.isSafeInteger(clip.channel)||clip.channel<0||!Number.isSafeInteger(clip.track)||clip.track<1||!Number.isFinite(clip.startMs)||!Number.isFinite(clip.durationSec)||clip.durationSec<=0){
+   const previous=tracked?.get(clip.id);
+   if(previous)next.set(clip.id,previous);
+   continue;
+  }
   const lengthTicks=clip.durationSec*1000/tick,offsetTicks=Math.max(0,Number(clip.offsetSec)||0)*1000/tick,current={track:clip.track,s:Math.round(clip.startMs/tick),l:Math.round(lengthTicks),ss:round2(offsetTicks),m:clip.muted===true};
   let entry=tracked?.get(clip.id);
   if(!entry){
