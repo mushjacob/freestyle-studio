@@ -150,7 +150,7 @@ function rig(shown=true){
  const mirror={connected:true,viewer:false,on(event,fn){listeners.set(event,fn);return()=>listeners.delete(event);},status:()=>({state:'connected',reason:null,streamer:{id:'mac',name:'Ana',daw:'FL Studio'}}),start:async()=>{},stop(){},sendRec:()=>false,sendNotesSignal:()=>false,sendMessage:()=>true,stats:()=>null};
  const player={ready:true,playing:false,push:bytes=>{pushed.push(bytes[0]);return true;},audibleSourceTime:()=>111,reset(){calls.push('player.reset');},setVolume(){},setOutputMuted(on){calls.push(`player.muted ${on}`);},resume:()=>Promise.resolve(),close(){},open:()=>Promise.resolve()};
  const track={active:false,playing:false,time:null,offered:[],announced:[],offer(t){this.offered.push(t);},announce(a){this.announced.push(a);},audibleSourceTime(){return this.time;},reset(){calls.push('track.reset');},setVolume(v){calls.push(`track.volume ${v}`);},setOutputMuted(on){calls.push(`track.muted ${on}`);},prime(){calls.push('track.prime');},close(){calls.push('track.close');}};
- const recorder={state:'idle',active:false,abort(){},receive(){},receiveState(){},stop(){}},notes={releaseAll(){},dispose(){},voice:()=>null};
+ const recorder={state:'idle',active:false,abort(){},receive(){},receiveState(){},stop(){}},notes={reset(){},releaseAll(){},dispose(){},voice:()=>null};
  const monitor={muted:null,setMirrorMuted(on){this.muted=on;}},windows=[];
  let clock=0;
  const controller=new MirrorController({room:{},shown,monitor,now:()=>clock,createMirror:()=>mirror,createPlayer:()=>player,createTrackAudio:options=>{track.options=options;return track;},createRecorder:()=>recorder,createNotes:()=>notes,

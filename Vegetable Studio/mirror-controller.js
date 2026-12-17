@@ -82,7 +82,7 @@ export class MirrorController{
  }
  emitChange(){try{this.onChange(this.status());}catch(error){this.log('onChange failed',error);}}
  closed(){
-  this.recorder.abort();this.notes.releaseAll();this.player.reset();this.track.reset();this.hello=null;this.pos=null;this.layout=null;this.noteChannel=null;this.smoother.reset();
+  this.recorder.abort();this.notes.reset();this.player.reset();this.track.reset();this.hello=null;this.pos=null;this.layout=null;this.noteChannel=null;this.smoother.reset();
   this.windows?.clear();this.refreshMute();this.emitChange();try{this.onPosition(null);}catch{}
  }
  /** Mozart's monitor (standalone) and the host's engine output (inside Freestyle, `host.audio`) are muted exactly
@@ -142,17 +142,17 @@ export class MirrorController{
   return {beat:seconds*pos.bpm/60,seconds,playing:pos.playing,bpm:pos.bpm,ppq:pos.ppq,mode:'song',previewing:false,clockAvailable:true,transportKnown:true,clockSource:'mirror',mirror:true};
  }
  /** Section 9: notes go to the desktop member's DAW while connected (never for viewers). */
- get canPlayNotes(){return this.connected&&!this.viewer&&this.hello?.caps?.notes!==false;}
+ get canPlayNotes(){return this.shown&&this.connected&&!this.viewer&&this.hello?.caps?.notes!==false;}
  noteVoice(flChannel,pitch,velocity,name){return this.notes.voice(flChannel,pitch,velocity,name);}
  /** Section 8: Record goes to the desktop member's DAW when it allows browser takes. */
- get canRecord(){return this.connected&&!this.viewer&&!!this.hello?.caps?.record&&this.hello?.recordReady!==false;}
+ get canRecord(){return this.shown&&this.connected&&!this.viewer&&!!this.hello?.caps?.record&&this.hello?.recordReady!==false;}
  get recording(){return this.recorder.active;}
  toggleRecord(){
   if(this.recorder.active){this.recorder.stop();return 'stopped';}
   this.player.resume();return this.recorder.start()?'requested':'failed';
  }
  /** Clicking a channel whose plug-in lives in FL: ask FL to open its window (section 6 `open`). */
- get canOpenWindows(){return this.connected&&!this.viewer&&!!this.hello?.caps?.video&&!!this.windows;}
+ get canOpenWindows(){return this.shown&&this.connected&&!this.viewer&&!!this.hello?.caps?.video&&!!this.windows;}
  openPlugin(flChannel){if(!this.canOpenWindows||!Number.isSafeInteger(flChannel))return false;return this.windows.open(flChannel);}
  /** A mixer effect's window: FL mixer track (0 = Master) and effect slot, as FL numbers them. */
  openEffect(mixerTrack,slot){if(!this.canOpenWindows||!Number.isSafeInteger(mixerTrack)||!Number.isSafeInteger(slot))return false;return this.windows.open({mixer_track:mixerTrack,slot});}

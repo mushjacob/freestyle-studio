@@ -102,3 +102,19 @@ test('a browser that does not ask for the track leaves the answer as it is',asyn
  signal(MAC,{mirror:{v:2,t:'sdp',s:'d1',r:'b1',kind:'offer',sdp:'offer'}});await settle();
  assert.doesNotMatch(log.local.sdp,/stereo/);
 });
+test('a desktop restart clears the old stream and reconnects with a fresh channel',async()=>{
+ const log={},r=rig({peer:fakePeer(log)});await r.mirror.start();
+ const closed=[];r.mirror.on('closed',info=>closed.push(info));
+ const offer=s=>r.from({t:'sdp',s,r:'b1',kind:'offer',sdp:'offer'});
+ offer('d1');await settle();
+ const late={label:'mirror',readyState:'connecting'};
+ log.pc.ondatachannel({channel:late});
+ log.pc.ondatachannel({channel:{label:'mirror',readyState:'open'}});
+ assert.equal(r.mirror.connected,true);
+ offer('d2');await settle();
+ assert.deepEqual(closed,[{wasConnected:true}]);assert.equal(r.mirror.connected,false);
+ late.onopen();assert.equal(r.mirror.connected,false);
+ assert.equal(r.sent.filter(m=>m.t==='sdp').at(-1).r,'d2');
+ log.pc.ondatachannel({channel:{label:'mirror',readyState:'open'}});
+ assert.equal(r.mirror.connected,true);assert.equal(r.wants().length,1);
+});

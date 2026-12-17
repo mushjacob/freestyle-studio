@@ -75,9 +75,12 @@ export class MirrorNotes{
   *  `velocity` is 0-1 as the app uses it. */
  voice(channel,note,velocity=.8,name=null){
   const v=Math.max(1,Math.min(127,Math.round((Number(velocity)||0)*127)));let released=false;
+  const sender=this.sender;
   this.noteOn(channel,note,v,name);
-  return {ready:Promise.resolve(true),release:()=>{if(released)return;released=true;this.noteOff(channel,note);},mirror:true};
+  return {ready:Promise.resolve(true),release:()=>{if(released||this.sender!==sender)return;released=true;this.noteOff(channel,note);},mirror:true};
  }
  releaseAll(){const packet=this.sender.releaseAll(this.now());if(packet)this.deliver(packet);}
- dispose(){this.releaseAll();if(this.timer!==null)this.clear(this.timer);this.timer=null;}
+ // A new streamer must never hear redundant packets or releases from the previous connection.
+ reset(){this.releaseAll();if(this.timer!==null)this.clear(this.timer);this.timer=null;this.sender=new LiveNoteSender();}
+ dispose(){this.reset();}
 }
