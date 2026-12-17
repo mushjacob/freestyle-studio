@@ -288,7 +288,7 @@ export function flPlacementOffsetTicks(placement,{bpm=120,ppq=96}={}){
  *  - `send(ops)` publishes; throws `fl_room_unavailable` / `fl_room_not_joined` with words for the person.
  *  - `onChange(cb)` cb({ops, own, reset}) after the picture changed.
  */
-export function createFlRoom({getRoom,log=()=>{}}={}){
+export function createFlRoom({getRoom,log=()=>{},later=setTimeout,cancel=clearTimeout}={}){
  const listeners=new Set();let joined=false,holding=false,stopOps=null,stopState=null,bound=null;
  const room=()=>{try{return getRoom?.()||null;}catch{return null;}};
  const capable=target=>!!target&&typeof target.join==='function'&&typeof target.state==='function'&&typeof target.onOps==='function'&&typeof target.sendOps==='function';
@@ -298,19 +298,40 @@ export function createFlRoom({getRoom,log=()=>{}}={}){
   stopOps=target.onOps((ops,meta={})=>emit({ops,own:meta.own===true,reset:meta.reset===true,from:meta.from??null}));
   stopState=typeof target.onState==='function'?target.onState(snapshot=>{const now=snapshot?.joined===true;if(now!==joined){joined=now;emit({ops:[],own:false,reset:true,from:null});}}):null;
  }
+ let generation=0,retry=null,attempt=0;
+ function reset(){
+  generation++;if(retry!==null)cancel(retry);retry=null;attempt=0;
+  holding=false;joined=false;stopOps?.();stopState?.();bound=stopOps=stopState=null;
+ }
+ // The host reconnects established sockets. Before the first welcome, the
+ // host or its ticket endpoint may still be starting when the project loads.
+ function retryStart(){
+  if(retry!==null||attempt>=5)return;
+  const mine=generation;
+  retry=later(()=>{if(mine!==generation)return;retry=null;void start();},1000*2**attempt++);
+ }
+ async function start(){
+  if(holding||retry!==null)return joined;
+  const target=room();if(!capable(target)||target.available===false){retryStart();return false;}
+  const mine=generation;bind(target);holding=true;
+  try{
+   const welcome=await target.join();
+   if(mine!==generation)return false;
+   attempt=0;joined=true;emit({ops:[],own:false,reset:true,from:null});return welcome?.role!=='viewer';
+  }catch(error){
+   if(mine!==generation)return false;
+   holding=false;joined=false;log('fl room join failed',error?.code||error);
+   if(!error?.fatal&&error?.code!=='superseded'&&![401,403,404].includes(error?.status))retryStart();
+   return false;
+  }
+ }
  return Object.freeze({
   get available(){return capable(room());},
   get joined(){return joined;},
   get canSend(){const target=room();return capable(target)&&joined;},
-  async start(){
-   const target=room();if(!capable(target)||target.available===false)return false;bind(target);
-   if(holding)return joined;holding=true;
-   try{const welcome=await target.join();joined=true;emit({ops:[],own:false,reset:true,from:null});return welcome?.role!=='viewer';}
-   catch(error){holding=false;joined=false;log('fl room join failed',error?.code||error);return false;}
-  },
-  stop(){const target=bound;if(holding&&target){try{target.leave();}catch{}}holding=false;joined=false;},
-  /** The project changed: the host reset its room; forget the membership so start() joins the new one. */
-  reset(){holding=false;joined=false;},
+  start,
+  stop(){const target=holding?bound:null;reset();try{target?.leave();}catch{}},
+  reset,
   state(){const target=room();if(!capable(target)||!joined)return{};try{return target.state()||{};}catch{return{};}},
   send(ops){
    const target=room();

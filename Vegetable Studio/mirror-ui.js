@@ -1,6 +1,8 @@
 /** DAW mirror in Vegetable Studio's UI: the toolbar chip and Follow toggle, project binding, view follow, plug-in
  *  video windows, live-note and record routing. The app passes its own functions in; this module owns no editor
  *  state. Without `host.dawRoom` (tests, older hosts) it does nothing and every hook answers "not mirroring". */
+import {installDesktopCall} from './desktop-call.js';
+import {desktopDawKind} from './daw-mirror.js';
 import {MirrorController,mirrorChipText,mirrorChipTitle,mirrorConsent} from './mirror-controller.js';
 import {followPlan,FollowState,flChannelIndex,flChannelName} from './mirror-view-follow.js';
 import {createVideoWindow} from './mirror-windows.js';
@@ -21,9 +23,10 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
  // Inside Freestyle: the host's engine-output mute (capabilities.hostAudioMute) and which view is on screen.
  const hostAudio=host?.capabilities?.hostAudioMute===true&&typeof host?.audio?.setMuted==='function'?host.audio:null;
  let shown=true;try{if(typeof host?.getActiveView==='function')shown=String(host.getActiveView()||'default')===viewId;}catch{}
+ const call=installDesktopCall({room,doc,anchor,desktop:desktopDawKind,toast});
  const hostOff=[];
  if(typeof host?.on==='function'){
-  try{hostOff.push(host.on('view',id=>{shown=String(id||'default')===viewId;controller?.setShown(shown);}));}catch{}
+  try{hostOff.push(host.on('view',id=>{shown=String(id||'default')===viewId;controller?.setShown(shown);if(!shown)call?.leave();}));}catch{}
   if(hostAudio)try{hostOff.push(host.on('audio:muted',event=>controller?.hostAudioChanged(!!event?.muted)));}catch{}
  }
  const follow=new FollowState({onChange:()=>paint()});
@@ -42,7 +45,12 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   if(chip){
    chip.textContent=mirrorChipText(status);chip.title=mirrorChipTitle(status);chip.dataset.state=status.state;
    const consent=mirrorConsent(status);if(consent)chip.dataset.consent=consent;else delete chip.dataset.consent;
-   chip.style.color=status.state==='connected'?'#b5e664':status.state==='connecting'||consent==='waiting'?'#f6c44b':consent==='declined'?'#f08a7a':'#c9d3cf';
+   const blocked=status.state==='connected'&&status.blocked;
+   chip.setAttribute('role',blocked?'button':'status');chip.tabIndex=blocked?0:-1;
+   chip.style.cursor=blocked?'pointer':'';
+   chip.onclick=blocked?()=>controller?.resume():null;
+   chip.onkeydown=blocked?event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();controller?.resume();}}:null;
+   chip.style.color=blocked?'#f6c44b':status.state==='connected'?'#b5e664':status.state==='connecting'||consent==='waiting'?'#f6c44b':consent==='declined'?'#f08a7a':'#c9d3cf';
   }
   if(followButton){
    followButton.hidden=status.state!=='connected';
@@ -74,6 +82,7 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
  function syncProject(){
   const pid=String(getProjectId()||'');
   if(controller&&boundProject===pid)return controller;
+  call?.leave();
   if(controller){controller.stop();controller=null;}
   boundProject=pid;if(!pid||!room.available){paint();return null;}
   controller=createController({room,monitor,hostAudio,shown,roomDaw:roomDawFor(getProject()),log,
@@ -88,7 +97,7 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   paint();return controller;
  }
  // Autoplay policy: the mirror's audio context starts on a user gesture.
- const gesture=()=>{controller?.resume();};
+ const gesture=event=>{if(event.target===chip&&chip.onclick)return;controller?.resume();};
  doc?.addEventListener?.('pointerdown',gesture,true);doc?.addEventListener?.('keydown',gesture,true);
  monitor?.addEventListener?.('volume',event=>controller?.setVolume(event.detail?.volume));
  // The user's own scroll / zoom in the Playlist turns Follow off.
@@ -137,6 +146,6 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
    if(!controller.canRecord){if(controller.connected&&!controller.viewer&&controller.hello?.caps?.record&&controller.hello?.recordReady===false){toast(`${controller.status().streamer?.name||'The host'}'s FL Studio is not ready to record (add the Freestyle Recording plug-in there).`);return true;}return false;}
    controller.toggleRecord();paint();return true;
   },
-  stop(){controller?.stop();controller=null;boundProject='';for(const off of hostOff.splice(0))try{off?.();}catch{}doc?.removeEventListener?.('pointerdown',gesture,true);doc?.removeEventListener?.('keydown',gesture,true);chip?.remove();followButton?.remove();},
+  stop(){call?.stop();controller?.stop();controller=null;boundProject='';for(const off of hostOff.splice(0))try{off?.();}catch{}doc?.removeEventListener?.('pointerdown',gesture,true);doc?.removeEventListener?.('keydown',gesture,true);chip?.remove();followButton?.remove();},
  };
 }

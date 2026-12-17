@@ -68,3 +68,28 @@ test('insert solo is mx/<n>/solo = 1|0 for inserts 1..125, beside mx/<n>/mute',(
  assert.deepEqual(flInsertSoloExclusiveOps({'mx/5/solo':1},5),[['mx/5/solo',0]]);
  assert.deepEqual(flInsertSoloExclusiveOps({'mx/5/solo':1,'mx/9/solo':1},5),[['mx/9/solo',0]]);
 });
+
+import {createFlRoom} from './fl-room.js';
+function joiningRoom(join){
+ const timers=new Map(),host={join,leave(){},state(){return{};},onOps(){},sendOps(){}};
+ const room=createFlRoom({getRoom:()=>host,later:(fn,delay)=>{timers.set(delay,fn);return delay;},cancel:id=>timers.delete(id)});
+ return {room,timers,host};
+}
+test('FL retries a transient initial ticket failure without a page reload or duplicate holds',async()=>{
+ let calls=0;
+ const {room,timers}=joiningRoom(async()=>{if(++calls===1)throw {status:503};return {role:'editor'};});
+ await room.start();await room.start();assert.equal(calls,1);
+ timers.get(1000)();await Promise.resolve();assert.equal(room.joined,true);assert.equal(calls,2);
+});
+test('FL stops pending retries and ignores a late welcome from a previous project',async()=>{
+ let welcome;
+ const {room,timers,host}=joiningRoom(()=>new Promise(resolve=>{welcome=resolve;}));
+ host.available=false;await room.start();assert.equal(timers.size,1);
+ room.stop();assert.equal(timers.size,0);
+ host.available=true;const pending=room.start();room.reset();welcome({role:'editor'});
+ assert.equal(await pending,false);assert.equal(room.joined,false);
+});
+test('FL never automatically retries a denied join',async()=>{
+ const {room,timers}=joiningRoom(async()=>{throw {status:403};});
+ await room.start();assert.equal(timers.size,0);
+});

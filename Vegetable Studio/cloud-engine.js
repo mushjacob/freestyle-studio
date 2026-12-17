@@ -1,3 +1,4 @@
+import {flEntryPattern} from './fl-playlist-rows.js';
 /** UI-facing cloud controller. Every sound and project mutation is handled by Freestyle. */
 import {CloudSession,assertCompletePattern,cloudOperationError,hasCanonicalTruncation} from './cloud-session.js';
 import {assertPreviewScheduled,previewScheduleStatus,patternPreviewPosition} from './preview-clock.js';
@@ -146,7 +147,7 @@ export class CloudEngine{
   }
   return read.promise.then(()=>{try{return confirmed();}catch(error){if(error.code==='transport_state_unconfirmed'){read.record.status='failed';read.record.error={code:error.code,message:error.message};}throw error;}});
  }
- accept(p){this._patternArm?.schedule('project-accepted');this._sampleAudition?.prewarmSoon();this.localBase=null;this.rebaseIds=null;this.patternHistory.observe(p);if(this.selectedPattern&&p.patterns.some(x=>x.id===this.selectedPattern))p.selectedPattern=this.selectedPattern;this.snapshot=clone(p);this.project=p;this.sampleRate=p.cloud?.rawState?.transport?.sample_rate||48000;this.metronome?.syncActual?.();this.onProject(clone(p));}
+ accept(p){this._patternArm?.schedule('project-accepted');this._sampleAudition?.prewarmSoon();this.localBase=null;this.rebaseIds=null;this.patternHistory.observe(p);if(this.selectedPattern)this.selectedPattern=flEntryPattern(p,this.selectedPattern,this.snapshot);if(this.selectedPattern&&p.patterns.some(x=>x.id===this.selectedPattern))p.selectedPattern=this.selectedPattern;this.snapshot=clone(p);this.project=p;this.sampleRate=p.cloud?.rawState?.transport?.sample_rate||48000;this.metronome?.syncActual?.();this.onProject(clone(p));}
  applyPatternSplitReceipt(payload,{projectId=this.projectId,trackId=this.session.trackId,loadVersion=this.loadVersion||0,contextVersion=this.session.contextVersion||0,...scope}={}){
   if(!this.ready||this.loading||this.applying||this.pending||this.projectId!==projectId||this.session.trackId!==trackId||(this.loadVersion||0)!==loadVersion)throw new Error('The cloud project changed or has pending edits; reload its committed pattern receipt.');
   const project=this.session.applyPatternSplitReceipt(payload,{...scope,projectId,trackId,contextVersion});
@@ -165,7 +166,7 @@ export class CloudEngine{
     await this.flush();await this.session.queue;
     if(version!==this.loadVersion)return null;
     return await load();
-   }finally{if(version===this.loadVersion){this.loading=false;this.onEditSettled();try{this.onProjectLoaded?.();}catch{}if(this.ready){this.prewarmMonitor();this.patternArm.attach();this.patternArm.schedule('project-loaded');this.sampleAudition.attach();this.connectInteractive().catch(()=>{});const saved=this.session.rawProject;if(this.session.rawState?.studioApi===true&&saved?.id===this.projectId&&saved?._studioApi?.projectId===this.projectId&&!sessionTransportKnown(this,this.session.positionAt?.()))this.ensureTransportKnown().catch(()=>{});}}}
+   }finally{if(version===this.loadVersion){this.loading=false;this.onEditSettled();try{this.onProjectLoaded?.();}catch{}if(this.ready&&this.session.trackId){this.prewarmMonitor();this.patternArm.attach();this.patternArm.schedule('project-loaded');this.sampleAudition.attach();this.connectInteractive().catch(()=>{});const saved=this.session.rawProject;if(this.session.rawState?.studioApi===true&&saved?.id===this.projectId&&saved?._studioApi?.projectId===this.projectId&&!sessionTransportKnown(this,this.session.positionAt?.()))this.ensureTransportKnown().catch(()=>{});}}}
   });
   return this.loadQueue;
  }
@@ -189,7 +190,7 @@ export class CloudEngine{
   this.releaseNotes();if(!this.earlyMonitorCurrent(projectId,this.session.trackId)){this.monitorEarly=null;this.monitor.stop();}this.transportControl.clock=null;this.transportClockRead=null;this.transportClockInspection=null;this.levels.clear();this.meterFeed.invalidate();this.previewing=false;
   this.projectId=projectId;this.ready=true;this.playing=!!this.session.playing;
   this.beat=(Number(this.session.positionSeconds)||0)*(Number(p.bpm)||120)/60;
-  this.selectedPattern=p.clips[0]?.patternId||p.selectedPattern;this.accept(p);
+  this.selectedPattern=flEntryPattern(p,p.clips[0]?.patternId||p.selectedPattern);this.accept(p);
   try{
    const response=await hostFetch('/api/workspace',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId,trackId:this.session.trackId})});
    if(!response.ok)throw new Error(`HTTP ${response.status}`);
