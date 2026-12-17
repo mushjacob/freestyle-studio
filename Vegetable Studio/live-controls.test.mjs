@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {installMirrorUi} from './mirror-ui.js';
 import {MirrorController} from './mirror-controller.js';
 import {CloudSession,serializeCloudPattern} from './cloud-session.js';
 import {planCall} from './studio-api-adapter.js';
@@ -87,4 +88,51 @@ test('the first pattern save can adopt its newly created lane without aborting t
  assert.equal(after.cloud.trackId,'lane');
  assert.equal(after.selectedPattern,'first');
  assert.equal(saved.patterns.length,1);
+});
+
+test('Playlist seeks past a pattern in Song mode and Play sends the displayed mode',()=>{
+ const messages=[],positions=[],notices=[];
+ const controller=Object.assign(Object.create(MirrorController.prototype),{
+  mirror:{connected:true,viewer:false,sendMessage:m=>{messages.push(m);return true;}},
+  shown:true,hello:{ppq:96,caps:{transport:true}},onPosition:p=>positions.push(p),onNotice:m=>notices.push(m),log(){},now:()=>0
+ });
+ controller.message({t:'pos',tick:192,ppq:96,playing:false});
+ assert.equal(controller.seekPlaylist(6),true);
+ assert.equal(controller.togglePlayback('song'),true);
+ controller.pos.playing=true;
+ assert.equal(controller.togglePlayback('pattern'),true);
+ controller.pos.playing=false;
+ assert.equal(controller.togglePlayback('pattern'),true);
+ assert.equal(controller.togglePlayback('invalid'),false);
+ assert.equal(controller.transport('seek',6,'invalid'),false);
+ assert.deepEqual(messages,[
+  {t:'transport',action:'seek',tick:576,mode:'song'},
+  {t:'transport',action:'play',mode:'song'},
+  {t:'transport',action:'stop'},
+  {t:'transport',action:'play',mode:'pattern'}
+ ]);
+ controller.message({t:'error',code:'transport_failed',message:'The Playlist is empty.'});
+ assert.equal(positions.at(-1).restoreCursor,true);
+ assert.equal(positions.at(-1).tick,192);
+ assert.equal(notices.at(-1),'The Playlist is empty.');
+ controller.seekPlaylist(7);
+ controller.message({t:'pos',tick:672,ppq:96,playing:false});
+ controller.message({t:'error',code:'transport_unavailable',message:'Playback unavailable.'});
+ assert.equal(positions.at(-1).restoreCursor,undefined);
+ controller.mirror.viewer=true;
+ assert.equal(controller.seekPlaylist(8),false);
+ assert.equal(positions.at(-1).tick,672);
+ assert.equal(positions.at(-1).restoreCursor,true);
+ assert.equal(messages.length,5);
+});
+
+test('mirror error notices keep a single closing punctuation mark',()=>{
+ const messages=[];
+ let notify;
+ const ui=installMirrorUi({host:{dawRoom:{join(){},available:true}},getProjectId:()=>'room',toast:text=>messages.push(text),
+  createController:({onNotice})=>{notify=onNotice;return {start:async()=>{},status:()=>({})};}});
+ assert.ok(ui);
+ notify('FL Studio did not confirm the playback change.');
+ notify('Playback unavailable');
+ assert.deepEqual(messages,['FL Studio did not confirm the playback change.','Playback unavailable.']);
 });

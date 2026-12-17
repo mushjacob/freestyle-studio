@@ -14,17 +14,23 @@ function samplerNotes(dto,ppq){
   channels.set(source.id,source.kind==='sample'?ref?.channel:null);
  }
  for(const event of score.events){
-  if(!event?.id||events.has(event.id))return null;
-  events.set(event.id,event);
+  if(!event?.id||typeof event.id!=='string')return null;
   const channel=channels.get(event.sourceId);
-  if(event.type!=='sample'||!Number.isSafeInteger(channel)||typeof event.id!=='string'||
-     !/^(?:[a-f0-9]{8}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.test(event.id))continue;
+  // Once the room projects an edit back into the score, the event id is
+  // fl:<channel>:s-<original id>. It still addresses the same piano key.
+  const projected=/^fl:(\d+):s-(.+)$/.exec(event.id);
+  if(projected&&projected[1]!==String(channel))return null;
+  const id=projected?.[2]??event.id;
+  if(events.has(id))return null;
+  events.set(id,event);
+  if(event.type!=='sample'||!Number.isSafeInteger(channel)||
+     !/^(?:[a-f0-9]{8}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.test(id))continue;
   const {startTick,durationTick,velocity}=event,k=event.note??event.pitch;
   if(!Number.isFinite(startTick)||startTick<0||!Number.isFinite(durationTick)||durationTick<=0||
      !Number.isSafeInteger(k)||k<0||k>127||!Number.isFinite(velocity)||velocity<=0||velocity>1)continue;
   const value={t:Math.round(startTick*ppq/dto.ppq),k,l:Math.max(1,Math.round(durationTick*ppq/dto.ppq)),v:velocity};
   if(event.muted)value.m=true;
-  notes.set(event.id,{key:`pn/${imp.patternId}/${channel}/s-${event.id}`,value});
+  notes.set(id,{key:`pn/${imp.patternId}/${channel}/s-${id}`,value,projected:!!projected});
  }
  return {number:imp.patternId,events,notes};
 }
@@ -41,7 +47,7 @@ export function flSamplerNoteOps(state,before,after){
  if(!old||!next||old.number!==next.number)return ops;
  for(const [id,note] of next.notes){
   const prior=old.notes.get(id),live=state[note.key];
-  if(prior?.key!==note.key&&old.events.has(id))continue;
+  if((!prior&&note.projected)||(prior?.key!==note.key&&old.events.has(id)))continue;
   if(same(live,note.value)||prior&&same(prior.value,note.value))continue;
   if(prior?!same(live,prior.value):live!=null)continue;
   const value={...(!Array.isArray(live)&&live||{}),...note.value};
@@ -52,4 +58,32 @@ export function flSamplerNoteOps(state,before,after){
   if(!next.events.has(id)&&same(state[note.key],note.value))ops.push([note.key,null]);
  }
  return ops;
+}
+
+// The room may publish the canonical score and advance its revision after
+// the initial REST receipt. Re-read when the host observes the update, via
+// the existing idle-only queue. Never retry a rejected write here.
+export function flSamplerRefresh(engine){
+ let pending=null;
+ return {
+  sent(){pending={id:engine.projectId,load:engine.loadVersion,context:engine.session.contextVersion};},
+  updated(project){
+   if(!pending||!project?.id||project.id!==pending.id)return;
+   const scope=pending;pending=null;
+   if(engine.projectId===scope.id&&engine.loadVersion===scope.load&&engine.session.contextVersion===scope.context)
+    engine.scheduleInteractiveRefresh(true);
+  },
+ };
+}
+
+// A room projection may replace both the event ID and the sample source ID.
+// Only the stable FL pattern/channel/key proves these are the same piano note.
+export function projectedSamplerId(before,saved,id){
+ const dto=p=>p.cloudRaw?.data?.pattern?p.cloudRaw.data:p.cloudRaw;
+ const a=dto(before),b=dto(saved);
+ if(!a?.ppq||a.ppq!==b?.ppq)return null;
+ const first=samplerNotes(a,a.ppq),latest=samplerNotes(b,b.ppq);
+ const old=first?.notes.get(id),current=latest?.notes.get(id);
+ if(!old||old.projected||!current?.projected||old.key!==current.key||!same(old.value,current.value))return null;
+ return latest.events.get(id).id;
 }

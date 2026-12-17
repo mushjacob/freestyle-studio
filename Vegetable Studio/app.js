@@ -170,7 +170,7 @@ import {normalizeClipWaveform,clipWaveformRequest} from './clip-waveform.js';
 import {startEmbeddedStudio} from './freestyle-embed.js';
 import {setFlInsertMix,applyFlInsertAnswer} from './fl-insert-mix.js';
 import {installFlLive} from './fl-live-ui.js';
-import {flSamplerNoteOps} from './fl-sampler-notes.js';
+import {flSamplerNoteOps,flSamplerRefresh} from './fl-sampler-notes.js';
 import {flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync,flPlacementOffsetTicks,flPairedClipMoves,flAudioClipTrackOps,flMutedTracks,flTrackMuteOps,flSoloTracks,flTrackSoloOps,flTrackAudible,flTrackName,flTrackNameOps,flChannelSolo,flChannelSoloExclusiveOps,flSoloChannels,flInsertSolo,flInsertSoloOps,flInsertSoloExclusiveOps,flSoloInserts} from './fl-room.js';
 import {flAudioDropOps,flDropRollbackOps,flMediaExtension,sha256Hex,publishFlMedia,uploadFlPairedAudio} from './fl-audio-drop.js';
 import {installFlCursors} from './fl-cursors.js';
@@ -1552,8 +1552,8 @@ async function playlistPlayback(event,element){
  if(!playlistEditable())return false;const beat=playlistPoint(event).beat,scope={projectId:engine.projectId,trackId:engine.session.trackId,load:engine.loadVersion,context:engine.session.contextVersion||0},version=++playlistPlayVersion,current=()=>version===playlistPlayVersion&&engine.ready&&scope.projectId===engine.projectId&&scope.trackId===engine.session.trackId&&scope.load===engine.loadVersion&&scope.context===(engine.session.contextVersion||0);setPlaylistCursor(beat);
  const mirror=mirrorUi?.controller;
  if(mirror?.connected){
-  if(engine.loading||!mirror.transport('seek',beat))return false;
-  setPlaylistCursor(beat);return mirror.transport('play');
+  if(!seekPlayback(beat))return false;
+  setPlaylistCursor(beat);return mirror.transport('play',undefined,'song');
  }
  try{if(mode!=='song'||engine.previewing){if(await stop()===false||!current())return false;}setPlaylistCursor(beat);mode='song';$('#mode').classList.add('song');const statusScope=playbackUiScope(),statusVersion=transportUiVersion,playing=engine.play(project,'song',{startSeconds:beat*60/project.bpm});paintTransportBusy();await playing;if(!current())return false;$('#play').classList.add('playing');$('#play').textContent='Ⅱ';$('#status-message').textContent='Playing arrangement from the Playlist cursor';rememberSongPlayingStatus($('#status-message').textContent,statusScope,statusVersion);startTransportFrames();return true;}catch(error){fail(error);return false;}finally{paintTransportBusy();}
 }
@@ -2972,7 +2972,10 @@ playlistMarkers=new PlaylistMarkerEditor({ruler:$('#timeline-ruler'),viewport:$(
 function markersEditable(){if(!cloudMarkers?.ready){toast('Markers need an open Freestyle project.');return false;}if(cloudMarkers.busy||engine.loading||engine.applying){toast('Wait for the current marker change to finish.');return false;}return true;}
 function seekPlayback(beat){
  const mirror=mirrorUi?.controller;
- return mirror?.connected?!engine.loading&&mirror.transport('seek',beat):engine.seek(beat);
+ if(!mirror?.connected)return engine.seek(beat);
+ if(engine.loading||!mirror.seekPlaylist(beat))return false;
+ if(mode!=='song')selectPlaybackMode('song');
+ return true;
 }
 function seekToMarkerBeat(beat){if(!engine.ready||engine.loading||engine.session.closed)return;setPlaylistCursor(beat);try{Promise.resolve(seekPlayback(beat)).catch(fail);}catch(error){fail(error);}}
 function markersClockBeat(){const beat=Number(engine.positionAt?.()?.beat);return Number.isFinite(beat)?beat:editCursorBeat;}
@@ -3395,10 +3398,15 @@ const unknownPlaybackTitle='Playback state unknown · read Freestyle before star
 function currentPlayClockRead(){if(playClockRead&&(playClockRead.scope!==playbackUiScope()||playClockRead.version!==transportUiVersion||engine.loading))playClockRead=null;return playClockRead;}
 function playClockReadFeedback(message){const reading=currentPlayClockRead();return reading?reading.error||reading.message:message;}
 function paintTransportBusy(){const reading=currentPlayClockRead(),busy=modeSwitchPending||!!stopRequest,starting=!!(reading||engine.playAttempt)&&!busy,button=$('#play');button.disabled=busy;button.classList.toggle('starting',starting);if(starting)button.classList.remove('playing');button.setAttribute('aria-busy',String(busy||starting));button.title=reading&&!busy?'Reading playback state · click Play again to cancel':starting?'Starting playback · click to cancel':busy?'Updating playback…':!engine.previewing&&transportClockUnknown()?unknownPlaybackTitle:playButtonTitle;button.setAttribute('aria-label',button.title);$('#mode').disabled=modeSwitchPending;$('#mode').setAttribute('aria-busy',String(modeSwitchPending));paintRecordingButton();}
-function selectPlaybackMode(next){++transportUiVersion;mode=next;if(next==='pattern')engine.armPatternPreview?.('pat-mode-entry');$('#mode').classList.toggle('song',mode==='song');toast(mode==='song'?'Song mode · Playlist arrangement':'Pattern mode · selected pattern');}
+function selectPlaybackMode(next){++transportUiVersion;mode=next;if(next==='pattern'&&!mirrorUi?.controller?.connected)engine.armPatternPreview?.('pat-mode-entry');$('#mode').classList.toggle('song',mode==='song');toast(mode==='song'?'Song mode · Playlist arrangement':'Pattern mode · selected pattern');}
 async function switchPlaybackMode(){
  if(modeSwitchPending)return false;if(engine.loading){toast('Wait for the project to finish loading.');return false;}
  const next=mode==='pattern'?'song':'pattern',scope=playbackUiScope(),version=transportUiVersion,recorder=engine.recorder,active=engine.playing||engine.session.playing||engine.previewing||engine.playAttempt||engine.recordingContext||recorder.recording||['connecting','stopping'].includes(recorder.state),readUnknown=!active&&engine.ready&&transportClockUnknown();
+ const mirror=mirrorUi?.controller;
+ if(mirror?.connected){
+  if(mirror.recording||mirror.pos?.playing&&!mirror.transport('stop'))return false;
+  selectPlaybackMode(next);return true;
+ }
  // Selecting an idle mode is local UI state. It must precede an immediate Play.
  if(!active&&!stopRequest&&!readUnknown){selectPlaybackMode(next);return true;}
  modeSwitchPending=true;paintTransportBusy();toast(readUnknown?'Reading playback state in Freestyle…':'Stopping playback before '+(next==='pattern'?'Pattern':'Song')+' mode…');
@@ -3409,7 +3417,7 @@ async function switchPlaybackMode(){
 async function togglePlay({stopInsteadOfPause=false}={}){
  if(stopInsteadOfPause&&mirrorUi?.controller?.recording)return stop();
  const mirror=mirrorUi?.controller;
- if(mirror?.connected)return !engine.loading&&!mirror.recording&&mirror.transport(mirror.pos?.playing?'stop':'play');
+ if(mirror?.connected)return !engine.loading&&!mirror.recording&&mirror.togglePlayback(mode);
  if(modeSwitchPending||stopRequest){toast('Wait for playback to stop before pressing Play.');return false;}
  if(currentPlayClockRead()){const cancelled=playClockRead;playClockRead=null;++transportUiVersion;if(cancelled.scope===playbackUiScope()&&$('#status-message').textContent===cancelled.message)$('#status-message').textContent='Playback request cancelled.';if($('#hint').textContent===cancelled.message)$('#hint').textContent='Playback request cancelled.';paintTransportBusy();return false;}
  if(engine.playAttempt)return stop();
@@ -4413,7 +4421,8 @@ async function pauseForHiddenView(){
  if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;
  try{setPlaylistCursor(engine.positionAt().beat);}catch{}$('#play').classList.remove('playing');$('#play').textContent='▶';$('#status-message').textContent='Paused';
 }
-const embeddedStudio=startEmbeddedStudio({engine,stop:()=>stop(),pause:()=>pauseForHiddenView(),releaseInput:()=>{typingAudition.releaseAll();midiInput?.releaseAll();cloudLibrary?.stopPreview();},onLoaded:()=>requestMixerInspection(),onError:fail,repaint:()=>{animate();try{updateTick(engine.positionAt?.()||{beat:engine.beat,playing:engine.playing,mode});}catch{}},log:clientLog,
+const samplerRefresh=flSamplerRefresh(engine);
+const embeddedStudio=startEmbeddedStudio({engine,onProjectUpdated:samplerRefresh.updated,stop:()=>stop(),pause:()=>pauseForHiddenView(),releaseInput:()=>{typingAudition.releaseAll();midiInput?.releaseAll();cloudLibrary?.stopPreview();},onLoaded:()=>requestMixerInspection(),onError:fail,repaint:()=>{animate();try{updateTick(engine.positionAt?.()||{beat:engine.beat,playing:engine.playing,mode});}catch{}},log:clientLog,
  onStatus:({hint,status,session})=>{$('#hint').textContent=hint;$('#status-message').textContent=status;$('#session-status').textContent=session;}});
 animate();
 // Small read-only diagnostic surface for verifying the currently running workstation.
@@ -4639,7 +4648,7 @@ engine.session.onFlEdit=detail=>{
  if(!flLive?.active)return;
  if(detail?.samplerEdit&&flLive.room.canSend){
   const {before,after}=detail.samplerEdit,ops=flSamplerNoteOps(flLive.state(),before,after);
-  if(ops.length)try{flLive.send(ops);}catch{toast('The notes were saved, but FL Studio did not receive the live edit.');}
+  if(ops.length)try{flLive.send(ops);samplerRefresh.sent();}catch{toast('The notes were saved, but FL Studio did not receive the live edit.');}
  }
  // Freestyle numbers and names the new FL pattern itself. A pattern the page named "Pattern N" by its own guess takes
  // the number Freestyle gave it (one rename, which Freestyle publishes to FL Studio).
@@ -4655,7 +4664,7 @@ try{
  mirrorUi=installMirrorUi({host:freestyleHost(),monitor:engine.monitor,getProject:()=>project,getProjectId:()=>{/* the host's project too: a project that failed to load (e.g. an empty FL project) can still be heard */let hosted='';try{hosted=String(freestyleHost()?.getProjectId?.()||'');}catch{}return engine.projectId||project?.cloud?.projectId||hosted;},
   anchor:$('.second-row .session-status'),dialog,decorate:(d,options)=>decoratePluginWindow(d,options),toast,playlistElement:$('#arrangement-scroll'),recordButton:$('#record'),
   setStatus:text=>{$('#status-message').textContent=text;$('#hint').textContent=text;},
-  onPosition:pos=>{lastTickKey='';if(pos?.playing)startTransportFrames();else{if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;updateTick(mirrorUi?.positionAt(performance.now())||engine.positionAt());}},
+  onPosition:pos=>{lastTickKey='';if(pos?.restoreCursor&&pos.ppq>0){rulerScrubBeat=null;editCursorBeat=Math.max(0,pos.tick/pos.ppq);}if(pos?.playing)startTransportFrames();else{if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;updateTick(mirrorUi?.positionAt(performance.now())||engine.positionAt());}},
   applyFollow:plan=>{
    if(plan.patternId&&plan.patternId!==pattern()?.id)selectPattern(plan.patternId);
    // The host's channel may have no source in this pattern; the Piano roll then settles on one that has. That counts as

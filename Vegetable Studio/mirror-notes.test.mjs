@@ -26,3 +26,23 @@ test('unbound FL rack rows and pattern sources audition their own FL channel wit
  controller.canPlayNotes=false;
  assert.equal(ui.noteBinding(unused),null);assert.equal(ui.noteVoice(sampler,64,.7),null);
 });
+
+test('hiding the view retires old key leases without disabling redundant release delivery',()=>{
+ let now=0,timer;
+ const sent=[],notes=new MirrorNotes({send:(_,packet)=>sent.push(packet),now:()=>now,
+  setTimeout:fn=>timer=fn,clearTimeout:()=>{timer=null;}});
+ const first=notes.voice(0,63,.8);
+ now=430;notes.releaseAll();
+ now=470;timer();
+ assert.deepEqual(sent.at(-1).e.map(([seq,,,,velocity])=>[seq,velocity]),[[0,102],[1,0]]);
+ const next=notes.voice(0,63,.8);
+ const count=sent.length;
+ first.release();
+ assert.equal(sent.length,count);
+ assert.deepEqual(sent.at(-1).h,[[0,63]]);
+ next.release();
+ assert.deepEqual(sent.at(-1).h,[]);
+ assert.deepEqual(sent.at(-1).e.map(event=>event[4]),[102,0,102,0]);
+ notes.dispose();
+ assert.equal(timer,null);
+});

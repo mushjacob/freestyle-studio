@@ -8,7 +8,9 @@
  *  A local WAV of the dry take is kept for download. */
 import {REC_ACTION,REC_MAX_FRAMES,encodeRecordingControl,encodeRecordingAudio,randomUuid} from './daw-mirror-wire.js';
 
-export const HEARTBEAT_MS=1000,SILENCE_MS=6000;
+// RemoteRecordingModel gives each setup stage 30 s. Its six-second
+// heartbeat watchdog applies only once FL has actually begun the take.
+export const HEARTBEAT_MS=1000,SILENCE_MS=6000,SETUP_MS=30000;
 export const MIC_CONSTRAINTS=Object.freeze({audio:Object.freeze({echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1})});
 
 /** Section 8.5: cut a captured block into F8-sized pieces stamped with the cue time heard.
@@ -55,8 +57,9 @@ export class MirrorRecorder{
  /** Section 8.1: ask the streamer to record. */
  start(){
   if(this.active)return false;
-  this.take=this.newTake();this.state='requesting';this.chunks=[];this.sentBlocks=0;this.droppedBlocks=0;this.lastHeard=this.now();
+  this.endedByHost=null;this.take=this.newTake();this.state='requesting';this.chunks=[];this.sentBlocks=0;this.droppedBlocks=0;this.lastHeard=this.now();
   if(!this.control(REC_ACTION.request)){this.state='idle';this.take=null;this.status(`Could not reach ${this.streamerName()}'s FL Studio to record.`,{problem:true,stage:'failed'});return false;}
+  this.startHeartbeat();
   this.status(`Waiting for ${this.streamerName()} to allow recording…`);
   return true;
  }
@@ -69,19 +72,26 @@ export class MirrorRecorder{
   switch(message.action){
    case REC_ACTION.approved:if(this.state==='requesting')this.approved();return true;
    case REC_ACTION.started:if(this.state==='ready'){this.state='recording';this.status(`Recording into ${this.streamerName()}'s FL Studio`);}return true;
-   case REC_ACTION.declined:this.finish(`${this.streamerName()} declined the recording.`);return true;
-   case REC_ACTION.stopped:this.finish(this.state==='recording'?null:`${this.streamerName()} stopped the recording.`);return true;
+   case REC_ACTION.declined:this.endedByHost=this.take;this.finish(`${this.streamerName()} declined the recording.`);return true;
+   case REC_ACTION.stopped:this.endedByHost=this.take;this.finish(this.state==='recording'?null:`${this.streamerName()} stopped the recording.`);return true;
    case REC_ACTION.heartbeat:return true;
    default:return false;
   }
  }
  /** `rec` JSON on `mirror` (a human-readable copy of the binary state, with a problem text). */
  receiveState(message){
-  if(!message||message.take==null||String(message.take).toUpperCase()!==this.take)return;
-  if(message.problem)this.status(String(message.problem),{problem:true});
+  if(!message?.take||!message.problem)return;
+  const id=String(message.take).toUpperCase();
+  // Desktop sends the terminal F7 before its detailed reason on the same
+  // ordered channel. The take is already idle by the time that text arrives.
+  if(id!==this.take){
+   if(this.active||id!==this.endedByHost||!['declined','stopped'].includes(message.stage))return;
+   this.endedByHost=null;
+  }
+  this.status(String(message.problem),{problem:true});
  }
  async approved(){
-  this.state='opening';this.status('Opening your microphone…');this.startHeartbeat();
+  this.state='opening';this.status('Opening your microphone…');
   const take=this.take;
   try{
    await this.player.open();if(this.take!==take)return;
@@ -101,7 +111,7 @@ export class MirrorRecorder{
    this.node.port.onmessage=event=>{if(this.take===take&&event.data?.type==='frames')this.frames(event.data.frame,event.data.samples);};
    this.source.connect(this.node);
    this.player.beginCue(take);
-   this.state='ready';
+   this.state='ready';this.lastHeard=this.now();
    if(!this.control(REC_ACTION.ready)){this.finish('Lost contact with FL Studio before recording started.');return;}
    this.status(`Starting ${this.streamerName()}'s FL Studio…`);
   }catch(error){
@@ -113,8 +123,13 @@ export class MirrorRecorder{
  }
  startHeartbeat(){
   if(this.timer!==null)return;
+  const take=this.take;
   this.timer=this.every(()=>{
-   if(!this.active)return;
+   if(!this.active||this.take!==take)return;
+   if(this.state!=='recording'){
+    if(this.now()-this.lastHeard>=SETUP_MS){this.control(REC_ACTION.stopped);this.finish('The recording request timed out.');}
+    return;
+   }
    if(this.now()-this.lastHeard>=SILENCE_MS){this.control(REC_ACTION.stopped);this.finish(`Lost contact with ${this.streamerName()}'s FL Studio: the take ended.`);return;}
    this.control(REC_ACTION.heartbeat);
   },HEARTBEAT_MS);
