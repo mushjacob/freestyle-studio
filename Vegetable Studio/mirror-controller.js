@@ -22,6 +22,8 @@ const consentDaw=status=>{const daw=status?.streamer?.daw||'FL Studio';return da
 /** Section 1 / toolbar chip: what the page is listening to. */
 export function mirrorChipText(status){
  const name=status?.streamer?.name||'the host',daw=status?.streamer?.daw||'FL Studio';
+ if(status?.state==='connected'&&status.blocked)return `Click to hear ${daw}`;
+ if(status?.state==='connected'&&status.hearing===false)return `Connected to ${daw}`;
  if(status?.state==='connected')return `Hearing ${name}'s ${daw}`;
  if(status?.state==='connecting')return `Connecting to ${name}…`;
  const consent=mirrorConsent(status);
@@ -33,7 +35,10 @@ export function mirrorChipText(status){
 export function mirrorChipTitle(status){
  const name=status?.streamer?.name||'the host',daw=status?.streamer?.daw||'FL Studio';
  switch(status?.state){
-  case 'connected':return `You hear ${name}'s ${daw} live (native plug-ins included). The Freestyle engine monitor is muted while it plays.`;
+  case 'connected':
+   if(status.blocked)return 'Your browser paused the live audio. Click here to start listening.';
+   if(status.hearing===false)return 'Connected. Waiting for the live audio to start.';
+   return `You hear ${name}'s ${daw} live (native plug-ins included). The Freestyle engine monitor is muted while it plays.`;
   case 'connecting':return `Asking ${name}'s ${daw} to stream to this page.`;
   case 'busy':
    if(status.reason==='awaiting-approval')return `${name} is being asked in Freestyle Lite whether to share their ${daw} audio and plug-in windows with you. It starts as soon as they allow it; you hear the Freestyle engine meanwhile.`;
@@ -57,7 +62,7 @@ export class MirrorController{
    this.refreshMute();
   },log});
   // FL's mix as a WebRTC audio track (desktop 0.4.43): played by a media element; `FA` packets are the fallback.
-  this.track=createTrackAudio({getStats:()=>this.mirror.stats?.()??null,now,onPlaying:()=>this.refreshMute(),log});
+  this.track=createTrackAudio({getStats:()=>this.mirror.stats?.()??null,now,onPlaying:()=>this.refreshMute(),onBlocked:()=>this.emitChange(),log});
   if(!this.shown){this.player.setOutputMuted?.(true);this.track.setOutputMuted(true);}
   this.recorder=createRecorder({mirror:this.mirror,player:this.player,streamerName:()=>this.mirror.status().streamer?.name||'the host',onStatus:status=>this.onRecordStatus(status),onTake:take=>this.onTake(take),log});
   this.notes=createNotes({send:(bytes,json)=>this.mirror.sendRec(bytes)||this.mirror.sendNotesSignal(json)});
@@ -75,7 +80,7 @@ export class MirrorController{
   ];
  }
  start(){return this.mirror.start();}
- status(){return {...this.mirror.status(),hearing:this.connected&&this.hearing,audio:this.track.active?'track':'packets',hello:this.hello,recording:this.recorder.state};}
+ status(){return {...this.mirror.status(),hearing:this.connected&&this.hearing,blocked:!!(this.track.active&&this.track.blocked&&!this.hearing),audio:this.track.active?'track':'packets',hello:this.hello,recording:this.recorder.state};}
  /** The desktop member's audio is reaching the speakers: as the track, or as packets (`FA` mix or a take's cue). */
  get hearing(){return !!this.player.playing||!!this.track.playing;}
  get connected(){return this.mirror.connected;}

@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {stereoOpusSdp,TrackClock,MirrorTrackAudio} from './mirror-track-audio.js';
-import {MirrorController} from './mirror-controller.js';
+import {MirrorController,mirrorChipText,mirrorChipTitle} from './mirror-controller.js';
 import {playheadTick} from './mirror-timeline.js';
 import {SOURCE_MIX,CUE_MARKER} from './daw-mirror-wire.js';
 
@@ -112,11 +112,17 @@ test('only the track the audio message names plays, in a hidden playsinline elem
  audio.announce({mid:null});assert.equal(audio.active,false);assert.equal(audio.playing,false);assert.equal(p.timers.size,0);
 });
 test('without a gesture the element is blocked; the next gesture starts it',async()=>{
- const p=page({allowed:false}),audio=new MirrorTrackAudio(p.options);
+ const events=[],p=page({allowed:false}),audio=new MirrorTrackAudio({...p.options,onBlocked:value=>events.push(value)});
  audio.announce({mid:'0',sessionMinusWall:0});audio.offer({mid:'0',track:p.track()});
  await settle();
  assert.equal(audio.active,true);assert.equal(audio.playing,false);assert.equal(audio.blocked,true);
+ assert.equal(events.at(-1),true);
+ const status={state:'connected',hearing:false,blocked:true};
+ assert.equal(mirrorChipText(status),'Click to hear FL Studio');
+ assert.match(mirrorChipTitle(status),/Click here/);
  p.allow(true);audio.prime();await settle();
+ assert.equal(events.at(-1),false);
+ assert.equal(mirrorChipText({...status,blocked:false}),'Connected to FL Studio');
  assert.equal(audio.playing,true);assert.equal(p.options.audioSession.type,'playback');
 });
 test('a gesture before any track primes the element; the track then plays in the same element',async()=>{

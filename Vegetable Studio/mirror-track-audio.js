@@ -98,8 +98,8 @@ export class TrackClock{
 export class MirrorTrackAudio{
  constructor({document:doc=globalThis.document,createStream=tracks=>new MediaStream(tracks),getStats=()=>null,now=()=>performance.now(),
   setInterval:every=(fn,ms)=>globalThis.setInterval(fn,ms),clearInterval:stopEvery=id=>globalThis.clearInterval(id),
-  audioSession=globalThis.navigator?.audioSession,onPlaying=()=>{},log=()=>{}}={}){
-  Object.assign(this,{doc,createStream,getStats,now,every,stopEvery,audioSession,onPlaying,log});
+  audioSession=globalThis.navigator?.audioSession,onPlaying=()=>{},onBlocked=()=>{},log=()=>{}}={}){
+  Object.assign(this,{doc,createStream,getStats,now,every,stopEvery,audioSession,onPlaying,onBlocked,log});
   this.element=null;this.tracks=new Map();this.mid=null;this.sessionMinusWall=0;this.attached=null;this.blocked=false;this.primed=false;
   this.volume=1;this.outputMuted=false;this.playing=false;this.timer=null;this.polling=false;this.clock=new TrackClock();this.off=[];this.closed=false;
  }
@@ -182,7 +182,10 @@ export class MirrorTrackAudio{
  /** A named live track is attached: `FA` mix packets are not played. */
  get active(){return !!this.attached&&this.attached.readyState!=='ended';}
  isPlaying(){const el=this.element;return this.active&&!!el&&el.paused===false&&!this.blocked&&this.attached.muted!==true;}
- refreshPlaying(){const playing=this.isPlaying();if(playing!==this.playing){this.playing=playing;try{this.onPlaying(playing);}catch(error){this.log('onPlaying failed',error);}}}
+ refreshPlaying(){
+  const blocked=this.active&&this.blocked;
+  if(blocked!==this.reportedBlocked){this.reportedBlocked=blocked;this.onBlocked(blocked);}
+  const playing=this.isPlaying();if(playing!==this.playing){this.playing=playing;try{this.onPlaying(playing);}catch(error){this.log('onPlaying failed',error);}}}
  /** Session time (seconds) at the speakers now; null without a track or before the first sender report. */
  audibleSourceTime(){return this.active?this.clock.sessionAt(this.now(),this.sessionMinusWall):null;}
  setVolume(value){this.volume=Math.max(0,Math.min(1,Number(value)||0));if(this.element)this.element.volume=this.volume;}

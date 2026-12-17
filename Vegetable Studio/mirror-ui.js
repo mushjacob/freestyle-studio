@@ -42,7 +42,12 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   if(chip){
    chip.textContent=mirrorChipText(status);chip.title=mirrorChipTitle(status);chip.dataset.state=status.state;
    const consent=mirrorConsent(status);if(consent)chip.dataset.consent=consent;else delete chip.dataset.consent;
-   chip.style.color=status.state==='connected'?'#b5e664':status.state==='connecting'||consent==='waiting'?'#f6c44b':consent==='declined'?'#f08a7a':'#c9d3cf';
+   const blocked=status.state==='connected'&&status.blocked;
+   chip.setAttribute('role',blocked?'button':'status');chip.tabIndex=blocked?0:-1;
+   chip.style.cursor=blocked?'pointer':'';
+   chip.onclick=blocked?()=>controller?.resume():null;
+   chip.onkeydown=blocked?event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();controller?.resume();}}:null;
+   chip.style.color=blocked?'#f6c44b':status.state==='connected'?'#b5e664':status.state==='connecting'||consent==='waiting'?'#f6c44b':consent==='declined'?'#f08a7a':'#c9d3cf';
   }
   if(followButton){
    followButton.hidden=status.state!=='connected';
@@ -88,7 +93,7 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   paint();return controller;
  }
  // Autoplay policy: the mirror's audio context starts on a user gesture.
- const gesture=()=>{controller?.resume();};
+ const gesture=event=>{if(event.target===chip&&chip.onclick)return;controller?.resume();};
  doc?.addEventListener?.('pointerdown',gesture,true);doc?.addEventListener?.('keydown',gesture,true);
  monitor?.addEventListener?.('volume',event=>controller?.setVolume(event.detail?.volume));
  // The user's own scroll / zoom in the Playlist turns Follow off.
