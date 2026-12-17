@@ -170,6 +170,7 @@ import {normalizeClipWaveform,clipWaveformRequest} from './clip-waveform.js';
 import {startEmbeddedStudio} from './freestyle-embed.js';
 import {setFlInsertMix,applyFlInsertAnswer} from './fl-insert-mix.js';
 import {installFlLive} from './fl-live-ui.js';
+import {flSamplerNoteOps} from './fl-sampler-notes.js';
 import {flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync,flPlacementOffsetTicks,flPairedClipMoves,flAudioClipTrackOps,flMutedTracks,flTrackMuteOps,flSoloTracks,flTrackSoloOps,flTrackAudible,flTrackName,flTrackNameOps,flChannelSolo,flChannelSoloExclusiveOps,flSoloChannels,flInsertSolo,flInsertSoloOps,flInsertSoloExclusiveOps,flSoloInserts} from './fl-room.js';
 import {flAudioDropOps,flDropRollbackOps,flMediaExtension,sha256Hex,publishFlMedia,uploadFlPairedAudio} from './fl-audio-drop.js';
 import {installFlCursors} from './fl-cursors.js';
@@ -1549,6 +1550,11 @@ async function playlistPlayback(event,element){
  if(modeSwitchPending||stopRequest){toast('Wait for playback to stop before pressing Play.');return false;}
  if(event.isPrimary===false||event.button!==0)return false;event.preventDefault();event.stopPropagation();activePlaylistCancel?.();if(element.closest('.clip')){toast('Isolated clip audition is not available through the current cloud controls. Click empty Playlist space to play the arrangement from there.');return false;}
  if(!playlistEditable())return false;const beat=playlistPoint(event).beat,scope={projectId:engine.projectId,trackId:engine.session.trackId,load:engine.loadVersion,context:engine.session.contextVersion||0},version=++playlistPlayVersion,current=()=>version===playlistPlayVersion&&engine.ready&&scope.projectId===engine.projectId&&scope.trackId===engine.session.trackId&&scope.load===engine.loadVersion&&scope.context===(engine.session.contextVersion||0);setPlaylistCursor(beat);
+ const mirror=mirrorUi?.controller;
+ if(mirror?.connected){
+  if(engine.loading||!mirror.transport('seek',beat))return false;
+  setPlaylistCursor(beat);return mirror.transport('play');
+ }
  try{if(mode!=='song'||engine.previewing){if(await stop()===false||!current())return false;}setPlaylistCursor(beat);mode='song';$('#mode').classList.add('song');const statusScope=playbackUiScope(),statusVersion=transportUiVersion,playing=engine.play(project,'song',{startSeconds:beat*60/project.bpm});paintTransportBusy();await playing;if(!current())return false;$('#play').classList.add('playing');$('#play').textContent='Ⅱ';$('#status-message').textContent='Playing arrangement from the Playlist cursor';rememberSongPlayingStatus($('#status-message').textContent,statusScope,statusVersion);startTransportFrames();return true;}catch(error){fail(error);return false;}finally{paintTransportBusy();}
 }
 function playlistMuteStroke(event,element){
@@ -2964,7 +2970,11 @@ playlistLoop=new PlaylistLoopRegion({ruler:$('#timeline-ruler'),viewport:$('#arr
 cloudMarkers=new CloudMarkers({engine,onChange:()=>renderMarkers()});
 playlistMarkers=new PlaylistMarkerEditor({ruler:$('#timeline-ruler'),viewport:$('#arrangement-scroll'),store:cloudMarkers,getScale:()=>barWidth,getSnap:()=>Number($('#snap').value),canEdit:markersEditable,seek:seekToMarkerBeat,applyLoop:range=>playlistLoop.apply(range).catch(fail),showMenu:menu,askName:textDialog,onError:fail,onChange:()=>historyNewStep('markers')});
 function markersEditable(){if(!cloudMarkers?.ready){toast('Markers need an open Freestyle project.');return false;}if(cloudMarkers.busy||engine.loading||engine.applying){toast('Wait for the current marker change to finish.');return false;}return true;}
-function seekToMarkerBeat(beat){if(!engine.ready||engine.loading||engine.session.closed)return;setPlaylistCursor(beat);try{Promise.resolve(engine.seek(beat)).catch(fail);}catch(error){fail(error);}}
+function seekPlayback(beat){
+ const mirror=mirrorUi?.controller;
+ return mirror?.connected?!engine.loading&&mirror.transport('seek',beat):engine.seek(beat);
+}
+function seekToMarkerBeat(beat){if(!engine.ready||engine.loading||engine.session.closed)return;setPlaylistCursor(beat);try{Promise.resolve(seekPlayback(beat)).catch(fail);}catch(error){fail(error);}}
 function markersClockBeat(){const beat=Number(engine.positionAt?.()?.beat);return Number.isFinite(beat)?beat:editCursorBeat;}
 function ensureMarkers(){const id=engine.projectId;if(!cloudMarkers||!id||!engine.ready||engine.loading||markersLoadFor===id)return;markersLoadFor=id;cloudMarkers.load().then(()=>renderMarkers()).catch(()=>{});}
 function paintPianoMarkers(){const ruler=document.getElementById('piano-ruler');if(ruler)paintMarkers(ruler,{markers:cloudMarkers?.ready?cloudMarkers.markers:[],scale:pianoBarWidth,readOnly:true});}
@@ -2982,7 +2992,7 @@ arrangementScroll.addEventListener('scroll',()=>{syncPlaylistCursorViewport();qu
 function setPlaylistCursor(beat){editCursorBeat=Math.max(0,Number(beat)||0);lastTickKey='';updateTick(engine.positionAt());}
 function playlistHome(){
  if(!engine.ready||engine.loading||engine.applying||engine.session.closed||engine.session.projectId!==engine.projectId||engine.interacting||windows.dragging||activePlaylistCancel||activePianoCancel||activeRackCancel||workspaceBusy()||rangeBusy()||sliceBusy()||engine.playAttempt||engine.previewing||modeSwitchPending||stopRequest)return;
- setPlaylistCursor(0);try{Promise.resolve(engine.seek(0)).catch(fail);}catch(error){fail(error);}
+ setPlaylistCursor(0);try{Promise.resolve(seekPlayback(0)).catch(fail);}catch(error){fail(error);}
 }
 $('#arrangement-scroll').addEventListener('contextmenu',event=>{if(tool==='zoom'&&event.target.closest('.lane-grid,.clip'))event.preventDefault();});
 // FL: the whole Playlist track header column never shows the browser menu; a playlist track name opens the track menu.
@@ -2996,13 +3006,13 @@ $('#arrangement-scroll').addEventListener('pointerdown',event=>{
  if(tool!=='select')return;
  const rawBeat=Math.max(0,(event.clientX-$('#arrangement').getBoundingClientRect().left-PLAYLIST_GUTTER)/barWidth*4),beat=event.altKey?rawBeat:quantize(rawBeat);
  setPlaylistCursor(beat);
- if(!transportClockUnknown()&&!engine.playing)engine.seek(beat);
+ if(mirrorUi?.controller?.connected||!transportClockUnknown()&&!engine.playing)seekPlayback(beat);
 },true);
 // FL ruler scrub: marker follows the pointer at once, the engine seek is coalesced (~50 ms) with a final seek on release; Alt bypasses snap. Playback is never started/stopped.
 const playlistRulerBeat=event=>{const raw=Math.max(0,(event.clientX-$('#arrangement').getBoundingClientRect().left-PLAYLIST_GUTTER)/barWidth*4);return event.altKey?raw:quantize(raw);};
 new RulerScrub({ruler:$('#timeline-ruler'),beatAt:playlistRulerBeat,canStart:()=>!windows.dragging&&!engine.interacting,
  onMove:beat=>{rulerScrubBeat=beat;try{$('#playlist').focus({preventScroll:true});}catch{}setPlaylistCursor(beat);},
- onSeek:beat=>engine.seek(beat),
+ onSeek:beat=>seekPlayback(beat),
  onEnd:()=>{rulerScrubBeat=null;lastTickKey='';updateTick(engine.positionAt());}});
 // Piano roll ruler: same gesture, moving the Piano roll's own cursor (snapped like the Piano roll, Alt bypasses).
 const pianoRulerBeat=event=>{const rect=$('#piano-ruler').getBoundingClientRect();return quantizePiano(Math.max(0,(event.clientX-rect.left)/pianoBarWidth*4),{bypass:event.altKey});};
@@ -3109,6 +3119,7 @@ function rotateRackChannels(ids,delta){return rackStepOperation(ids,delta<0?'Rot
 // and Accept (every channel, one Undo step).
 let advancedFillPreviewing=false;
 async function advancedFillPlay(content){
+ if(mirrorUi?.controller?.connected){toast('Apply the fill to hear it in FL Studio.');return false;}
  if(engine.playAttempt||engine.playing||engine.previewing){if(await stop()===false)return false;}
  const playing=engine.play(project,'pattern',{patternContent:content});advancedFillPreviewing=true;paintTransportBusy();const result=await playing;paintTransportBusy();
  if(result===false){advancedFillPreviewing=false;return false;}
@@ -3397,6 +3408,8 @@ async function switchPlaybackMode(){
 }
 async function togglePlay({stopInsteadOfPause=false}={}){
  if(stopInsteadOfPause&&mirrorUi?.controller?.recording)return stop();
+ const mirror=mirrorUi?.controller;
+ if(mirror?.connected)return !engine.loading&&!mirror.recording&&mirror.transport(mirror.pos?.playing?'stop':'play');
  if(modeSwitchPending||stopRequest){toast('Wait for playback to stop before pressing Play.');return false;}
  if(currentPlayClockRead()){const cancelled=playClockRead;playClockRead=null;++transportUiVersion;if(cancelled.scope===playbackUiScope()&&$('#status-message').textContent===cancelled.message)$('#status-message').textContent='Playback request cancelled.';if($('#hint').textContent===cancelled.message)$('#hint').textContent='Playback request cancelled.';paintTransportBusy();return false;}
  if(engine.playAttempt)return stop();
@@ -3411,6 +3424,12 @@ async function finishRecordingForStop(){
  if(context||engine.recorder.recording){const capture=toggleRecord({transportStop:true}),saving=context?.stopPromise;await capture;if(saving)await saving;if(engine.recorder.recording||engine.recordingContext)throw new Error('Finish saving the microphone take before changing playback mode.');}
 }
 function stop(){
+ const mirror=mirrorUi?.controller;
+ if(mirror?.connected){
+  pianoScrubCancel?.();
+  if(mirrorUi.stopRecording())return Promise.resolve(true);
+  return Promise.resolve(!engine.loading&&mirror.transport('stop'));
+ }
  pianoScrubCancel?.();playClockRead=null;++transportUiVersion;if(stopRequest)return stopRequest;const scope=playbackUiScope();$('#status-message').textContent=engine.previewing||engine.playAttempt?.previewPending?'Stopping pattern preview in Freestyle…':'Stopping playback in Freestyle…';
  const request=(async()=>{try{await Promise.all([engine.stop(),finishRecordingForStop()]);if(scope!==playbackUiScope()||engine.loading)return false;$('#play').classList.remove('playing');$('#play').textContent='▶';if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;updateTick(engine.positionAt?.()||{beat:engine.beat,playing:false,mode});$('#status-message').textContent='Stopped';return true;}catch(error){if(scope===playbackUiScope()&&!engine.loading)fail(error);return false;}})();
  // Studio Pro: Stop takes effect locally on this frame (engine.stop has already
@@ -4618,6 +4637,10 @@ function flQueueDeletedPatterns(){if(flPatternDeleteTimer==null)flPatternDeleteT
 try{flLive?.room.onChange(()=>{flQueueAudioClips();flQueueDeletedPatterns();});}catch{}
 engine.session.onFlEdit=detail=>{
  if(!flLive?.active)return;
+ if(detail?.samplerEdit&&flLive.room.canSend){
+  const {before,after}=detail.samplerEdit,ops=flSamplerNoteOps(flLive.state(),before,after);
+  if(ops.length)try{flLive.send(ops);}catch{toast('The notes were saved, but FL Studio did not receive the live edit.');}
+ }
  // Freestyle numbers and names the new FL pattern itself. A pattern the page named "Pattern N" by its own guess takes
  // the number Freestyle gave it (one rename, which Freestyle publishes to FL Studio).
  if(detail?.patternCreated){const made=detail.patternCreated,wanted=`Pattern ${made.number}`;if(/^Pattern \d+$/.test(made.name||'')&&made.name!==wanted){const fix=(tries=0)=>{const pattern=project.patterns.find(item=>item.cloudId===made.id);if(!pattern||pattern.name!==made.name||project.patterns.some(item=>item.name===wanted))return;if(engine.pending||engine.inFlight||workspaceBusy()){if(tries<20)setTimeout(()=>fix(tries+1),500);return;}edit(()=>{pattern.name=wanted;});clientLog('fl-pattern-renumbered',{number:made.number});};setTimeout(fix,600);}}
