@@ -153,7 +153,7 @@ function rig(shown=true){
  const recorder={state:'idle',active:false,abort(){},receive(){},receiveState(){},stop(){}},notes={reset(){},releaseAll(){},dispose(){},voice:()=>null};
  const monitor={muted:null,setMirrorMuted(on){this.muted=on;}},windows=[];
  let clock=0;
- const controller=new MirrorController({room:{},shown,monitor,now:()=>clock,createMirror:()=>mirror,createPlayer:()=>player,createTrackAudio:options=>{track.options=options;return track;},createRecorder:()=>recorder,createNotes:()=>notes,
+ const controller=new MirrorController({room:{},shown,monitor,now:()=>clock,createMirror:()=>mirror,createPlayer:options=>{player.options=options;return player;},createTrackAudio:options=>{track.options=options;return track;},createRecorder:()=>recorder,createNotes:()=>notes,
   openWindow:()=>({setTrack(t){windows.push(t);},setTitle(){},close(){}})});
  return {controller,mirror,player,track,pushed,calls,monitor,windows,emit:(event,payload)=>listeners.get(event)?.(payload),tick(ms){clock+=ms;}};
 }
@@ -209,4 +209,12 @@ test('mirror audio requests low latency with either supported receiver hint',()=
  const fallback={set jitterBufferTarget(value){throw new Error('unsupported');},playoutDelayHint:null};
  audio.offer({mid:'0',track:p.track(),receiver:fallback});
  assert.equal(fallback.playoutDelayHint,.005);
+});
+test('recording cue replaces the WebRTC mix and ending the cue restores it unless hidden',()=>{
+ const r=rig();r.track.active=true;
+ const cue=on=>{r.player.playing=on;r.player.cuePlaying=on;r.player.options.onPlaying(on);};
+ cue(true);assert.equal(r.calls.at(-1),'track.muted true');
+ cue(false);assert.equal(r.calls.at(-1),'track.muted false');
+ cue(true);r.controller.setShown(false);cue(false);
+ assert.equal(r.calls.at(-1),'track.muted true');
 });

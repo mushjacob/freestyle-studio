@@ -3394,6 +3394,7 @@ async function switchPlaybackMode(){
  finally{modeSwitchPending=false;paintTransportBusy();}
 }
 async function togglePlay({stopInsteadOfPause=false}={}){
+ if(stopInsteadOfPause&&mirrorUi?.controller?.recording)return stop();
  if(modeSwitchPending||stopRequest){toast('Wait for playback to stop before pressing Play.');return false;}
  if(currentPlayClockRead()){const cancelled=playClockRead;playClockRead=null;++transportUiVersion;if(cancelled.scope===playbackUiScope()&&$('#status-message').textContent===cancelled.message)$('#status-message').textContent='Playback request cancelled.';if($('#hint').textContent===cancelled.message)$('#hint').textContent='Playback request cancelled.';paintTransportBusy();return false;}
  if(engine.playAttempt)return stop();
@@ -3402,6 +3403,7 @@ async function togglePlay({stopInsteadOfPause=false}={}){
  else{const playing=engine.play(project,selectedMode,selectedMode==='song'?{startSeconds:editCursorBeat*60/project.bpm}:undefined);paintTransportBusy();if(engine.playAttempt)$('#status-message').textContent='Starting playback · click Play again to cancel';const result=await playing;if(result===false||!current())return false;$('#play').classList.add('playing');$('#play').textContent='Ⅱ';$('#status-message').textContent=`Playing ${selectedMode==='pattern'?pattern().name:'arrangement'} · ${project.bpm} BPM`;if(selectedMode==='song')rememberSongPlayingStatus($('#status-message').textContent,scope,version);startTransportFrames();}return true;}finally{if(playClockRead===reading)playClockRead=null;if(reading&&scope===playbackUiScope()&&$('#hint').textContent===reading.message)$('#hint').textContent=$('#status-message').textContent;paintTransportBusy();}
 }
 async function finishRecordingForStop(){
+ mirrorUi?.stopRecording();
  const context=engine.recordingContext;if(context?.stopPromise){try{await context.stopPromise;}finally{paintRecordingButton();}return;}
  if(context?.state==='starting'||engine.recorder.state==='connecting'){try{await engine.cancelRecording();}finally{paintRecordingButton();}return;}
  if(context||engine.recorder.recording){const capture=toggleRecord({transportStop:true}),saving=context?.stopPromise;await capture;if(saving)await saving;if(engine.recorder.recording||engine.recordingContext)throw new Error('Finish saving the microphone take before changing playback mode.');}
@@ -3446,7 +3448,7 @@ let lastLoopBeats=null;
 
 function paintRecordingButton(){
  recording=!!engine.recorder.recording;const button=$('#record'),starting=engine.recordingContext?.state==='starting'||engine.recorder.state==='connecting',saving=engine.recordingContext?.state==='stopping'||engine.recorder.state==='stopping';
- button.classList.toggle('recording',recording);button.disabled=saving||modeSwitchPending||!!stopRequest;button.setAttribute('aria-busy',String(starting||saving));button.title=saving?'Saving microphone take…':starting?'Cancel microphone connection':recording?'Stop and save microphone recording':'Record microphone';button.setAttribute('aria-label',button.title);
+ button.classList.toggle('recording',recording||mirrorUi?.controller?.recorder?.state==='recording');button.disabled=saving||modeSwitchPending||!!stopRequest;button.setAttribute('aria-busy',String(starting||saving));button.title=saving?'Saving microphone take…':starting?'Cancel microphone connection':recording?'Stop and save microphone recording':'Record microphone';button.setAttribute('aria-label',button.title);
 }
 // FL's recording filter (right-click Record): Audio and/or Notes. Notes are captured from the typing keyboard and Web MIDI, then merged into the selected pattern as one undo step.
 const RECORD_FILTER_KEY='vegetable:record-filter';let noteRec=null;
@@ -3602,8 +3604,8 @@ function commitRecordedNotes(taken){
 function noteRecordTap(startVoice){return(current,pitch,velocity)=>{const voice=startVoice(current,pitch,velocity),session=noteRec;if(!session||current?.id!==session.channelId)return voice;const beat=noteRecordBeat();if(beat===null||!session.recorder.noteOn(pitch,velocity,beat))return voice;let released=false;return{...voice,ready:voice.ready,release(){if(!released){released=true;if(noteRec===session)session.recorder.noteOff(pitch,noteRecordBeat());}return voice.release();}};};}
 async function toggleRecord({transportStop=false,punchStop=null}={}){
  // DAW mirror (section 8): Record while hearing a desktop member's FL records into their FL.
- if(!transportStop&&!punchStop&&mirrorUi?.toggleRecord())return;
  if(!transportStop&&(modeSwitchPending||stopRequest))return toast('Wait for playback to stop before recording.');
+ if(!transportStop&&!punchStop&&!engine.recordingContext&&!engine.recorder.recording&&mirrorUi?.toggleRecord())return;
  if(rangeBusy())return toast('Wait for the current audio range request to finish.');
  if(engine.recordingContext?.state==='stopping'||engine.recorder.state==='stopping')return;
  if(!engine.ready)return toast('Select a cloud project first.');

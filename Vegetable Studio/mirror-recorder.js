@@ -47,7 +47,7 @@ export class MirrorRecorder{
   streamerName=()=>'the host',onStatus=()=>{},onTake=()=>{},log=()=>{}}={}){
   Object.assign(this,{mirror,player,getUserMedia,workletUrl,now,every,stopEvery,newTake,streamerName,onStatus,onTake,log});
   this.createCapture=createCapture||(context=>new AudioWorkletNode(context,'mirror-capture',{numberOfInputs:1,numberOfOutputs:0,channelCount:1,channelCountMode:'explicit'}));
-  this.state='idle';this.take=null;this.timer=null;this.lastHeard=0;this.stream=null;this.source=null;this.node=null;this.chunks=[];this.sentBlocks=0;this.problem=null;this.inputLatency=0;
+  this.state='idle';this.take=null;this.timer=null;this.lastHeard=0;this.stream=null;this.source=null;this.node=null;this.chunks=[];this.sentBlocks=0;this.droppedBlocks=0;this.problem=null;this.inputLatency=0;
  }
  get active(){return this.state!=='idle';}
  status(text,{problem=false,stage=this.state}={}){this.problem=problem?text:null;try{this.onStatus({stage,text,problem});}catch{}}
@@ -55,7 +55,7 @@ export class MirrorRecorder{
  /** Section 8.1: ask the streamer to record. */
  start(){
   if(this.active)return false;
-  this.take=this.newTake();this.state='requesting';this.chunks=[];this.sentBlocks=0;this.lastHeard=this.now();
+  this.take=this.newTake();this.state='requesting';this.chunks=[];this.sentBlocks=0;this.droppedBlocks=0;this.lastHeard=this.now();
   if(!this.control(REC_ACTION.request)){this.state='idle';this.take=null;this.status(`Could not reach ${this.streamerName()}'s FL Studio to record.`,{problem:true,stage:'failed'});return false;}
   this.status(`Waiting for ${this.streamerName()} to allow recording…`);
   return true;
@@ -68,7 +68,7 @@ export class MirrorRecorder{
   this.lastHeard=this.now();
   switch(message.action){
    case REC_ACTION.approved:if(this.state==='requesting')this.approved();return true;
-   case REC_ACTION.started:if(this.state==='ready'||this.state==='opening'){this.state='recording';this.status(`Recording into ${this.streamerName()}'s FL Studio`);}return true;
+   case REC_ACTION.started:if(this.state==='ready'){this.state='recording';this.status(`Recording into ${this.streamerName()}'s FL Studio`);}return true;
    case REC_ACTION.declined:this.finish(`${this.streamerName()} declined the recording.`);return true;
    case REC_ACTION.stopped:this.finish(this.state==='recording'?null:`${this.streamerName()} stopped the recording.`);return true;
    case REC_ACTION.heartbeat:return true;
@@ -84,18 +84,25 @@ export class MirrorRecorder{
   this.state='opening';this.status('Opening your microphone…');this.startHeartbeat();
   const take=this.take;
   try{
-   await this.player.open();const context=this.player.context;
-   await context.audioWorklet.addModule(this.workletUrl);
+   await this.player.open();if(this.take!==take)return;
+   const context=this.player.context;
+   await context.audioWorklet.addModule(this.workletUrl);if(this.take!==take)return;
    const stream=await this.getUserMedia(MIC_CONSTRAINTS);
    if(this.take!==take){for(const track of stream.getTracks())track.stop();return;}
    this.stream=stream;
    const track=stream.getAudioTracks()[0],latency=Number(track?.getSettings?.().latency);
    this.inputLatency=Number.isFinite(latency)&&latency>=0?latency:Math.max(0,Number(context.baseLatency)||0);
+   if(!track||track.readyState==='ended')throw new Error('No active microphone was found.');
+   track.addEventListener?.('ended',()=>{
+    if(this.take!==take)return;
+    this.control(REC_ACTION.stopped);this.finish('Your microphone disconnected. The recording stopped.');
+   },{once:true});
    this.source=context.createMediaStreamSource(stream);this.node=this.createCapture(context);
-   this.node.port.onmessage=event=>{if(event.data?.type==='frames')this.frames(event.data.frame,event.data.samples);};
+   this.node.port.onmessage=event=>{if(this.take===take&&event.data?.type==='frames')this.frames(event.data.frame,event.data.samples);};
    this.source.connect(this.node);
    this.player.beginCue(take);
-   this.state='ready';this.control(REC_ACTION.ready);
+   this.state='ready';
+   if(!this.control(REC_ACTION.ready)){this.finish('Lost contact with FL Studio before recording started.');return;}
    this.status(`Starting ${this.streamerName()}'s FL Studio…`);
   }catch(error){
    if(this.take!==take)return;
@@ -118,7 +125,7 @@ export class MirrorRecorder{
   this.chunks.push(samples);
   const rate=this.player.context?.sampleRate||48000;
   for(const piece of mapCaptureToCue({frame,samples,sampleRate:rate,inputLatency:this.inputLatency,anchors:this.player.cueAnchors()})){
-   try{if(this.mirror.sendRec(encodeRecordingAudio({take:this.take,sampleRate:rate,cueSourceTime:piece.cueSourceTime,samples:piece.samples})))this.sentBlocks++;}catch(error){this.log('F8 refused',error);}
+   try{if(this.mirror.sendRec(encodeRecordingAudio({take:this.take,sampleRate:rate,cueSourceTime:piece.cueSourceTime,samples:piece.samples})))this.sentBlocks++;else this.droppedBlocks++;}catch(error){this.droppedBlocks++;this.log('F8 refused',error);}
   }
  }
  /** The mirror dropped mid-take. */
@@ -133,6 +140,10 @@ export class MirrorRecorder{
   if(recorded&&this.chunks.length){
    const frames=this.chunks.reduce((n,c)=>n+c.length,0);
    try{this.onTake({take,wav:encodeWav(this.chunks,rate),sampleRate:rate,seconds:frames/rate,blocks:this.sentBlocks});}catch(error){this.log('onTake failed',error);}
+  }
+  if(recorded&&!problem){
+   if(!this.sentBlocks)problem=this.chunks.length?'No microphone audio reached the recording channel. Download your dry take and check the FL Studio connection.':'No microphone audio was captured.';
+   else if(this.droppedBlocks)problem='Some microphone audio could not be sent. Download your dry take before trying again.';
   }
   this.chunks=[];
   if(problem)this.status(problem,{problem:true,stage:'idle'});else this.status(recorded?`Take sent to ${this.streamerName()}'s FL Studio.`:'Recording cancelled.',{stage:'idle'});

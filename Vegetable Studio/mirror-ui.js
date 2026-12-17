@@ -17,7 +17,7 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
  setStatus=()=>{},onPosition=()=>{},applyFollow=()=>{},playlistElement=null,recordButton=null,createController=options=>new MirrorController(options),viewId='vegetable-studio',log=(...args)=>console.warn('[daw-mirror]',...args)}={}){
  const room=host?.dawRoom;
  if(!room||typeof room.join!=='function')return null;
- let controller=null,boundProject='',lastTakeUrl=null;
+ let controller=null,boundProject='';
  // Inside Freestyle: the host's engine-output mute (capabilities.hostAudioMute) and which view is on screen.
  const hostAudio=host?.capabilities?.hostAudioMute===true&&typeof host?.audio?.setMuted==='function'?host.audio:null;
  let shown=true;try{if(typeof host?.getActiveView==='function')shown=String(host.getActiveView()||'default')===viewId;}catch{}
@@ -49,7 +49,11 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
    followButton.classList.toggle('lit',follow.enabled);followButton.setAttribute('aria-pressed',String(follow.enabled));
    followButton.title=follow.enabled?'Following the host’s FL Studio view (pattern, editor, channel, Playlist scroll). Scroll yourself to stop following.':'Not following the host’s view. Click to follow it again.';
   }
-  if(recordButton){const recording=controller?.recorder?.state==='recording';recordButton.classList.toggle('mirror-recording',!!controller?.recording);if(recording)recordButton.classList.add('recording');}
+  if(recordButton){
+   const owned=recordButton.classList.contains('mirror-recording');
+   if(owned||controller?.recording)recordButton.classList.toggle('recording',controller?.recorder?.state==='recording');
+   recordButton.classList.toggle('mirror-recording',!!controller?.recording);
+  }
  }
  function applyLayout(layout){
   if(!follow.enabled||!controller)return;
@@ -58,12 +62,14 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   if(plan)follow.apply(()=>{try{applyFollow(plan);}catch(error){log('follow failed',error);}});
  }
  function showTake({wav,seconds}){
+  let url;
   try{
-   if(lastTakeUrl)URL.revokeObjectURL(lastTakeUrl);
-   lastTakeUrl=URL.createObjectURL(new Blob([wav],{type:'audio/wav'}));
+   if(typeof dialog!=='function')return;
+   url=URL.createObjectURL(new Blob([wav],{type:'audio/wav'}));
    const name=`take-${new Date().toISOString().replace(/[:.]/g,'-')}.wav`;
-   if(typeof dialog==='function'){const d=dialog('Your take',`<p>A dry copy of your ${seconds.toFixed(1)} s take (your microphone only).</p><p><a class="mirror-take-download" download="${name}" href="${lastTakeUrl}">Download WAV</a></p>`,{modeless:true});d.classList.add('mirror-take-dialog');}
-  }catch(error){log('take download failed',error);}
+   const d=dialog('Your take',`<p>A dry copy of your ${seconds.toFixed(1)} s take (your microphone only).</p><p><a class="mirror-take-download" download="${name}" href="${url}">Download WAV</a></p>`,{modeless:true});d.classList.add('mirror-take-dialog');
+   d.addEventListener('close',()=>URL.revokeObjectURL(url),{once:true});
+  }catch(error){if(url)URL.revokeObjectURL(url);log('take download failed',error);}
  }
  function syncProject(){
   const pid=String(getProjectId()||'');
@@ -111,6 +117,10 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   /** Opens a mixer effect's window in FL (mixer track 0 = Master; slot as FL numbers it), streamed back as video. */
   openEffect(mixerTrack,slot){return !!controller?.canOpenWindows&&controller.openEffect(mixerTrack,slot);},
   /** Record while mirroring: section 8. True when the mirror handled the press. */
+  stopRecording(){
+   if(!controller?.recording)return false;
+   controller.recorder.stop();paint();return true;
+  },
   toggleRecord(){
    if(!controller)return false;
    if(controller.recording){controller.toggleRecord();paint();return true;}

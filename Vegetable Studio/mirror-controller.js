@@ -51,7 +51,11 @@ export class MirrorController{
   onChange=()=>{},onPosition=()=>{},onLayout=()=>{},onNoteChannel=()=>{},onRecordStatus=()=>{},onTake=()=>{},onNotice=()=>{},log=()=>{}}={}){
   Object.assign(this,{room,monitor,hostAudio,shown:!!shown,onChange,onPosition,onLayout,onNoteChannel,onRecordStatus,onTake,onNotice,log,now});
   this.mirror=createMirror({room,roomDaw,log});
-  this.player=createPlayer({onPlaying:()=>this.refreshMute(),log});
+  this.player=createPlayer({onPlaying:()=>{
+   // A browser recording has a timestamped cue. Do not play the live WebRTC mix over it.
+   this.track.setOutputMuted(!this.shown||!!this.player.cuePlaying);
+   this.refreshMute();
+  },log});
   // FL's mix as a WebRTC audio track (desktop 0.4.43): played by a media element; `FA` packets are the fallback.
   this.track=createTrackAudio({getStats:()=>this.mirror.stats?.()??null,now,onPlaying:()=>this.refreshMute(),log});
   if(!this.shown){this.player.setOutputMuted?.(true);this.track.setOutputMuted(true);}
@@ -105,7 +109,7 @@ export class MirrorController{
   *  audio). Shown again: unmute and take the host's engine output back. */
  setShown(shown){
   shown=!!shown;if(shown===this.shown)return;this.shown=shown;
-  this.player.setOutputMuted?.(!shown);this.track.setOutputMuted(!shown);
+  this.player.setOutputMuted?.(!shown);this.track.setOutputMuted(!shown||!!this.player.cuePlaying);
   if(!shown){if(this.recorder.active)this.recorder.stop();this.notes.releaseAll();}
   this.refreshMute();this.emitChange();
  }

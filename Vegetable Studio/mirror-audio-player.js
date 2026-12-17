@@ -35,7 +35,7 @@ export class MirrorAudioPlayer{
  }={}){
   Object.assign(this,{createContext,createNode,createDecoder,createChunk,workletUrl,now,every,stopEvery,onPlaying,log});
   this.context=null;this.node=null;this.gain=null;this.lanes=new Map();this.cueTake=null;this.lastCueAt=-Infinity;this.lastMixAt=-Infinity;
-  this.mixEnded=false;this.playing=false;this.timer=null;this.opening=null;this.volume=1;this.outputMuted=false;this.closed=false;this.timestamp=0;this.stats={packets:0,decoded:0,late:0,recovered:0,dropped:0};
+  this.mixEnded=false;this.playing=false;this.cuePlaying=false;this.timer=null;this.opening=null;this.volume=1;this.outputMuted=false;this.closed=false;this.timestamp=0;this.stats={packets:0,decoded:0,late:0,recovered:0,dropped:0};
  }
  /** Creates the AudioContext and the ring player (once). */
  open(){
@@ -126,11 +126,20 @@ export class MirrorAudioPlayer{
  cueAnchors(){return this.lanes.get('cue')?.timeline.anchors||[];}
  /** Accept `F5` cue packets for `take` (and play them instead of the mix while they flow). */
  beginCue(take){const id=normalizeUuid(take);if(!id)return false;if(this.cueTake!==id){this.dropLane('cue');this.cueTake=id;this.lastCueAt=-Infinity;}return true;}
- endCue(){this.cueTake=null;this.lastCueAt=-Infinity;this.dropLane('cue');this.lanes.get('mix')?.timeline.reset();}
- dropLane(key){const lane=this.lanes.get(key);if(!lane)return;try{lane.decoder?.close?.();}catch{}this.lanes.delete(key);}
+ endCue(){
+  if(this.cuePlaying)this.node?.port.postMessage({type:'clear'});
+  this.cueTake=null;this.lastCueAt=-Infinity;this.dropLane('cue');this.lanes.get('mix')?.timeline.reset();this.refreshPlaying();
+ }
+ dropLane(key){const lane=this.lanes.get(key);if(!lane)return;try{lane.decoder?.close?.();}catch{}lane.decoder=null;this.lanes.delete(key);}
  /** Audio of the desktop member is reaching the speakers (packets within the last second, stream not ended). */
  isPlaying(){if(!this.ready||this.context?.state==='closed')return false;const now=this.now(),mix=!this.mixEnded&&now-this.lastMixAt<PLAYING_TIMEOUT_MS,cue=!!this.cueTake&&now-this.lastCueAt<PLAYING_TIMEOUT_MS;return mix||cue;}
- refreshPlaying(){const playing=this.isPlaying();if(playing!==this.playing){this.playing=playing;try{this.onPlaying(playing);}catch(error){this.log('onPlaying failed',error);}}}
+ refreshPlaying(){
+  const playing=this.isPlaying(),cue=playing&&!!this.cueTake&&this.now()-this.lastCueAt<PLAYING_TIMEOUT_MS;
+  if(playing!==this.playing||cue!==this.cuePlaying){
+   this.playing=playing;this.cuePlaying=cue;
+   try{this.onPlaying(playing);}catch(error){this.log('onPlaying failed',error);}
+  }
+ }
  /** Forget the stream (the mirror dropped): silence what is queued. */
  reset(){for(const key of [...this.lanes.keys()])this.dropLane(key);this.cueTake=null;this.lastCueAt=this.lastMixAt=-Infinity;this.mixEnded=false;try{this.node?.port.postMessage({type:'clear'});}catch{}this.refreshPlaying();}
  async close(){
