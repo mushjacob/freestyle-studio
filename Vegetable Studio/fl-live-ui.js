@@ -50,15 +50,18 @@ export function addPoint(points,tick,value){
  next.splice(index,0,[at,Math.round(clamp(value,0,1)*10000)/10000,0,0]);return{points:next,index};
 }
 
-export function installFlLive({getRoom,getRawProject,isFlProject,$,esc,menu,toast,fail,textDialog,uid,getBarWidth,getBeatsPerBar=()=>4,getSnapBeats=()=>0,getPlayheadBeat=()=>0,canEdit=()=>true,openEffectWindow=null,onRoomChange=()=>{},log=()=>{},document:doc=globalThis.document,later=(fn,ms)=>globalThis.setTimeout(fn,ms),confirmMs=6000,getPairedAudioKeys=null}={}){
+export function installFlLive({getProjectId=()=>null,getRoom,getRawProject,isFlProject,$,esc,menu,toast,fail,textDialog,uid,getBarWidth,getBeatsPerBar=()=>4,getSnapBeats=()=>0,getPlayheadBeat=()=>0,canEdit=()=>true,openEffectWindow=null,onRoomChange=()=>{},log=()=>{},document:doc=globalThis.document,later=(fn,ms)=>globalThis.setTimeout(fn,ms),confirmMs=6000,getPairedAudioKeys=null}={}){
  const room=createFlRoom({getRoom,log});
- let active=false,dragging=false,repaintWanted=false,effectsRow=null,lastPress=null;
+ let membershipProject=null,active=false,dragging=false,repaintWanted=false,effectsRow=null,lastPress=null;
  const state=()=>active?room.state():{};
  const flProject=()=>{try{return !!isFlProject();}catch{return false;}};
  function send(ops){room.send(ops);log('fl-room-send',{keys:ops.map(op=>op[0]).slice(0,8)});return true;}
  const guarded=fn=>(...args)=>{try{if(!canEdit())return toast('Finish the current edit first.');return fn(...args);}catch(error){fail(error);}};
  function sync(){
-  const want=flProject();
+  const want=flProject(),projectId=getProjectId();
+  // The host resets its holds on a project switch, even between two FL projects.
+  if(active&&membershipProject!==projectId){room.reset();active=false;}
+  membershipProject=projectId;
   if(want&&!active){active=true;room.start().then(()=>changed({reset:true}),()=>{});}
   else if(!want&&active){active=false;room.stop();changed({reset:true});}
   else if(want&&!room.joined&&room.available)room.start().then(()=>changed({reset:true}),()=>{});

@@ -27,3 +27,12 @@ test('the FL rack shows mix from the room and uses the latest state reference on
  state['mx/6/3'].n='Filter';await events.change();
  assert.equal(sent.length,1);assert.equal(errors.length,1);
 });
+
+test('a second FL project acquires its own membership after the host reset',async()=>{
+ let id='first';const joins=[];
+ const room={state:()=>({}),join:async()=>{joins.push(id);return {};},onOps(){},sendOps(){}};
+ const ui=installFlLive({getProjectId:()=>id,getRoom:()=>room,isFlProject:()=>true,$:()=>null});
+ ui.sync();await Promise.resolve();ui.sync();
+ id='second';ui.sync();await Promise.resolve();
+ assert.deepEqual(joins,['first','second']);assert.equal(ui.room.joined,true);
+});
