@@ -171,7 +171,7 @@ import {startEmbeddedStudio} from './freestyle-embed.js';
 import {setFlInsertMix,applyFlInsertAnswer} from './fl-insert-mix.js';
 import {installFlLive} from './fl-live-ui.js';
 import {flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync,flPlacementOffsetTicks,flPairedClipMoves,flAudioClipTrackOps,flMutedTracks,flTrackMuteOps,flSoloTracks,flTrackSoloOps,flTrackAudible,flTrackName,flTrackNameOps,flChannelSolo,flChannelSoloExclusiveOps,flSoloChannels,flInsertSolo,flInsertSoloOps,flInsertSoloExclusiveOps,flSoloInserts} from './fl-room.js';
-import {flAudioDropOps,flMediaExtension,sha256Hex,publishFlMedia,uploadFlPairedAudio} from './fl-audio-drop.js';
+import {flAudioDropOps,flDropRollbackOps,flMediaExtension,sha256Hex,publishFlMedia,uploadFlPairedAudio} from './fl-audio-drop.js';
 import {installFlCursors} from './fl-cursors.js';
 import {flPatternNumber} from './fl-playlist-rows.js';
 import {AutomationStore,paintAutomationTracks,createAutomationFromControl,automationHostClip,chooseAutomationHost,laneAutomationWindow,laneVolumeValue,lanePanValue,automationTargetKey,normalizeAutomationPoints,automationCurveSvg,clipDurationSec,laneAutomationClipId} from './automation-ui.js';
@@ -4417,7 +4417,13 @@ async function flDropAudioFiles(files,context,row,beat){
   const state=flLive.state(),ppq=flRoomPpq(state),made=flAudioDropOps(state,{sha256,ext,name:file.name,playlistTrack:row+index+1,startTick:beat*ppq,lengthTicks:Math.floor(seconds*(Number(project.bpm)||120)/60*ppq),id:`s-${crypto.randomUUID().replace(/-/g,'').slice(0,16)}`});
   flLive.send(made.ops);
   try{const saved=await uploadFlPairedAudio({apiFetch,projectId,key:made.key,filename:file.name,bytes,idempotencyKey:`fl-drop-${sha256.slice(0,24)}-${made.key.replace(/[^A-Za-z0-9_-]/g,'-')}`.slice(0,128)});results.push({clipId:saved?.clipId??saved?.clip?.id??null,laneId:saved?.laneId??null,key:made.key,channel:made.channel});}
-  catch(error){try{flLive.send([[made.key,null],[`cs/${made.channel}`,null]]);}catch{}clientLog('fl-audio-drop-failed',{file:index,key:made.key,status:error?.status??null,code:error?.code??null,media:media.state});throw error;}
+  catch(error){
+   context.assertCurrent();
+   const rollback=flDropRollbackOps(flLive.state(),made,error);
+   if(rollback.length)try{flLive.send(rollback);}catch{}
+   clientLog('fl-audio-drop-failed',{file:index,key:made.key,status:error?.status??null,code:error?.code??null,media:media.state});throw error;
+  }
+  context.assertCurrent();
   clientLog('fl-audio-drop-published',{file:index,channel:made.channel,key:made.key,track:row+index+1,media:media.state,mediaReason:media.reason??null,uploaded:media.uploaded===true,clipId:results[index].clipId});
  }
  await engine.refresh();context.assertCurrent();flQueueAudioClips();
