@@ -860,6 +860,9 @@ function auditionEnabledStep(event,element,wasOn){
  if(!(mode==='on'||mode==='toggle'&&!wasOn))return;
  if(engine.playing||engine.previewing||engine.session.playing||engine.playAttempt)return;
  const id=element.closest('.rack-channel')?.dataset.channel,c=project?.channels?.find(channel=>channel.id===id),raw=c?.cloudRaw||{};
+ const row=c||rackDisplayRows().find(item=>item.id===id)?.model;
+ const voice=row&&mirrorUi?.noteVoice(row,Number.isInteger(row.rootPitch)?row.rootPitch:60,.8);
+ if(voice){setTimeout(()=>voice.release(),180);return;}
  if(!c)return;
  // FL: a step switched on plays its channel: a sample one-shot, or the instrument's root note (C5) as a short preview.
  if(!(c.type==='sample'||raw.kind==='sample'||raw.audioFileId||raw.audio_file_id)){if(isInstrumentChannel(c))Promise.resolve().then(()=>engine.preview(c,Number.isInteger(c.rootPitch)?c.rootPitch:60)).catch(()=>{});return;}
@@ -2318,11 +2321,10 @@ function pianoKeyAudition(event,key,c){
  if(event?.button!==0||event.isPrimary===false)return false;event.preventDefault();event.stopPropagation();activePianoCancel?.();
  if(engine.interacting||engine.loading||engine.applying||!engine.ready||workspaceBusy()||rangeBusy()||sliceBusy()||cloudLibrary?.writeBusy)return false;
  const raw=c.cloudSource||c.cloudRaw||{};
- // Samples retain their supported one-shot preview. Held ownership is only
- // available for instrument voices, never simulated by a global preview stop.
- if(c.type==='sample'||raw.kind==='sample'||raw.audioFileId||raw.audio_file_id){engine.preview(c,+key.dataset.pitch).catch(fail);key.classList.add('active');setTimeout(()=>key.classList.remove('active'),180);return true;}
+ // FL owns held sampler voices. A cloud-only sample keeps its one-shot preview.
+ if(!mirrorUi?.noteBinding(c)&&(c.type==='sample'||raw.kind==='sample'||raw.audioFileId||raw.audio_file_id)){engine.preview(c,+key.dataset.pitch).catch(fail);key.classList.add('active');setTimeout(()=>key.classList.remove('active'),180);return true;}
  const current=project,p=pattern(),notes=p.notes[c.id]||[],version=engine.loadVersion,scope=pianoViewScope(),keys=$('#piano-keys'),viewport=$('#piano-scroll'),scale=pianoBarWidth,rowHeight=pianoRowHeight,scroll={left:viewport.scrollLeft,top:viewport.scrollTop};
- const getScope=()=>({...fileImportScope(),patternId:pattern()?.id,channelId:channel()?.id,binding:engine.getInstrumentAudition().binding(c),selection:engine.selectedPattern??null});
+ const getScope=()=>({...fileImportScope(),patternId:pattern()?.id,channelId:channel()?.id,binding:mirrorUi?.noteBinding(c)??engine.getInstrumentAudition().binding(c),selection:engine.selectedPattern??null});
  try{getScope();}catch(error){toast(error.message);return false;}
  const valid=()=>pianoScope(current,p,c,notes,version)&&pianoViewScope()===scope&&pianoBarWidth===scale&&pianoRowHeight===rowHeight&&engine.ready&&!engine.loading&&!engine.applying&&viewport.scrollLeft===scroll.left&&viewport.scrollTop===scroll.top;
  let gesture=null,finished=false;const matches=sample=>sample?.pointerId==null||sample.pointerId===event.pointerId;
@@ -2536,7 +2538,7 @@ function pianoScrub(event){
  if(event.isPrimary===false||!pianoScrubRequest(event))return false;event.preventDefault();event.stopPropagation();activePianoCancel?.();activePlaylistCancel?.();activeRackCancel?.();
  if(engine.interacting||engine.loading||engine.applying||!engine.ready||workspaceBusy()||rangeBusy()||sliceBusy()||cloudLibrary?.writeBusy)return false;
  const current=project,p=pattern(),c=channel(),notes=p.notes[c.id]||[],version=engine.loadVersion,scope=pianoViewScope(),grid=$('#piano-grid'),viewport=$('#piano-scroll'),scale=pianoBarWidth,rowHeight=pianoRowHeight,rect=grid.getBoundingClientRect(),initialLeft=viewport.scrollLeft,noteId=event.target.closest?.('.piano-note[data-note]')?.dataset.note??null;
- const getScope=()=>({...fileImportScope(),patternId:pattern()?.id,channelId:channel()?.id,binding:engine.getInstrumentAudition().binding(c),selection:engine.selectedPattern??null});
+ const getScope=()=>({...fileImportScope(),patternId:pattern()?.id,channelId:channel()?.id,binding:mirrorUi?.noteBinding(c)??engine.getInstrumentAudition().binding(c),selection:engine.selectedPattern??null});
  try{getScope();}catch(error){const raw=c.cloudRaw||c.cloudSource||{},sample=raw.audioFileId||raw.audio_file_id;toast(sample?'This sample supports one-shot preview; held-note scrub needs sample voice controls. Use a piano key to preview it.':error.message);return false;}
  const marker=document.createElement('div');marker.className='piano-scrub-cursor';marker.setAttribute('aria-hidden','true');grid.append(marker);
  const nodes=new Map($$('.piano-note[data-note]').map(node=>[node.dataset.note,node])),valid=()=>pianoScope(current,p,c,notes,version)&&pianoViewScope()===scope&&pianoTool==='playback'&&pianoBarWidth===scale&&pianoRowHeight===rowHeight&&engine.ready&&!engine.loading&&!engine.applying;
@@ -2559,7 +2561,7 @@ function pianoScrub(event){
   physical=next;const beat=toBeat(next);if(beat!==lastBeat){moved=true;lastBeat=beat;scrub.move(beat);}auto?.update(next,{enabled:moved});
  };
  try{
-  scrub=new PianoScrubGesture({notes,getScope,isCurrent:valid,acquireNote:(pitch,velocity)=>engine.acquireInstrumentNote(c,pitch,velocity),onChange:paint,onError:error=>{if(pianoViewScope()===scope)toast(error.message);}});
+  scrub=new PianoScrubGesture({notes,getScope,isCurrent:valid,acquireNote:(pitch,velocity)=>mirrorUi?.noteVoice(c,pitch,velocity)||engine.acquireInstrumentNote(c,pitch,velocity),onChange:paint,onError:error=>{if(pianoViewScope()===scope)toast(error.message);}});
   auto=new PlaylistAutoScroll({viewport,pointerId:event.pointerId,getInsets:()=>({left:PIANO_KEY_WIDTH,top:PIANO_RULER_HEIGHT}),isValid:valid,onScroll:()=>sample(physical)});auto.update(event,{enabled:false});
   activePianoCancel=pianoScrubCancel=cancelGesture;engine.interacting=true;try{grid.setPointerCapture(event.pointerId);}catch{}
   grid.onpointermove=next=>{if(!matches(next))return;const samples=next.getCoalescedEvents?.()||[];for(const item of samples)sample(item);sample(next);};grid.onpointerup=next=>finish(false,next);grid.onpointercancel=grid.onlostpointercapture=next=>finish(true,next);
@@ -2587,8 +2589,8 @@ function pianoNotePreview(c,velocity=.8){
  const drop=()=>{clearTimeout(cap);cap=null;const held=lease;lease=null;try{held?.release();}catch(error){report(error);}};
  return{
   play(next){if(done||!Number.isInteger(next)||next<0||next>127||next===pitch)return;pitch=next;
-   if(sample){engine.preview(c,next).catch(report);return;}
-   drop();try{lease=engine.acquireInstrumentNote(c,next,level);since=performance.now();Promise.resolve(lease.ready).catch(report);cap=setTimeout(drop,PIANO_PREVIEW_MAX_MS);}catch(error){lease=null;report(error);}},
+   if(sample&&!mirrorUi?.noteBinding(c)){engine.preview(c,next).catch(report);return;}
+   drop();try{lease=mirrorUi?.noteVoice(c,next,level)||engine.acquireInstrumentNote(c,next,level);since=performance.now();Promise.resolve(lease.ready).catch(report);cap=setTimeout(drop,PIANO_PREVIEW_MAX_MS);}catch(error){lease=null;report(error);}},
   stop(){if(done)return;done=true;if(!lease)return;const wait=PIANO_PREVIEW_MIN_MS-(performance.now()-since);if(wait<=0)drop();else{clearTimeout(cap);cap=setTimeout(drop,wait);}},
  };
 }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {MirrorNotes} from './mirror-notes.js';
+import {installMirrorUi} from './mirror-ui.js';
 
 test('a new streamer hears no held notes, repeats or delayed key-ups from the old streamer',()=>{
  const packets=[],timers=new Set();
@@ -11,4 +12,17 @@ test('a new streamer hears no held notes, repeats or delayed key-ups from the ol
  assert.deepEqual(packets.at(-1).h,[]);assert.equal(timers.size,0);
  packets.length=0;notes.voice(2,64,.9);voice.release();
  assert.equal(packets.length,1);assert.equal(packets[0].e.length,1);assert.deepEqual(packets[0].h,[[2,64]]);
+});
+
+
+test('unbound FL rack rows and pattern sources audition their own FL channel without a cloud lane',()=>{
+ const calls=[],controller={canPlayNotes:true,noteChannel:{channel:9,name:'Other'},start:async()=>{},status:()=>({}),noteVoice(...args){calls.push(args);return {release(){}};}};
+ const ui=installMirrorUi({host:{dawRoom:{join(){},available:true}},getProjectId:()=>'p',getProject:()=>({dawView:{daw:'fl'}}),createController:()=>controller});
+ const sampler={name:'Clap',cloudSource:{rackId:'fl:0'}},unused={name:'Keys',binding:{kind:'fl-channel',channel:3}};
+ assert.deepEqual(ui.noteBinding(sampler),{channel:0,name:'Clap'});
+ ui.noteVoice(sampler,64,.7);ui.noteVoice(unused,60,.8);
+ assert.deepEqual(calls,[[0,64,.7,'Clap'],[3,60,.8,'Keys']]);
+ assert.equal(ui.noteVoice({name:'Unknown'},60,.5),null);
+ controller.canPlayNotes=false;
+ assert.equal(ui.noteBinding(unused),null);assert.equal(ui.noteVoice(sampler,64,.7),null);
 });

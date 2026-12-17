@@ -97,6 +97,17 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   playlistElement.addEventListener('keydown',event=>{if(['PageUp','PageDown','Home','End','ArrowLeft','ArrowRight'].includes(event.key))follow.local();});
   playlistElement.addEventListener('pointerdown',event=>{const el=event.currentTarget;if(el&&(event.offsetY>el.clientHeight||event.offsetX>el.clientWidth))follow.local();});
  }
+ // Live FL instruments do not need a separate cloud-engine lane. Their FL channel identifies
+ // both held voices and short previews, including a first step on an unused row.
+ function noteBinding(channel){
+  if(!controller?.canPlayNotes)return null;
+  const project=getProject(),patterns=project?.patterns;
+  const index=channel?.binding?.kind==='fl-channel'?channel.binding.channel:flChannelIndex(channel,patterns);
+  if(Number.isSafeInteger(index)&&index>=0)return {channel:index,name:flChannelName(channel,patterns)};
+  // Never send an unmapped FL instrument to somebody else's selected channel.
+  if(channel&&roomDawFor(project)==='fl')return null;
+  return controller.noteChannel??null;
+ }
  syncProject();
  return {
   syncProject,follow,
@@ -105,12 +116,11 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   localNavigation(){follow.local();},
   get drivesPlayhead(){return !!controller?.drivesPlayhead;},
   positionAt(at){return controller?.drivesPlayhead?controller.positionAt(at):null;},
+  noteBinding,
   /** A voice lease that plays `pitch` on the desktop member's FL channel, or null (Mozart plays it). */
   noteVoice(channel,pitch,velocity){
-   if(!controller?.canPlayNotes)return null;
-   const project=getProject(),index=flChannelIndex(channel,project?.patterns)??controller.noteChannel?.channel??null;
-   if(!Number.isSafeInteger(index))return null;
-   return controller.noteVoice(index,pitch,velocity,flChannelName(channel,project?.patterns)||controller.noteChannel?.name||null);
+   const target=noteBinding(channel);
+   return target?controller.noteVoice(target.channel,pitch,velocity,target.name):null;
   },
   /** Clicking an FL channel while mirroring opens its plug-in window in FL (streamed back as video). */
   openPlugin(channel){if(!controller?.canOpenWindows)return false;const index=flChannelIndex(channel,getProject()?.patterns);return Number.isSafeInteger(index)&&controller.openPlugin(index);},
