@@ -53,6 +53,23 @@ function paintPreview(canvas,region){
  }
 }
 
+// Timeline positions are project ticks. Audio bounds are source *frames*.
+// Keep the opposite edge sample-exact. Unknown or stretched media cannot
+// safely use the constant-tempo conversion.
+function trimAudio(value,edge,tick,ppq,bpm){
+ const {o,frames,sr,t,l}=value;
+ if(![o,frames,sr,t,l,ppq,tick].every(Number.isSafeInteger)||o<0||frames<=0||sr<=0||ppq<=0||
+    !Number.isFinite(bpm)||bpm<=0||value.bpm!=null&&Math.abs(value.bpm-bpm)>.0001)return null;
+ const perTick=sr*60/(bpm*ppq);
+ if(Math.abs(frames/perTick-l)>1)return null;
+ const left=edge==='left',cut=left?tick-t:t+l-tick;
+ if(cut<=0)return value;
+ if(l-cut<4)return null;
+ const removed=Math.round(cut*perTick);
+ if(removed<1||removed>=frames)return null;
+ return {...value,t:left?tick:t,l:l-cut,o:left?o+removed:o,frames:frames-removed};
+}
+
 export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,notice,openInspector,inspector,openSteps,openPiano,quantize,setMixerFilter}){
  const lanes=document.createElement('div');lanes.id='logic-native-lanes';cloud.after(lanes);
  let previousMixerFilter=null;
@@ -223,24 +240,68 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
   if(value.k!=='a'){
    const canvas=document.createElement('canvas');paintPreview(canvas,value);el.append(canvas);
   }
+  if(value.k==='a'){
+   el.title+=' · Drag a lower edge inward to trim · Option-click to split';
+   for(const edge of ['left','right']){
+    const handle=document.createElement('span');
+    handle.dataset.trim=edge;handle.title='Trim '+edge+' edge inward · Hold Option for free placement';
+    el.append(handle);
+   }
+  }
   el.ondblclick=()=>{if(value.k==='p'){selectedPattern=key;snapshot=null;refresh();openSteps();}else if(value.k==='m'){showMidi=key;snapshot=null;refresh();openPiano();}else openInspector(value.tr,key);};
   el.onpointerdown=e=>{
    if(e.button!==0)return;
    select(value.tr);
    if(!editable)return;
+   const edge=e.target.dataset.trim;
+   const split=value.k==='a'&&!edge&&e.altKey;
+   const live=getLive(),clock=live.positionAt();
+   if(value.split&&Date.now()/1000-value.split.sent<60)return notice('Waiting for Logic Pro to confirm the split.');
+   if((edge||split)&&clock?.playing!==false)return notice('Stop Logic Pro playback before editing audio edges.');
+   const scale=getView().scale;
+   if(split){
+    e.preventDefault();e.stopPropagation();
+    const tick=value.t+Math.round((e.clientX-el.getBoundingClientRect().left)*4*ppq/scale);
+    if(tick-value.t<4||value.t+value.l-tick<4)return notice('Split inside the audio region.');
+    const right=crypto.randomUUID().replaceAll('-','').slice(0,12);
+    if(live.state()[key]!==value||live.state()['lg/rg/'+right])return notice('The Logic region changed. Try again.');
+    if(send(key,{...value,split:{tick,right,sent:Date.now()/1000}})){
+     const controller=live.controller;
+     setTimeout(()=>{
+      if(getLive()?.controller===controller&&live.state()[key]?.split?.right===right)
+       notice('Logic Pro has not confirmed this split. Check the desktop before editing again.');
+     },3500);
+    }
+    return;
+   }
    drag=el;el.setPointerCapture(e.pointerId);
-   let tick=value.t;
+   const place=region=>{
+    el.style.left='calc(var(--bar) * '+(region.t/ppq/4)+')';
+    el.style.width='calc(var(--bar) * '+(region.l/ppq/4)+')';
+   };
+   let next=value;
    el.onpointermove=m=>{
-    if(drag!==el||Math.abs(m.clientX-e.clientX)<3)return;
-    const beat=Math.max(0,value.t/ppq+(m.clientX-e.clientX)*4/getView().scale);
-    tick=Math.round((m.altKey?beat:quantize(beat))*ppq);
-    el.style.left='calc(var(--bar) * '+(tick/ppq/4)+')';
+    if(drag!==el)return;
+    const dx=m.clientX-e.clientX;
+    if(Math.abs(dx)<3){next=value;place(value);return;}
+    const origin=edge==='right'?value.t+value.l:value.t;
+    const beat=Math.max(0,origin/ppq+dx*4/scale);
+    const tick=Math.round((m.altKey?beat:quantize(beat))*ppq);
+    next=edge?trimAudio(value,edge,tick,ppq,clock.bpm):{...value,t:tick};
+    place(next||value);
    };
    el.onpointerup=()=>{
-    if(tick!==value.t&&getLive().state()[key]===value)send(key,{...value,t:tick});
+    if(drag!==el||next===value)return;
+    if(!next)return notice('Trim inside unstretched audio with known source bounds.');
+    if(getLive().state()[key]!==value||edge&&live.positionAt()?.playing!==false)
+     return notice('Logic changed during this edit. Check the region and try again.');
+    if(next.t!==value.t||next.l!==value.l){
+     delete next.split;
+     send(key,next);
+    }
    };
    el.onlostpointercapture=()=>{
-    el.onpointermove=null;el.onpointerup=null;el.style.left='calc(var(--bar) * '+(value.t/ppq/4)+')';endDrag();
+    el.onpointermove=null;el.onpointerup=null;place(value);endDrag();
    };
   };
   row.grid.append(el);row.regions.set(key,{value,el});
