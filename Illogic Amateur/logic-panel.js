@@ -105,8 +105,8 @@ export function logicPanel({getLive,anchor,notice}){
    }
    return true;
   }
-  for(const {name,mix,regions,effects} of tracks){
-   const strip=make(content,'article');
+  for(const {id,name,mix,regions,effects} of tracks){
+   const strip=make(content,'article');strip.setAttribute('data-track-id',id);
    make(strip,'strong',name);
    const controls=make(strip,'div');
    for(const {key,field,value} of mix){
@@ -193,5 +193,8 @@ export function logicPanel({getLive,anchor,notice}){
   }
   content.scrollTop=scroll;content.scrollLeft=left;
  }
- return {refresh};
+ return {refresh,focus(id){
+  show(true);const target=Array.from(content.children).find(strip=>strip.dataset.trackId===id);
+  if(target)content.scrollTop=target.offsetTop-content.offsetTop;
+ }};
 }

@@ -1,0 +1,273 @@
+import {nativePiano} from './logic-native-piano.js';
+import {nativeMixer} from './logic-native-mixer.js';
+import {logicTracks,toggleLogicStep} from './logic-panel.js';
+import {logicTrackHeaderHtml} from './logic-shell.js';
+
+// Keep room UUIDs throughout. Display row numbers change as stacks open and
+// close, and a project imported from disk may have different lanes entirely.
+function trackTree(state){
+ const tracks=logicTracks(state);
+ for(const row of tracks){
+  const value=state['lg/tk/'+row.id];
+  row.kind=value.k;row.stack=value.stack===true;row.parent=value.parent;
+  row.collapsed=value.collapsed!==false;
+ }
+ // Older projects have no stack metadata. A terminal drum pattern with one
+ // consecutive, empty software instrument per row can still fold visually.
+ // This display hint never changes the track or region used for an edit.
+ if(!tracks.some(t=>t.stack||t.parent)){
+  for(const [i,track] of tracks.entries()){
+   const rows=track.regions.find(r=>r.value.k==='p')?.value.steps?.length;
+   if(!rows||rows<2||tracks.length!==i+1+rows||state['lg/mx/'+track.index+'/inst']!=='DMD')continue;
+   const children=tracks.slice(i+1);
+   if(!children.every((t,n)=>t.kind==='instrument'&&!t.regions.length&&t.index===track.index+n+1))continue;
+   track.stack=true;
+   for(const child of children)child.parent=track.id;
+  }
+ }
+ return tracks;
+}
+
+function paintPreview(canvas,region){
+ const ctx=canvas.getContext('2d');
+ const width=canvas.width=640,height=canvas.height=64;
+ if(region.k==='p'&&Array.isArray(region.steps)){
+  const rows=region.steps.slice(0,128),h=height/Math.min(12,rows.length||1);
+  for(const [y,bits] of rows.slice(0,12).entries()){
+   if(typeof bits!=='string'||!bits.length)continue;
+   const w=width/bits.length;
+   for(let x=0;x<bits.length;x++){
+    ctx.fillStyle=bits[x]==='1'?'#fff9ca':'#ffffff35';
+    ctx.fillRect(x*w+1,y*h,w-3,h*.66);
+   }
+  }
+ }else if(region.k==='m'&&Array.isArray(region.nt)){
+  ctx.fillStyle='#daf1c8';
+  for(const note of region.nt){
+   if(!Array.isArray(note))continue;
+   const [tick,length,pitch]=note;
+   ctx.fillRect(width*(tick-(region.so||0))/region.l,height*(1-pitch/128),Math.max(2,width*length/region.l),3);
+  }
+ }
+}
+
+export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,notice,openInspector,openSteps,openPiano,quantize,setMixerFilter}){
+ const lanes=document.createElement('div');lanes.id='logic-native-lanes';cloud.after(lanes);
+ let previousMixerFilter=null;
+ let saved=null,session=null,snapshot=null,selected=null,armed=null,editable=false,drag=null,frame=0;
+ const folds=new Map(),rows=new Map();
+ const piano=nativePiano({getLive,send,notice});
+ let showMidi=null;
+ const mixer=nativeMixer({write,send,setPan,select,openInspector,endDrag,beginDrag:el=>{drag=el;}});
+ const steps=document.createElement('div');steps.id='logic-native-steps';
+ document.querySelector('#rack-channels').before(steps);
+ let selectedPattern=null,previousPattern=null,previousNames='',pending=null;
+ function paintSteps(tracks){
+  const patterns=tracks.flatMap(t=>t.regions.filter(r=>r.value.k==='p'&&Array.isArray(r.value.steps)));
+  const pattern=patterns.find(r=>r.key===selectedPattern)||patterns[0];
+  const children=tracks.filter(t=>t.parent===pattern?.value.tr&&t.parent);
+  const names=JSON.stringify([editable,...children.map(t=>t.name)]);
+  if(pending&&pending.base!==pattern?.value)pending=null;
+  if(previousPattern===pattern?.value&&previousNames===names)return;
+  previousPattern=pattern?.value;previousNames=names;
+  const scroll=steps.scrollTop;steps.replaceChildren();
+  const heading=document.createElement('div');heading.className='native-step-title';
+  heading.textContent=pattern?.value.n||(!pattern?'Select a pattern region in Logic Pro.':'Pattern');
+  steps.append(heading);if(!pattern)return;
+  const {key,value}=pattern;
+  value.steps.slice(0,128).forEach((bits,i)=>{
+   if(typeof bits!=='string'||!/^[01]{1,128}$/.test(bits))return;
+   const row=document.createElement('div'),name=value.stepNames?.[i]||children[i]?.name?.split(' - ')[0]||'Row '+(i+1);
+   row.className='native-step-line';
+   const hue=/kick|bass/i.test(name)?317:/hat|ride|crash/i.test(name)?178:/snare|rim|clap/i.test(name)?35:231;
+   row.style.setProperty('--row-hue',hue);
+   const label=document.createElement('span');label.textContent=name;row.append(label);
+   [...bits].forEach((bit,j)=>{
+    const cell=document.createElement('button');cell.type='button';
+    cell.setAttribute('aria-label',name+' step '+(j+1));cell.setAttribute('aria-pressed',String(bit==='1'));
+    cell.disabled=!editable;
+    cell.onclick=()=>{
+     const current=getLive().state()[key];
+     if(current!==value){refresh();return;}
+     const next=toggleLogicStep(pending?.base===current?pending.value:current,i,j);
+     if(!next||!send(key,next))return;
+     const edit=pending={base:current,value:next};
+     cell.setAttribute('aria-pressed',String(next.steps[i][j]==='1'));
+     setTimeout(()=>{if(pending===edit){pending=null;previousPattern=null;snapshot=null;refresh();}},1500);
+    };
+    row.append(cell);
+   });
+   steps.append(row);
+  });
+  steps.scrollTop=scroll;
+ }
+ function send(key,value){
+  const live=getLive();
+  if(live?.controller!==session||!live.canEdit||!Object.hasOwn(live.state(),key)||!live.sendOps([[key,value]])){
+   notice('Logic Pro did not receive the change. Check editing access.');snapshot=null;refresh();
+   return false;
+  }
+  return true;
+ }
+ function select(id){
+  selected=id;mixer.highlight(id);
+  for(const [key,row] of rows)row.el.classList.toggle('logic-track-selected',key===id);
+ }
+ function valueOf(id,field){return getLive()?.state()['lg/mix/'+id+'/'+field];}
+ function write(id,field,value){return send('lg/mix/'+id+'/'+field,value);}
+ function setPan(knob,value){
+  const angle=Math.max(-1,Math.min(1,value)),units=Math.round(angle*(angle<0?64:63));
+  knob.style.setProperty('--pan-angle',angle*145+'deg');knob.setAttribute('aria-valuenow',units);knob.title='Pan '+units;
+ }
+ function makeRow(track){
+  const el=document.createElement('div');el.className='track-lane';el.dataset.logicTrack=track.id;
+  const grid=document.createElement('div');grid.className='lane-grid';
+  const row={el,grid,regions:new Map()};
+  grid.onpointerdown=e=>{
+   if(e.target!==grid||e.button!==0)return;
+   select(track.id);
+   const live=getLive();
+   if(live?.controller.canTransport&&live.positionAt()?.playing===false){
+    const beat=Math.max(0,(e.clientX-grid.getBoundingClientRect().left)*4/getView().scale);
+    live.transport('seek',e.altKey?beat:quantize(beat));
+   }
+  };
+  el.append(grid);
+  return row;
+ }
+ function header(row,track,index,folded){
+  const id=track.id,kind=track.stack||track.regions.some(r=>r.value.k==='p')?'pattern':track.kind;
+  const signature=JSON.stringify([track.name,kind,index,track.stack,track.parent,folded]);
+  if(row.signature===signature)return;
+  row.signature=signature;row.header?.remove();
+  row.el.insertAdjacentHTML('afterbegin',logicTrackHeaderHtml({track:index,name:track.name,kind}));
+  const label=row.header=row.el.firstElementChild;
+  label.removeAttribute('data-track');label.title=track.name;
+  label.onpointerdown=()=>select(id);
+  label.ondblclick=e=>{if(e.target.closest('.logic-track-name'))openInspector(id);};
+  if(track.stack){
+   const icon=label.querySelector('.logic-track-icon');
+   icon.dataset.folded=String(folded);icon.role='button';icon.tabIndex=0;
+   icon.title=folded?'Expand track stack':'Collapse track stack';
+   icon.setAttribute('aria-expanded',String(!folded));
+   icon.onclick=()=>{folds.set(id,!folded);snapshot=null;refresh();};
+   icon.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();icon.click();}};
+  }
+  const mute=row.mute=label.querySelector('.logic-track-m'),solo=row.solo=label.querySelector('.logic-track-s');
+  mute.onclick=()=>write(id,'mute',!valueOf(id,'mute'));
+  solo.onclick=()=>write(id,'solo',!valueOf(id,'solo'));
+  const volume=row.volume=label.querySelector('.logic-track-volume');
+  volume.min=0;volume.max=1;volume.step=.001;
+  volume.onpointerdown=e=>{drag=volume;volume.setPointerCapture(e.pointerId);};
+  volume.onlostpointercapture=endDrag;
+  volume.oninput=()=>write(id,'volume',Number(volume.value));
+  const pan=row.pan=label.querySelector('.logic-track-pan');
+  function change(value){
+   const v=Math.min(1,Math.max(-1,value));setPan(pan,v);write(id,'pan',v);
+  }
+  pan.onpointerdown=e=>{
+   if(e.button!==0||pan.tabIndex<0)return;
+   e.preventDefault();drag=pan;pan.setPointerCapture(e.pointerId);
+   const start=valueOf(id,'pan');
+   pan.onpointermove=m=>{if(drag===pan)change(start+(m.clientX-e.clientX+e.clientY-m.clientY)/90);};
+  };
+  pan.onlostpointercapture=()=>{pan.onpointermove=null;endDrag();};
+  pan.ondblclick=()=>{if(pan.tabIndex>=0)change(0);};
+  pan.onkeydown=e=>{
+   if(pan.tabIndex<0||!e.key.startsWith('Arrow'))return;
+   e.stopPropagation();e.preventDefault();change(valueOf(id,'pan')+(['ArrowRight','ArrowUp'].includes(e.key)?1:-1)/64);
+  };
+ }
+ function endDrag(){drag=null;snapshot=null;refresh();}
+ function region(row,{key,value},ppq){
+  if(row.regions.get(key)?.value===value&&row.ppq===ppq)return;
+  row.regions.get(key)?.el.remove();
+  const el=document.createElement('div');el.className='logic-live-region';el.dataset.kind=value.k;
+  el.classList.toggle('is-muted',value.m===true);
+  el.dataset.logicRegion=key;
+  el.style.left='calc(var(--bar) * '+(value.t/ppq/4)+')';
+  el.style.width='calc(var(--bar) * '+(value.l/ppq/4)+')';
+  const title=document.createElement('strong');title.textContent=value.n||value.fn||({a:'Audio',m:'MIDI',p:'Pattern'})[value.k];
+  el.title=title.textContent+' · Double-click to edit';el.append(title);
+  if(value.k!=='a'){
+   const canvas=document.createElement('canvas');paintPreview(canvas,value);el.append(canvas);
+  }
+  el.ondblclick=()=>{if(value.k==='p'){selectedPattern=key;snapshot=null;refresh();openSteps();}else if(value.k==='m'){showMidi=key;snapshot=null;refresh();openPiano();}else openInspector(value.tr,key);};
+  el.onpointerdown=e=>{
+   if(e.button!==0)return;
+   select(value.tr);
+   if(!editable)return;
+   drag=el;el.setPointerCapture(e.pointerId);
+   let tick=value.t;
+   el.onpointermove=m=>{
+    if(drag!==el||Math.abs(m.clientX-e.clientX)<3)return;
+    const beat=Math.max(0,value.t/ppq+(m.clientX-e.clientX)*4/getView().scale);
+    tick=Math.round((m.altKey?beat:quantize(beat))*ppq);
+    el.style.left='calc(var(--bar) * '+(tick/ppq/4)+')';
+   };
+   el.onpointerup=()=>{
+    if(tick!==value.t&&getLive().state()[key]===value)send(key,{...value,t:tick});
+   };
+   el.onlostpointercapture=()=>{
+    el.onpointermove=null;el.onpointerup=null;el.style.left='calc(var(--bar) * '+(value.t/ppq/4)+')';endDrag();
+   };
+  };
+  row.grid.append(el);row.regions.set(key,{value,el});
+ }
+ function update(){
+  frame=0;
+  const live=getLive();
+  if(session&&(!live?.connected||session!==live.controller)){
+   document.body.classList.remove('logic-native');lanes.replaceChildren();rows.clear();folds.clear();mixer.clear();piano.clear();showMidi=null;
+   drag=session=snapshot=selected=armed=selectedPattern=previousPattern=pending=null;steps.replaceChildren();
+   if(previousMixerFilter)setMixerFilter(previousMixerFilter);previousMixerFilter=null;
+   if(saved)setView(saved);saved=null;
+  }
+  if(!live?.connected||drag)return;
+  const state=live.state(),target=live.controller.noteChannel?.name||null;
+  if(snapshot===state&&target===armed&&editable===live.canEdit)return;
+  const tracks=trackTree(state);
+  if(!session){
+   if(!tracks.length)return;
+   saved=getView();session=live.controller;
+   previousMixerFilter=document.querySelector('#mixer').dataset.mixerFilter;
+   setMixerFilter('tracks');
+   document.body.classList.add('logic-native');
+   setView({scale:Math.max(48,(viewport.clientWidth-gutter)/4),rowHeight:52,scrollLeft:0,scrollTop:0});
+  }
+  snapshot=state;editable=live.canEdit;
+  if(armed!==target){armed=target;if(target)selected=target;}
+  const byId=new Map(tracks.map(t=>[t.id,t])),visible=new Set();
+  const folded=t=>t.stack&&(folds.get(t.id)??t.collapsed);
+  const ppq=state['lg/ppq']||live.positionAt()?.ppq||960;
+  for(const track of tracks){
+   const parent=byId.get(track.parent);
+   if(parent&&folded(parent))continue;
+   const {id}=track,index=visible.size;
+   visible.add(id);
+   const row=rows.get(id)||makeRow(track);rows.set(id,row);
+   if(lanes.children[index]!==row.el)lanes.insertBefore(row.el,lanes.children[index]||null);
+   header(row,track,index,folded(track));
+   const mix=Object.fromEntries(track.mix.map(m=>[m.field,m.value]));
+   row.mute.disabled=!editable||typeof mix.mute!=='boolean';row.solo.disabled=!editable||typeof mix.solo!=='boolean';
+   row.mute.classList.toggle('off',!!mix.mute);row.solo.classList.toggle('on',!!mix.solo);
+   row.mute.setAttribute('aria-pressed',String(!!mix.mute));row.solo.setAttribute('aria-pressed',String(!!mix.solo));
+   row.volume.disabled=!editable||!Number.isFinite(mix.volume);
+   row.volume.value=mix.volume??0;row.volume.title=mix.volume==null?'Volume unavailable':'Volume '+Math.round(mix.volume*100)+'%';
+   row.pan.tabIndex=editable&&Number.isFinite(mix.pan)?0:-1;row.pan.setAttribute('aria-disabled',String(row.pan.tabIndex<0));
+   setPan(row.pan,mix.pan??0);
+   row.el.classList.toggle('is-armed',armed===id);
+   const keys=new Set();
+   for(const item of track.regions){keys.add(item.key);region(row,item,ppq);}
+   row.ppq=ppq;
+   for(const [key,r] of row.regions)if(!keys.has(key)){r.el.remove();row.regions.delete(key);}
+  }
+  for(const [id,row] of rows)if(!visible.has(id)){row.el.remove();rows.delete(id);}
+  mixer.render(tracks,state,visible,editable);
+  select(visible.has(selected)?selected:tracks[0]?.id);
+  paintSteps(tracks);
+  piano.render(tracks,ppq,editable,showMidi);showMidi=null;
+ }
+ function refresh(){if(!frame)frame=requestAnimationFrame(update);}
+ return {refresh};
+}

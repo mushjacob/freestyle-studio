@@ -120,6 +120,7 @@ import {mountAudioEditor} from './logic-audio-editor.js';
 import {NoteTake,takeToRegionNotes,takeLengthBeats,paintTakeNotes,midiCountInPlan} from './logic-note-recorder.js';
 import {installLiveDaw} from './live-daw.js';
 import {logicClock,logicCycle,logicVoice,logicTempo,toggleLogic} from './logic-live.js';
+import {nativeTimeline} from './logic-native.js';
 import {logicPanel} from './logic-panel.js';
 import {freestyleHost} from './freestyle-host-transport.js';
 import {patternPlaybackAt} from './playback-view.js';
@@ -2255,7 +2256,7 @@ function syncMixerDock(){const win=$('#mixer');if(!win)return;const open=!win.cl
  * user's last Mixer resize is remembered); the editors get their own height back when it closes. */
 var editorHeightBeforeMixer=null;
 const MIXER_HEIGHT_KEY='illogic-mixer-height';
-function mixerDefaultHeight(){let saved=0;try{saved=Number(localStorage.getItem(MIXER_HEIGHT_KEY))||0;}catch{}const view=Number(innerHeight)||900,max=Math.max(240,view-200);return Math.round(Math.min(max,saved>0?saved:Math.max(560,view*.5)));}
+function mixerDefaultHeight(){if(liveDaw?.connected)return Math.round(Math.max(270,Math.min(420,innerHeight*.43)));let saved=0;try{saved=Number(localStorage.getItem(MIXER_HEIGHT_KEY))||0;}catch{}const view=Number(innerHeight)||900,max=Math.max(240,view-200);return Math.round(Math.min(max,saved>0?saved:Math.max(560,view*.5)));}
 function applyMixerHeight(open){
  const root=document.documentElement;
  if(open){if(editorHeightBeforeMixer==null)editorHeightBeforeMixer=root.style.getPropertyValue('--logic-editor-height')||'';root.style.setProperty('--logic-editor-height',`${mixerDefaultHeight()}px`);return;}
@@ -3115,7 +3116,7 @@ for(const id of ['rack','mixer','piano','playlist'])windows.register($('#'+id));
 // an explicit read request, while startup render/accept never starts one.
 for(const event of ['pointerdown','focusin'])document.addEventListener(event,e=>{if(e.target.closest?.('#mixer')&&!e.target.closest?.('input,button,.mixer-pan'))requestMixerInspection();},true);
 const activeEditor=()=>windows.focusedWindow?.id||null;
-const timelineViewport=new TimelineViewport({element:$('#arrangement-scroll'),getScale:()=>barWidth,setScale:value=>{barWidth=value;document.documentElement.style.setProperty('--bar',`${value}px`);},gutter:PLAYLIST_GUTTER,min:4,/* up to ~6 source frames per pixel at 120 BPM: single waveform cycles are visible in the Tracks area */max:16384,canZoom:()=>!engine.interacting,onZoom:()=>{lastTickKey='';renderTimelineGeometry();updateTick(engine.positionAt());}});
+const timelineViewport=new TimelineViewport({element:$('#arrangement-scroll'),getScale:()=>barWidth,setScale:value=>{barWidth=value;document.documentElement.style.setProperty('--bar',`${value}px`);},gutter:PLAYLIST_GUTTER,min:4,/* up to ~6 source frames per pixel at 120 BPM: single waveform cycles are visible in the Tracks area */max:16384,canZoom:()=>!engine.interacting,onZoom:()=>{lastTickKey='';renderTimelineGeometry();updateTick(liveClock()||engine.positionAt());}});
 playlistNavigator=new PlaylistNavigator({element:$('#playlist-navigator'),viewport:$('#arrangement-scroll'),getScale:()=>barWidth,setView:({scale,scrollLeft})=>{barWidth=scale;document.documentElement.style.setProperty('--bar',`${scale}px`);lastTickKey='';renderTimelineGeometry();$('#arrangement-scroll').scrollLeft=scrollLeft;updateTick(engine.positionAt());},getClips:allClips,getSelected:()=>playlistSelection.ids,gutter:PLAYLIST_GUTTER,canNavigate:()=>!engine.interacting});
 const pianoViewport=new TimelineViewport({element:$('#piano-scroll'),getScale:()=>pianoBarWidth,setScale:value=>{pianoBarWidth=value;document.documentElement.style.setProperty('--piano-bar',`${value}px`);renderPianoRuler();},gutter:PIANO_KEY_WIDTH,min:40,max:896,canZoom:()=>!engine.interacting,onZoom:()=>{lastTickKey='';updateTick(engine.positionAt());pianoNavigator?.refresh();}});
 pianoNavigator=attachPianoNavigator({element:$('#piano-navigator'),viewport:$('#piano-scroll'),getScale:()=>pianoBarWidth,setView:view=>pianoViewport.setView(view),getNotes:()=>pattern().notes?.[channel().id]||[],getSelected:()=>selectedNotes,canNavigate:()=>!engine.interacting});
@@ -3178,6 +3179,7 @@ $('#arrangement-scroll').addEventListener('contextmenu',event=>{if(tool==='zoom'
 // FL: the whole Playlist track header column never shows the browser menu; a playlist track name opens the track menu.
 $('#arrangement-scroll').addEventListener('contextmenu',event=>{const label=event.target.closest?.('.track-label'),gutter=!label&&!event.target.closest?.('.lane-grid,.clip,#timeline-ruler')&&event.clientX<$('#arrangement-scroll').getBoundingClientRect().left+PLAYLIST_GUTTER;if(!label&&!gutter)return;event.preventDefault();if(!label||label.classList.contains('automation-track-label')||!label.closest('#track-lanes > .track-lane'))return;event.stopPropagation();try{playlistTrackMenu(event,+label.dataset.track);}catch(error){fail(error);}});
 $('#arrangement-scroll').addEventListener('pointerdown',event=>{
+ if(event.target.closest('#logic-native-lanes'))return;
  if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.target.closest('.track-label,.clip-resize,.clip-trim-start')||!event.target.closest('#timeline-ruler,.lane-grid,.clip'))return;
  // Logic: only the ruler moves the playhead; clicking track space or automation lanes just (de)selects.
  if(!event.target.closest('#timeline-ruler')){
@@ -4670,16 +4672,21 @@ async function pauseForHiddenView(){
  try{setPlaylistCursor(engine.positionAt().beat);}catch{}$('#play').classList.remove('playing');$('#play').textContent='▶';$('#status-message').textContent='Paused';
 }
 const logicTracks=logicPanel({getLive:()=>liveDaw,anchor:$('.logic-titlebar .hint-display')||$('#play'),notice:toast});
+const nativeLogic=nativeTimeline({getLive:()=>liveDaw,viewport:$('#arrangement-scroll'),cloud:$('#track-lanes'),
+ getView:playlistView,setView:applyPlaylistView,gutter:PLAYLIST_GUTTER,notice:toast,
+ openInspector:id=>logicTracks.focus(id),openSteps:()=>showWindow('rack'),openPiano:()=>showWindow('piano'),quantize,setMixerFilter});
 liveDaw=installLiveDaw({
  host:freestyleHost(),monitor:engine.monitor,viewId:'illogic-amateur',roomDaw:'logic',
  getProjectId:()=>engine.projectId,onNotice:toast,anchor:$('.logic-titlebar .hint-display')||$('#play'),
- onChange:()=>logicTracks.refresh(),onOps:ops=>{
+ onChange:()=>{nativeLogic.refresh();logicTracks.refresh();},onOps:ops=>{
+  nativeLogic.refresh();
   logicTracks.refresh();
   if(liveTransport()&&project&&ops.some(([key])=>key==='lg/cy'||key==='lg/metronome')){
    const clock=liveClock();if(clock)updateTick(clock);
   }
  },
  onPosition:pos=>{
+  nativeLogic.refresh();
   if(!project||recordingActive()||midiTake)return;
   const tick=liveClock();
   if(!tick){engine.onTick(engine.positionAt());return;}
