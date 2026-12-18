@@ -43,7 +43,7 @@ select,input:not([type=range]),textarea {border-radius:2px}
 .brand-title {font-family:"Vegetable FL Condensed",Arial,sans-serif;font-size:12px;letter-spacing:1px;color:#bac4c7}
 .brand-title span {display:none}
 .brand-title b {font-weight:400}
-.cloud-button {font-family:"Vegetable FL Condensed",Arial,sans-serif;font-size:12px;height:29px;padding:0 8px;margin-left:7px}
+
 .second-row {padding:3px 6px;gap:4px;background:#535f67}
 .hint-display {width:267px;background:#3e4b53;border-color:#34424a;box-shadow:inset 0 1px 2px #24323c44;padding:2px 6px}
 .hint-display strong,.hint-display span {font-family:"Vegetable FL Condensed",Arial,sans-serif;font-size:11px;line-height:12px}
@@ -170,7 +170,7 @@ select,input:not([type=range]),textarea {border-radius:2px}
   #desktop {--fl-left-width:485px}
   .brand-title {display:none}
   .hint-display {width:221px}
-  .cloud-button {margin-left:auto}
+
   .mixer-window {width:930px}
 }
 @media(max-width:1050px) {

@@ -1,6 +1,6 @@
 /** Logic Library (Y): instrument patches for the selected software-instrument track.
  *
- * Transport: the same local `/api/call` route the Freestyle Cloud Engine panel uses
+ * Transport: the same local `/api/call` route as
  * (cloud-panel.js cloudCall → studio-api-bridge studioCompatibleRequest). server.py
  * plans `execute_pro_action {action, arguments}` through studio_api_adapter.PRO_ACTIONS,
  * so these reach the published Studio API engine actions (never an invented route):

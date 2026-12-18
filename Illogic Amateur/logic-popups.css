@@ -58,19 +58,19 @@
 .logic-plugin-menu-note{margin:6px 12px!important;color:var(--menu-dim)!important;font:12px var(--pop-font)}
 
 /* ================= Windows: dialogs, sheets, panels ================= */
-dialog.studio-dialog,dialog#cloud-panel.cloud-panel,dialog.vegetable-automation{padding:0!important;border:0!important;border-radius:10px!important;background:var(--win-bg)!important;color:var(--win-text)!important;font:13px/1.35 var(--pop-font)!important;box-shadow:0 0 0 .5px var(--win-edge),inset 0 0 0 1px var(--win-border),var(--win-shadow)!important;-webkit-font-smoothing:antialiased;max-width:calc(100vw - 16px)!important;max-height:calc(100vh - 20px)!important}
+dialog.studio-dialog,dialog.vegetable-automation{padding:0!important;border:0!important;border-radius:10px!important;background:var(--win-bg)!important;color:var(--win-text)!important;font:13px/1.35 var(--pop-font)!important;box-shadow:0 0 0 .5px var(--win-edge),inset 0 0 0 1px var(--win-border),var(--win-shadow)!important;-webkit-font-smoothing:antialiased;max-width:calc(100vw - 16px)!important;max-height:calc(100vh - 20px)!important}
 dialog.studio-dialog:not(.logic-plugin-window){overflow:hidden auto}
-dialog.studio-dialog::backdrop,dialog#cloud-panel.cloud-panel::backdrop,dialog.vegetable-automation::backdrop{background:var(--win-backdrop)!important;-webkit-backdrop-filter:none;backdrop-filter:none}
-dialog.studio-dialog[open]:not([data-modeless]),dialog#cloud-panel.cloud-panel[open],dialog.vegetable-automation[open]{animation:pop-sheet-in .16s cubic-bezier(.2,.8,.3,1)}
+dialog.studio-dialog::backdrop,dialog.vegetable-automation::backdrop{background:var(--win-backdrop)!important;-webkit-backdrop-filter:none;backdrop-filter:none}
+dialog.studio-dialog[open]:not([data-modeless]),dialog.vegetable-automation[open]{animation:pop-sheet-in .16s cubic-bezier(.2,.8,.3,1)}
 dialog.studio-dialog[open][data-modeless]{animation:pop-window-in .12s ease-out}
 @keyframes pop-sheet-in{from{opacity:0;transform:translateY(-10px) scale(.985)}to{opacity:1;transform:none}}
 @keyframes pop-window-in{from{opacity:0;transform:scale(.985)}to{opacity:1;transform:none}}
 /* Title bar: centred title, close button as the red window dot at the left. */
-dialog.studio-dialog>header,dialog.studio-dialog.mixer-tools>header,dialog#cloud-panel.cloud-panel>.cloud-title{box-sizing:border-box!important;position:sticky;top:0;z-index:3;display:flex!important;align-items:center!important;justify-content:center!important;height:28px!important;min-height:28px!important;padding:0 34px!important;gap:6px!important;border:0!important;border-bottom:1px solid var(--win-bar-line)!important;border-radius:10px 10px 0 0;background:var(--win-bar)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.1);color:var(--win-title)!important;font:600 13px/27px var(--pop-font)!important;letter-spacing:0!important;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:default}
-dialog.studio-dialog>header strong,dialog#cloud-panel.cloud-panel>.cloud-title strong{font:inherit!important;color:inherit!important}
-dialog.studio-dialog>header>button,dialog.studio-dialog.mixer-tools>header>.mix-close,dialog#cloud-panel.cloud-panel .cloud-title>#cloud-close{position:absolute!important;left:9px!important;right:auto!important;top:8px!important;width:12px!important;height:12px!important;min-height:12px!important;min-width:0!important;margin:0!important;padding:0!important;border:0!important;border-radius:50%!important;background:#ff5f57!important;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.25)!important;color:transparent!important;font:700 10px/12px var(--pop-font)!important;text-align:center!important;overflow:hidden;cursor:default!important;transition:filter .1s ease}
-dialog.studio-dialog>header>button:hover,dialog.studio-dialog.mixer-tools>header>.mix-close:hover,dialog#cloud-panel.cloud-panel .cloud-title>#cloud-close:hover{color:#6e0a06!important;background:#ff5f57!important}
-dialog.studio-dialog>header>button:active,dialog#cloud-panel.cloud-panel .cloud-title>#cloud-close:active{filter:brightness(.8)}
+dialog.studio-dialog>header,dialog.studio-dialog.mixer-tools>header{box-sizing:border-box!important;position:sticky;top:0;z-index:3;display:flex!important;align-items:center!important;justify-content:center!important;height:28px!important;min-height:28px!important;padding:0 34px!important;gap:6px!important;border:0!important;border-bottom:1px solid var(--win-bar-line)!important;border-radius:10px 10px 0 0;background:var(--win-bar)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.1);color:var(--win-title)!important;font:600 13px/27px var(--pop-font)!important;letter-spacing:0!important;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:default}
+dialog.studio-dialog>header strong{font:inherit!important;color:inherit!important}
+dialog.studio-dialog>header>button,dialog.studio-dialog.mixer-tools>header>.mix-close{position:absolute!important;left:9px!important;right:auto!important;top:8px!important;width:12px!important;height:12px!important;min-height:12px!important;min-width:0!important;margin:0!important;padding:0!important;border:0!important;border-radius:50%!important;background:#ff5f57!important;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.25)!important;color:transparent!important;font:700 10px/12px var(--pop-font)!important;text-align:center!important;overflow:hidden;cursor:default!important;transition:filter .1s ease}
+dialog.studio-dialog>header>button:hover,dialog.studio-dialog.mixer-tools>header>.mix-close:hover{color:#6e0a06!important;background:#ff5f57!important}
+dialog.studio-dialog>header>button:active{filter:brightness(.8)}
 dialog.studio-dialog>header>button:focus-visible{outline:2px solid var(--pop-focus)!important;outline-offset:1px}
 dialog.studio-dialog:not(.logic-plugin-window) .dialog-content{padding:16px 20px 18px!important;background:transparent;color:var(--win-text)}
 dialog.studio-dialog:not(.logic-plugin-window) .dialog-content p{margin:0 0 10px;font:12px/1.45 var(--pop-font)!important;color:var(--win-dim);overflow-wrap:anywhere}
@@ -151,6 +151,6 @@ dialog.studio-dialog.logic-eq-window>header>button{top:8px!important}
 
 @media (prefers-reduced-motion:reduce){
  #context-menu.context-menu.hidden{transition:none}
- dialog.studio-dialog[open],dialog#cloud-panel.cloud-panel[open],dialog.vegetable-automation[open]{animation:none!important}
+ dialog.studio-dialog[open],dialog.vegetable-automation[open]{animation:none!important}
  #toast{transition:opacity .01s!important}
 }

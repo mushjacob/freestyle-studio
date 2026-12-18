@@ -25,7 +25,7 @@ header.abl-control-bar .logic-titlebar .hint-display strong{color:#333!important
 header.abl-control-bar .logic-titlebar .hint-display strong::after{content:""!important}
 header.abl-control-bar .logic-titlebar .hint-display span{display:none!important}
 header.abl-control-bar .logic-titlebar .session-status{color:#333!important;font:10px var(--abl-font)!important}
-header.abl-control-bar .logic-titlebar .cloud-button{height:17px!important;min-height:17px!important;border-radius:0!important;background:var(--abl-panel2)!important;border:1px solid #777!important;color:#111!important;font:10.5px var(--abl-font)!important}
+
 
 /* ---- Control bar ---- */
 .abl-bar{height:var(--abl-bar)!important;display:flex;align-items:center;gap:10px;padding:0 6px!important;background:var(--abl-win);min-width:0}
