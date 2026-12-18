@@ -479,6 +479,10 @@ header.abl-control-bar .abl-bar #abl-session-record{color:#8c2a20!important}
 .als-column .als-strip{margin-top:auto;min-height:124px;border-top:2px solid #777}
 .als-session .als-controls,.als-mixer .als-controls{row-gap:8px}
 .als-slot-name{flex:1}
+#desktop.als-connected .als-surface .als-audio-slot{position:relative;height:100%;line-height:13px;padding-bottom:9px}
+.als-audio-slot>.als-wave{top:auto;bottom:1px;height:9px}
+.als-audio-preview{position:relative;flex:1 0 280px;min-height:64px;display:grid;place-items:center;border:1px solid #666}
+.als-audio-preview>.als-wave{top:0;height:100%}
 .als-detail{gap:6px;padding:6px}
 .als-device{flex:0 0 240px;background:#bebebe;border:1px solid #555;border-radius:6px;overflow:auto;padding:0 6px 6px}
 .als-device strong{display:block;position:sticky;top:0;background:#c6eff3;border-bottom:1px solid #777;margin:0 -6px 6px;padding:3px 6px;z-index:1}

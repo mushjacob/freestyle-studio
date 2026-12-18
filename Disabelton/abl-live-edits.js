@@ -9,15 +9,15 @@ const snap=(v,free)=>free?round(v):Math.round(v*4)/4;
 export function trimmed(clip,start,end,tempo){
  const {s,k,w,l,ls,le,sm}=clip;
  const result={...clip,s:round(start),e:round(end)};
+ const unit=k==='a'&&!w?60/tempo:1;
  if(l){
-  let marker=round(sm+start-s);
+  let marker=round(sm+(start-s)*unit);
   if(marker>=le&&le>ls){
    const a=Math.round(ls*10000),b=Math.round(le*10000);
    marker=(a+(Math.round(marker*10000)-a)%(b-a))/10000;
   }
   result.sm=marker;
  }else{
-  const unit=k==='a'&&!w?60/tempo:1;
   result.ls=result.sm=round(ls+(start-s)*unit);
   result.le=round(result.ls+(end-start)*unit);
  }

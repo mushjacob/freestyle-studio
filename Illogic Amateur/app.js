@@ -4681,7 +4681,21 @@ const logicTracks=logicPanel({getLive:()=>liveDaw,anchor:$('.logic-titlebar .hin
 const nativeLogic=nativeTimeline({getLive:()=>liveDaw,viewport:$('#arrangement-scroll'),cloud:$('#track-lanes'),
  getView:playlistView,setView:applyPlaylistView,gutter:PLAYLIST_GUTTER,notice:toast,
  inspector:logicTracks,openInspector:id=>logicTracks.focus(id),openSteps:()=>showWindow('rack'),openPiano:()=>showWindow('piano'),quantize,setMixerFilter});
+// All dock paths (X, toolbar, close button and editor switching) change hidden.
+// Remember incoming state before changing the DOM to avoid an outbound echo.
+const logicMixerDock=$('#mixer');
+let lastMixerVisible=!logicMixerDock.classList.contains('hidden');
+new MutationObserver(()=>{
+ const visible=!logicMixerDock.classList.contains('hidden');
+ if(visible===lastMixerVisible)return;
+ lastMixerVisible=visible;
+ liveDaw?.mixer(visible);
+}).observe(logicMixerDock,{attributes:true,attributeFilter:['class']});
 liveDaw=installLiveDaw({
+ onMixer:visible=>{
+  lastMixerVisible=visible;
+  if(visible!==!logicMixerDock.classList.contains('hidden'))toggleMixer(visible);
+ },
  host:freestyleHost(),monitor:engine.monitor,viewId:'illogic-amateur',roomDaw:'logic',
  getProjectId:()=>engine.projectId,onNotice:toast,anchor:$('.logic-titlebar .hint-display')||$('#play'),
  onChange:()=>{nativeLogic.refresh();logicTracks.refresh();},onOps:ops=>{

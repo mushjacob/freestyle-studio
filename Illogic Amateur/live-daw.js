@@ -6,7 +6,7 @@ import {desktopDawKind} from './daw-mirror.js';
 import {MirrorController,mirrorChipText,mirrorChipTitle} from './mirror-controller.js';
 
 export function installLiveDaw({host,monitor,viewId,roomDaw,getProjectId,onPosition=()=>{},onNotice=()=>{},
- onOps=()=>{},onChange=()=>{},anchor,document:doc=globalThis.document,
+ onOps=()=>{},onChange=()=>{},onMixer=()=>{},anchor,document:doc=globalThis.document,
  createController=options=>new MirrorController(options),log=(...args)=>console.warn('[live-daw]',...args)}={}){
  const room=host?.dawRoom,off=[];
  let shown=true,controller=null,project='',disposed=false,offOps=null;
@@ -37,6 +37,9 @@ export function installLiveDaw({host,monitor,viewId,roomDaw,getProjectId,onPosit
   }
   onChange(current()?status:{state:'none'});
  }
+ function followMixer(layout){
+  if(roomDaw==='logic'&&current()&&layout?.daw==='logic'&&typeof layout.mixerOpen==='boolean')onMixer(layout.mixerOpen);
+ }
  function reset(){
   cursors?.clear();
   call?.leave();
@@ -52,6 +55,7 @@ export function installLiveDaw({host,monitor,viewId,roomDaw,getProjectId,onPosit
   project=id;
   let next,logicTarget=null;next=createController({room,roomDaw,monitor,hostAudio,shown,log,
    onChange:()=>{if(next&&next===controller)paint();},
+   onLayout:layout=>{if(next===controller)followMixer(layout);},
    // Logic reuses channel zero across instruments. Retire the old packet
    // history before its redundant note events can reach a different track.
    onNoteChannel:channel=>{
@@ -81,7 +85,7 @@ export function installLiveDaw({host,monitor,viewId,roomDaw,getProjectId,onPosit
  }
  subscribe('view',id=>{
   shown=id===viewId;if(!shown)cursors?.clear();if(!shown)call?.leave();controller?.setShown(shown);
-  if(shown){syncProject();if(current())onOps([],{reset:true});}paint();
+  if(shown){syncProject();if(current()){onOps([],{reset:true});followMixer(controller.layout);}}paint();
  });
  subscribe('audio:muted',event=>{
   if(!controller)return;
@@ -100,6 +104,10 @@ export function installLiveDaw({host,monitor,viewId,roomDaw,getProjectId,onPosit
   get canEdit(){return this.connected&&!controller.viewer;},
   positionAt(at){return this.connected?controller.positionAt(at):null;},
   transport(action,beat){return this.connected&&controller.transport(action,beat);},
+  mixer(open){
+   return this.canEdit&&roomDaw==='logic'&&controller.layout?.daw==='logic'&&typeof open==='boolean'&&
+    controller.mirror.sendMessage({t:'logic-mixer',open});
+  },
   noteVoice(trackIndex,pitch,velocity,name){
    return this.canEdit&&controller.hello?.caps?.notes===true&&Number.isSafeInteger(trackIndex)&&trackIndex>=0?
     controller.noteVoice(trackIndex,pitch,velocity,name):null;

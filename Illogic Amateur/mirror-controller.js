@@ -134,6 +134,7 @@ export class MirrorController{
      if(this.pendingSeek!=null)this.restoreCursor();
      this.onNotice(m.message||'Playback unavailable',m);
     }
+    if(m.code==='logic_mixer_unavailable')this.onNotice(m.message||'Logic mixer unavailable',m);
     if(m.code==='window_unavailable')try{this.onNotice(WINDOW_UNAVAILABLE,m);}catch(error){this.log('onNotice failed',error);}
     return;
    default:return;
