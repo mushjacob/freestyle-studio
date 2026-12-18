@@ -3427,12 +3427,23 @@ function currentPlayClockRead(){if(playClockRead&&(playClockRead.scope!==playbac
 function playClockReadFeedback(message){const reading=currentPlayClockRead();return reading?reading.error||reading.message:message;}
 function paintTransportBusy(){const reading=currentPlayClockRead(),busy=modeSwitchPending||!!stopRequest,starting=!!(reading||engine.playAttempt)&&!busy,button=$('#play');button.disabled=busy;button.classList.toggle('starting',starting);if(starting)button.classList.remove('playing');button.setAttribute('aria-busy',String(busy||starting));button.title=reading&&!busy?'Reading playback state · click Play again to cancel':starting?'Starting playback · click to cancel':busy?'Updating playback…':!engine.previewing&&transportClockUnknown()?unknownPlaybackTitle:playButtonTitle;button.setAttribute('aria-label',button.title);$('#mode').disabled=modeSwitchPending;$('#mode').setAttribute('aria-busy',String(modeSwitchPending));paintRecordingButton();}
 function selectPlaybackMode(next){++transportUiVersion;mode=next;if(next==='pattern'&&!mirrorUi?.controller?.connected)engine.armPatternPreview?.('pat-mode-entry');$('#mode').classList.toggle('song',mode==='song');toast(mode==='song'?'Song mode · Playlist arrangement':'Pattern mode · selected pattern');}
+function syncNativePlaybackMode(){
+ if(!flTrackMuteLive())return;
+ const value=flLive.state()['tp/loop'];
+ if(value!==0&&value!==1)return;
+ const next=value===1?'song':'pattern';
+ if(mode!==next){++transportUiVersion;mode=next;}
+ $('#mode').classList.toggle('song',mode==='song');
+}
 async function switchPlaybackMode(){
  if(modeSwitchPending)return false;if(engine.loading){toast('Wait for the project to finish loading.');return false;}
  const next=mode==='pattern'?'song':'pattern',scope=playbackUiScope(),version=transportUiVersion,recorder=engine.recorder,active=engine.playing||engine.session.playing||engine.previewing||engine.playAttempt||engine.recordingContext||recorder.recording||['connecting','stopping'].includes(recorder.state),readUnknown=!active&&engine.ready&&transportClockUnknown();
  const mirror=mirrorUi?.controller;
  if(mirror?.connected){
   if(mirror.recording||mirror.pos?.playing&&!mirror.transport('stop'))return false;
+  if(flTrackMuteLive()&&Object.hasOwn(flLive.state(),'tp/loop')){
+   try{flLive.send([['tp/loop',next==='song'?1:0]]);}catch(error){fail(error);return false;}
+  }
   selectPlaybackMode(next);return true;
  }
  // Selecting an idle mode is local UI state. It must precede an immediate Play.
@@ -4585,7 +4596,7 @@ Object.assign(window.vegetableStudio,{rackSampleUpload,samplePlacement,patternLe
 // PROTOCOL_DAW_MIRROR.md: with a desktop member's FL Studio in the project's live room, this page hears it (WebRTC data
 // channel), follows its view, shows its plug-in windows, plays notes and records into it. Mozart otherwise.
 var flLive=null;
-try{flLive=installFlLive({getProjectId:()=>engine.projectId,getPairedAudioKeys:()=>flAudioTracked.synced&&flAudioTracked.projectId===engine.projectId?new Set([...[...flAudioTracked.map.values()].map(entry=>entry.key),...flServerPairedKeys()]):null,getRoom:()=>freestyleHost()?.dawRoom,getRawProject:()=>project?.cloud?.rawProject,isFlProject:()=>project?.cloud?.rawProject?.dawView?.daw==='fl',$,esc,menu,toast,fail,textDialog,uid,getBarWidth:()=>barWidth,getBeatsPerBar:()=>project?.beatsPerBar||4,getSnapBeats:()=>+$('#snap').value||0,getPlayheadBeat:()=>automationPlayheadBeat(),canEdit:()=>!!engine.ready,openEffectWindow:(track,slot)=>{if(!mirrorUi?.openEffect?.(track,slot))toast('The plug-in window opens when FL Studio is mirrored in this session.');},onRoomChange:()=>{syncPlaylistTrackLeds();try{flRoomSoloChanged();}catch{}try{flCursors?.sync();}catch{}if(flLive?.mixerTrack(currentMixerRow())!=null)renderEffects();},log:(name,data)=>{try{clientLog(String(name),data instanceof Error?{error:String(data.message)}:data||{});}catch{}}});flLive.sync();}catch(error){console.warn('[fl-live] unavailable:',error?.message||error);}
+try{flLive=installFlLive({getProjectId:()=>engine.projectId,getPairedAudioKeys:()=>flAudioTracked.synced&&flAudioTracked.projectId===engine.projectId?new Set([...[...flAudioTracked.map.values()].map(entry=>entry.key),...flServerPairedKeys()]):null,getRoom:()=>freestyleHost()?.dawRoom,getRawProject:()=>project?.cloud?.rawProject,isFlProject:()=>project?.cloud?.rawProject?.dawView?.daw==='fl',$,esc,menu,toast,fail,textDialog,uid,getBarWidth:()=>barWidth,getBeatsPerBar:()=>project?.beatsPerBar||4,getSnapBeats:()=>+$('#snap').value||0,getPlayheadBeat:()=>automationPlayheadBeat(),canEdit:()=>!!engine.ready,openEffectWindow:(track,slot)=>{if(!mirrorUi?.openEffect?.(track,slot))toast('The plug-in window opens when FL Studio is mirrored in this session.');},onRoomChange:()=>{syncPlaylistTrackLeds();syncNativePlaybackMode();try{flRoomSoloChanged();}catch{}try{flCursors?.sync();}catch{}if(flLive?.mixerTrack(currentMixerRow())!=null)renderEffects();},log:(name,data)=>{try{clientLog(String(name),data instanceof Error?{error:String(data.message)}:data||{});}catch{}}});flLive.sync();}catch(error){console.warn('[fl-live] unavailable:',error?.message||error);}
 // Cursor dots: where this page points goes to the session's other members as an FL window position, and theirs are
 // drawn over the Playlist, Piano roll, Channel Rack and Mixer (fl-cursors.js).
 var flCursors=null;
