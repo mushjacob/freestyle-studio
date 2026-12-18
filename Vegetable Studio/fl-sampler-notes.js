@@ -83,7 +83,13 @@ export function projectedSamplerId(before,saved,id){
  const a=dto(before),b=dto(saved);
  if(!a?.ppq||a.ppq!==b?.ppq)return null;
  const first=samplerNotes(a,a.ppq),latest=samplerNotes(b,b.ppq);
- const old=first?.notes.get(id),current=latest?.notes.get(id);
- if(!old||old.projected||!current?.projected||old.key!==current.key||!same(old.value,current.value))return null;
- return latest.events.get(id).id;
+ // Later gestures already use fl:<channel>:s-<id>. Both score maps are
+ // indexed by the original id. Match the full old id before accepting an
+ // alias, so a mismatched channel or a stale raw id cannot select a note.
+ if(typeof id!=='string')return null;
+ const key=id.replace(/^fl:\d+:s-/,'');
+ if(first?.events.get(key)?.id!==id)return null;
+ const old=first.notes.get(key),current=latest?.notes.get(key);
+ if(!old||!current?.projected||old.key!==current.key||!same(old.value,current.value))return null;
+ return latest.events.get(key).id;
 }
