@@ -2306,7 +2306,7 @@ function logicAutomationView(){
  return logicAutomation;
 }
 function paintLogicAutomation(){const host=$('#track-lanes');if(!host||!project)return;try{logicAutomationView().paint(host);}catch(error){clientLog('logic-automation-paint-error',{message:String(error?.message||error).slice(0,160)});}}
-function toggleAutomationView(force){const on=logicAutomationView().toggle(force);$('#playlist')?.classList.toggle('logic-automation-view',on);paintLogicAutomation();return on;}
+function toggleAutomationView(force){if(document.body.classList.contains('logic-native'))return nativeLogic.toggleAutomation(force);const on=logicAutomationView().toggle(force);$('#playlist')?.classList.toggle('logic-automation-view',on);paintLogicAutomation();return on;}
 function logicPluginParameterOptions(laneId){const out=[];for(const entry of logicPluginParams.values())if(entry.projectId===engine.projectId&&entry.laneId===laneId)out.push(...entry.options);return out;}
 function logicPluginParameterMenu(laneId,pick){
  const row=currentMixerModel().rows.find(item=>item.kind==='lane'&&item.id===laneId);if(!row)return[];
@@ -4394,7 +4394,7 @@ const menuItems={
   renameTrack:renameSelectedTrack,deleteTrack:()=>withSelectedTrack('Delete Track',deletePlaylistTrack),timing:()=>timingDialog.open(),
   goToPosition:()=>logicGoToPosition(),setLocators:rounded=>{const sel=allClips().filter(c=>playlistSelection.ids.has(c.id));if(!sel.length)return toast('Select regions to set the locators.');const start=Math.min(...sel.map(c=>c.start)),end=Math.max(...sel.map(c=>c.start+c.length));return playlistLoop.apply(rounded?{enabled:true,startBeat:Math.floor(start/4+1e-6)*4,endBeat:Math.max(4,Math.ceil(end/4-1e-6)*4)}:{enabled:true,startBeat:start,endBeat:end});},
   countIn:()=>{const countIn=logicRegionTools?.countIn,state=countIn?.state?.()||{enabled:false,bars:0,reason:'Count-in is unavailable.'};return{choices:COUNT_IN_BAR_CHOICES.map(bars=>({bars,checked:state.enabled&&state.bars===bars,disabled:!state.enabled||!!(engine.recorder?.recording||engine.recordingContext),title:state.reason||'',run:()=>{try{countIn.setBars(bars);toast(`Count-in: ${countInLabel(bars)}`);}catch(error){toast(error.message);}logicRegionTools?.paintCountIn?.();}}))};},
-  automationShown:()=>!!$('#playlist')?.classList.contains('logic-automation-view'),toggleAutomation:()=>toggleAutomationView(),addPlugin:()=>openSelectedMixerTools().catch(fail),
+  automationShown:()=>document.body.classList.contains('logic-native')?nativeLogic.automating:!!$('#playlist')?.classList.contains('logic-automation-view'),toggleAutomation:()=>toggleAutomationView(),addPlugin:()=>openSelectedMixerTools().catch(fail),
   pane:name=>!!logicShell?.state?.panes?.[name],togglePane:name=>logicShell?.togglePane(name),mixerVisible:()=>!!$('#mixer')&&!$('#mixer').classList.contains('hidden'),toggleMixer:()=>toggleMixer(),
   editorVisible:()=>['piano','rack','audio-editor'].some(id=>!!$('#'+id)&&!$('#'+id).classList.contains('hidden')),toggleEditor:()=>$('.logic-view-buttons [data-window="piano"]')?.click(),notePadReason:NOTE_PAD_UNAVAILABLE,fullScreen:()=>logicKeyCommand('full-screen'),
   pianoFocused:()=>activeEditor()==='piano',openMixer:()=>toggleMixer(true),openEditor:kind=>openEditorPane(kind),openTransform:()=>window.illogic.openHumanize(),

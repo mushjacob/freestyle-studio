@@ -301,3 +301,14 @@ body.logic-native #rack>.logic-step-header,body.logic-native #playlist>.logic-lo
 #logic-native-lanes .logic-live-region [data-trim]:hover{background:#003831}
 #logic-native-lanes .logic-live-region [data-trim=left]{left:0}
 #logic-native-lanes .logic-live-region [data-trim=right]{right:0}
+
+#logic-native-lanes.show-auto .logic-track-buttons{display:none}
+#logic-native-lanes .logic-native-picker{min-width:0;width:100%;height:20px;padding:0 3px;font:12px var(--lg-font);background:#232323;border:1px solid #181818;border-radius:4px;color:#ffda79}
+#logic-native-lanes .logic-native-curve{position:absolute;inset:5px 0;z-index:3;background:#171717a8;cursor:crosshair;touch-action:none}
+#logic-native-lanes .logic-native-curve svg{position:absolute;left:0;top:0;height:100%;overflow:visible;pointer-events:none;fill:none;stroke:var(--curve-color);stroke-width:1.5px}
+#logic-native-lanes .logic-native-curve button{position:absolute;transform:translate(-50%,-50%);border:1px solid #191919;background:var(--curve-color);border-radius:50%;width:10px;min-width:0;height:10px;min-height:0;padding:0;cursor:ns-resize;touch-action:none}
+#logic-native-lanes .logic-native-curve button:is(:hover,:focus-visible,:active){z-index:1;outline:2px solid #fff}
+#logic-native-lanes .logic-native-curve button span{position:absolute;left:14px;top:-5px;color:#fff;background:#181818;padding:2px 5px;white-space:nowrap;border-radius:3px;pointer-events:none}
+body:not(.logic-native) #playlist [data-logic-pane="automation"]{display:none!important}
+#playlist [data-logic-pane="automation"] svg{width:18px;height:18px}
+#playlist [data-logic-pane="automation"].lit{background:#1775be!important;color:white!important}
