@@ -509,3 +509,26 @@ body.abl-view-arrangement.abl-arr-mixer-open #desktop.als-connected>.als-mixer{d
 .als-envelope select,.als-device .als-edit input{color:#151515;background:#dedede}
 #desktop.als-connected .als-envelope button{border:1px solid #777;background:#ddd;padding:2px 5px}
 #desktop.als-connected .als-device .als-add-effect,.als-effect-picker{border:1px solid #777;background:#ddd;color:#151515;padding:3px;margin:4px 3px}
+
+/* Never let a long connection name collapse the tempo field. */
+body header.abl-control-bar .abl-bar .abl-bar-left .abl-bpm{
+ display:inline-flex!important;visibility:visible!important;flex:0 0 58px!important;min-width:58px!important;
+}
+body header.abl-control-bar .abl-bar .abl-bpm input#tempo{
+ display:block!important;visibility:visible!important;position:static!important;min-width:0!important;padding:0!important;opacity:1!important;
+}
+body header.abl-control-bar .abl-bar .abl-transport .mirror-chip{max-width:clamp(54px,8vw,122px)!important}
+@media(max-width:1250px){
+ body header.abl-control-bar .abl-bar #abl-link,
+ body header.abl-control-bar .abl-bar #abl-follow{display:none!important}
+}
+@media(max-width:1100px){
+ body header.abl-control-bar .abl-bar #abl-tap,
+ body header.abl-control-bar .abl-bar #abl-quantize,
+ body header.abl-control-bar .abl-bar .abl-loop-box{display:none!important}
+}
+.als-summary,body:has(#desktop.als-connected) .abl-status-bar :is(#project-summary,#abl-status-track){display:none!important}
+body:has(#desktop.als-connected) .abl-status-bar .als-summary{display:inline!important;color:#222}
+.als-labels{display:flex;overflow:hidden;flex:0 0 calc(100% - 230px)}
+.als-zoom{position:sticky;right:0;align-self:stretch;display:flex;align-items:center;gap:3px;flex:0 0 230px;padding:0 5px;background:#a5a5a5;border-left:2px solid #555}
+#desktop.als-connected .als-surface .als-zoom button{min-width:24px;padding:2px 7px;background:#bfbfbf;border:1px solid #777;text-align:center}

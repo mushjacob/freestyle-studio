@@ -18,7 +18,7 @@ export function projectLiveSet(state){
  const tracks=liveTracks(state).map((t,i)=>({...t,mx:'al/mx/'+t.id,clips:[],devices:[],
   color:color(state['al/mx/'+t.id+'/color'],t.kind==='M'?'#cfed32':palette[i%palette.length])}));
  const byId=new Map(tracks.map(t=>[t.id,t])),scenes=[],parameters=new Map();
- let end=64;
+ let end=0;
  for(const [key,value] of Object.entries(state)){
   if(!key.startsWith('al/')||value==null)continue;
   const [,type,id,part,name]=key.split('/');
@@ -67,6 +67,11 @@ export function installLiveSet({getLive,layout,notice}){
   // beside its host and share the same layout dimensions.
   mixer=mount('desktop','als-mixer');
  let currentClip=null,pending=false,source=null,follow=false,shape='',playhead=null,beatWidth=22,fields=[],selected=null,localClip=null;
+ const summary=el('span','als-summary');
+ document.getElementById('project-summary')?.after(summary);
+ let zoom=1;
+ const resize=new ResizeObserver(()=>{if(source)refresh();});
+ resize.observe(arrangement);
  function write(key,value){
   const live=getLive();
   if(live?.controller===source&&live?.sendOps([[key,value]]))return true;
@@ -133,21 +138,30 @@ export function installLiveSet({getLive,layout,notice}){
  function tick(t){
   if(!playhead||!Number.isFinite(t?.beat))return;
   const x=t.beat*beatWidth;playhead.style.transform='translateX('+x+'px)';
-  if(t.playing&&follow&&layout.currentView()==='arrangement'){
+  if((t.playing||t.beat===0)&&follow&&layout.currentView()==='arrangement'){
    const width=arrangement.clientWidth-230;
    if(width>0&&(x<arrangement.scrollLeft||x>arrangement.scrollLeft+width))arrangement.scrollLeft=Math.max(0,x-width*.22);
   }
  }
  function timeline({tracks,end},state){
   const bar=4*(state['al/sig']?.[0]||4)/(state['al/sig']?.[1]||4);
-  const bars=Math.min(8192,Math.ceil(end/bar)+4),grid=el('div','als-grid');
-  grid.style.width=(bars*bar*beatWidth+230)+'px';grid.style.setProperty('--bar',bar*beatWidth+'px');
+  const bars=Math.max(48,Math.ceil(end/bar)+4),grid=el('div','als-grid');
+  const available=Math.max(1,arrangement.clientWidth-231);
+  beatWidth=available/(bars*bar)*zoom;
+  const step=2**Math.max(0,Math.ceil(Math.log2(36/(bar*beatWidth))));
+  grid.style.width=(bars*bar*beatWidth+230)+'px';grid.style.setProperty('--bar',step*bar*beatWidth+'px');
   const ruler=el('div','als-ruler');
   const loop=state['al/loop'];
   if(Array.isArray(loop)&&loop[0]){
    const band=el('div','als-loop');band.style.left=loop[1]*beatWidth+'px';band.style.width=loop[2]*beatWidth+'px';ruler.append(band);
   }
-  for(let i=0;i<bars;i++)ruler.append(el('span','',i+1));
+  const labels=el('div','als-labels');
+  for(let i=0;i<bars;i+=step)labels.append(el('span','',i+1));
+  ruler.append(labels);
+  const scale=el('div','als-zoom');
+  const setZoom=next=>{zoom=Math.max(1,Math.min(128,next));refresh();};
+  scale.append(button('','−',()=>setZoom(zoom/2)),button('','Fit',()=>setZoom(1)),button('','+',()=>setZoom(zoom*2)));
+  scale.onclick=e=>e.stopPropagation();ruler.append(scale);
   const seek=e=>{if(getLive()?.canEdit)getLive().transport('seek',Math.max(0,(e.clientX-e.currentTarget.getBoundingClientRect().left)/beatWidth));};
   ruler.onclick=seek;grid.append(ruler);
   for(const track of tracks){
@@ -251,17 +265,28 @@ export function installLiveSet({getLive,layout,notice}){
  function render(){
   pending=false;const live=getLive(),state=live?.connected?live.state():{},model=projectLiveSet(state);
   const on=!!model.tracks.length;
-  root.classList.toggle('als-connected',on);
+  if(on!==root.classList.contains('als-connected')){
+   root.classList.toggle('als-connected',on);
+   layout.setLiveSet?.(on);
+   const status=document.getElementById('status-message');
+   if(status?.textContent==='Freestyle cloud project loaded'&&on)status.textContent='Connected to Ableton Live';
+   if(status?.textContent==='Connected to Ableton Live'&&!on)status.textContent='';
+  }
   if(!on){if(source)for(const node of [arrangement,session,mixer,detail])node.replaceChildren();
    source=null;shape='';fields=[];playhead=null;selected=null;localClip=null;return;}
-  if(source!==live.controller){source=live.controller;shape='';selected=null;localClip=null;}
+  const regular=model.tracks.filter(t=>t.kind!=='r'&&t.kind!=='M');
+  const count=(n,label)=>n+' '+label+(n===1?'':'s');
+  const info=[count(regular.length,'track'),count(regular.reduce((n,t)=>n+t.clips.length,0),'clip'),
+   count(model.tracks.reduce((n,t)=>n+t.devices.length,0),'device')].join(' · ');
+  if(summary.textContent!==info)summary.textContent=info;
+  if(source!==live.controller){zoom=1;arrangement.scrollLeft=0;source=live.controller;shape='';selected=null;localClip=null;}
   const view=state['al/view'],id=live.canEdit?view?.track||selected:selected||view?.track;
   follow=!!view?.follow;
   const track=model.tracks.find(t=>t.id===id)||model.tracks[0];
   const ref=live.canEdit?view?.clip:localClip?.session?[track.id,localClip.id]:localClip?.id;
   const clip=track.clips.find(c=>c.session?Array.isArray(ref)&&ref[0]===track.id&&ref[1]===c.id:c.id===ref);
   currentClip=clip;
-  const signature=JSON.stringify([model,track.id,clip?.key,layout.detailKind(),layout.currentView(),state['al/sig'],state['al/loop'],live.canEdit,
+  const signature=JSON.stringify([zoom,arrangement.clientWidth,model,track.id,clip?.key,layout.detailKind(),layout.currentView(),state['al/sig'],state['al/loop'],live.canEdit,
    Object.keys(state).filter(k=>k.startsWith('al/mx/')),
    clip?.session?Object.entries(state).filter(([key])=>key.startsWith(clip.key+'/e/')):null,
    model.tracks.map(t=>[state['al/play/'+t.id],t.devices.map(d=>[...d.params.keys()])])]);

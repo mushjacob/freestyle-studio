@@ -82,15 +82,18 @@ export function installLiveMixer({layout,anchor,tempo,notice,getLive}){
    }
   }
  }
+ let savedTempo;
  function refresh(){
   if(pending)return;pending=true;
   requestAnimationFrame(()=>{
    pending=false;const live=getLive();button.hidden=!live?.connected;
    if(button.hidden){
     source=null;previousView=null;
-    if(active){tempo.min='10';tempo.max='522';active=false;}
+    if(active){tempo.min='10';tempo.max='522';tempo.disabled=savedTempo.disabled;tempo.value=savedTempo.value;tempo.title=savedTempo.title;active=false;}
     if(!panel.hidden)toggle(false);return;
    }
+   if(!active)savedTempo={value:tempo.value,disabled:tempo.disabled,title:tempo.title};
+   tempo.disabled=!live.canEdit;tempo.title='Live tempo (BPM)';
    active=true;const state=live.state(),view=state['al/view'];
    tempo.min='20';tempo.max='999';
    if(Number.isFinite(state.tempo)&&document.activeElement!==tempo)tempo.value=state.tempo;
