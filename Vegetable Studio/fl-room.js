@@ -419,6 +419,23 @@ export function flRoomAudioClips(state){
  return clips.sort((a,b)=>a.track-b.track||a.start-b.start||a.id.localeCompare(b.id));
 }
 
+// The confirmed split is the only evidence that a new clip must be
+// created. Never infer a new native clip merely from an unmatched lane.
+export function flSliceOps(state,key,{before,left,childId},child,bpm){
+ const match=/^pl\/(\d+)\/[^/]+$/.exec(key),old=state[key];
+ if(!match||!int(old?.a)||!(bpm>0)||!/^[a-zA-Z0-9_-]{1,62}$/.test(childId))throw fail('Unavailable FL split source.');
+ const unit=flRoomPpq(state)*bpm/60,start=Math.round(before.start_ms*unit/1000);
+ const length=Math.round(before.duration_sec*unit),cut=Math.round(left.duration_sec*unit);
+ const offset=Math.round(before.audio_offset_sec*unit*100)/100;
+ if(cut<1||cut>=length||old.s!==start||Math.abs((old.ss??0)-offset)>=1||
+    Math.abs(old.l-length)>1&&Math.abs(old.l-cut)>1)throw fail('The FL source changed during the split.');
+ const ref=child.dawRef,childKey=ref?.daw==='fl'&&ref.key!==key?ref.key:`pl/${match[1]}/s-${childId}`;
+ if(typeof childKey!=='string'||!childKey.startsWith(`pl/${match[1]}/`)||childKey===key)throw fail('Invalid FL split target.');
+ const end=offset+cut,second={...old,s:start+cut,l:length-cut,ss:end,se:offset+length,m:child.clipMuted??old.m??false};
+ if(state[childKey]!=null&&(state[childKey].a!==old.a||state[childKey].s!==second.s))throw fail('FL split target is occupied.');
+ return [[key,{...old,l:cut,ss:offset,se:end}],[childKey,second]];
+}
+
 /** Paired audio clips. Freestyle pairs a Studio audio clip with FL's clip and says so on the clip card:
  * `dawRef = {daw: "fl", key: "pl/<T>/<id>", clipId, track: T, channel}`. FL Studio moves a clip to another Playlist
  * track by nulling `pl/<T>/<id>` and setting `pl/<T'>/<id>` with the same id, so the clip is on the track whose key
@@ -429,7 +446,14 @@ export function flPairedClipMoves(state,clips){
  const audio=value=>record(value)&&int(value.a)&&value.a>=0,byId=new Map(),moves=[];
  for(const [key,value]of Object.entries(state||{})){const m=/^pl\/(\d+)\/([^/]+)$/.exec(key);if(!m||!audio(value))continue;const row=Number(m[1]);if(row<1||row>500)continue;if(!byId.has(m[2]))byId.set(m[2],[]);byId.get(m[2]).push({key,track:row,channel:value.a});}
  for(const clip of Array.isArray(clips)?clips:[]){
-  const ref=clip?.dawRef;if(!record(ref)||ref.daw!=='fl'||typeof ref.key!=='string'||typeof clip.id!=='string')continue;
+  const ref=clip?.dawRef;
+  if(!ref&&typeof clip?.id==='string'){
+   // Restore the split child from its durable ID after a Studio refresh.
+   const entries=byId.get('s-'+clip.id);
+   if(entries?.length===1)moves.push({id:clip.id,...entries[0],split:true});
+   continue;
+  }
+  if(!record(ref)||ref.daw!=='fl'||typeof ref.key!=='string'||typeof clip.id!=='string')continue;
   const m=/^pl\/(\d+)\/([^/]+)$/.exec(ref.key);if(!m||audio(state?.[ref.key]))continue;
   const found=(byId.get(m[2])||[]).filter(entry=>!int(ref.channel)||entry.channel===ref.channel);
   if(found.length===1)moves.push({id:clip.id,key:found[0].key,track:found[0].track});

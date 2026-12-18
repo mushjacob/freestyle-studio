@@ -171,8 +171,9 @@ import {normalizeClipWaveform,clipWaveformRequest} from './clip-waveform.js';
 import {startEmbeddedStudio} from './freestyle-embed.js';
 import {setFlInsertMix,applyFlInsertAnswer} from './fl-insert-mix.js';
 import {installFlLive} from './fl-live-ui.js';
+import {cacheFlWave} from './fl-live-wave.js';
 import {flSamplerNoteOps,flSamplerRefresh} from './fl-sampler-notes.js';
-import {flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync,flPlacementOffsetTicks,flPairedClipMoves,flAudioClipTrackOps,flMutedTracks,flTrackMuteOps,flSoloTracks,flTrackSoloOps,flTrackAudible,flTrackName,flTrackNameOps,flChannelSolo,flChannelSoloExclusiveOps,flSoloChannels,flInsertSolo,flInsertSoloOps,flInsertSoloExclusiveOps,flSoloInserts} from './fl-room.js';
+import {flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync,flSliceOps,flPlacementOffsetTicks,flPairedClipMoves,flAudioClipTrackOps,flMutedTracks,flTrackMuteOps,flSoloTracks,flTrackSoloOps,flTrackAudible,flTrackName,flTrackNameOps,flChannelSolo,flChannelSoloExclusiveOps,flSoloChannels,flInsertSolo,flInsertSoloOps,flInsertSoloExclusiveOps,flSoloInserts} from './fl-room.js';
 import {flAudioDropOps,flDropRollbackOps,flMediaExtension,sha256Hex,publishFlMedia,uploadFlPairedAudio} from './fl-audio-drop.js';
 import {installFlCursors} from './fl-cursors.js';
 import {flPatternNumber,flPatternLabel} from './fl-playlist-rows.js';
@@ -615,7 +616,7 @@ async function sliceAudioClip(clip,beat){
  const entry={projectId:engine.projectId,revision:null,controller:new AudioSliceController({getProject:()=>project,getScope:fileImportScope,flush:()=>engine.flush(),cloudCall:(name,args,options)=>engine.session.call(name,args,options),refresh:(payload,context)=>payload?adoptClipBatchReceipt(payload,context,{read:()=>engine.session.refresh()}):engine.session.refresh(),onChange:()=>{document.body.classList.toggle('audio-slice-pending',audioSliceBusy());mixerView?.render();if(!audioSliceBusy())historyEditSettled();}})};
  audioSlices.push(entry);while(audioSlices.length>32&&!audioSlices[0].controller.busy)audioSlices.shift();
  const audioOwner=engine.patternHistory?.beginOwnedAudioChange?.();
- try{const state=await entry.controller.split({clipId:clip.id,beat});if(state.confirmed||state.applied)historyNewStep('audio');if(!state.detached&&state.confirmed){playlistSelection.sync(project);playlistSelection.select([state.plan.clipId,state.plan.childId]);selectedClip=state.plan.clipId;paintPlaylistSelection();}toast(state.status==='noop'?'The cursor does not leave two audible audio pieces.':state.confirmed?(state.receipt?.engine_reload_required?'Audio slice saved. The live engine still needs to reload it.':'Audio sliced in Freestyle.'):state.error||'Audio slice acknowledged. Reload audio slice state to confirm its timing.');return state;}
+ try{const state=await entry.controller.split({clipId:clip.id,beat});if(state.confirmed||state.applied)historyNewStep('audio');if(!state.detached&&state.confirmed){flPublishSlice(state.plan);playlistSelection.sync(project);playlistSelection.select([state.plan.clipId,state.plan.childId]);selectedClip=state.plan.clipId;paintPlaylistSelection();}toast(state.status==='noop'?'The cursor does not leave two audible audio pieces.':state.confirmed?(state.receipt?.engine_reload_required?'Audio slice saved. The live engine still needs to reload it.':'Audio sliced in Freestyle.'):state.error||'Audio slice acknowledged. Reload audio slice state to confirm its timing.');return state;}
  finally{engine.patternHistory?.endOwnedAudioChange?.(audioOwner);const state=entry.controller.snapshot();if(!state.detached&&(state.applied||state.needsInspection)&&entry.revision===null)entry.revision=++audioRangeRevision;}
 }
 async function undoAudioSlice(){
@@ -624,7 +625,7 @@ async function undoAudioSlice(){
 }
 async function redoAudioSlice(){
  const entry=audioSliceHistoryEntry('redo');if(workspaceBusy()||rangeBusy()||sliceBusy())throw new Error('Wait for the current cloud operation.');const before=entry?.controller.snapshot();if(!before?.canRedo)throw new Error(before?.redoUnavailableReason||'Reload the unchanged acknowledged audio Undo before redoing. An uncertain request cannot be repeated.');
- const audioOwner=engine.patternHistory?.beginOwnedAudioChange?.();let state;try{state=await entry.controller.redo();}finally{engine.patternHistory?.endOwnedAudioChange?.(audioOwner);}if(!state.detached){entry.revision=++audioRangeRevision;if(state.confirmed){playlistSelection.sync(project);playlistSelection.select([state.plan.clipId,state.plan.childId]);selectedClip=state.plan.clipId;paintPlaylistSelection();}}toast(state.confirmed?(state.receipt?.engine_reload_required?'Redo: Slice clip (saved; the live engine is resyncing)':'Redo: Slice clip'):state.error||'Audio Redo acknowledged. Reload its state to confirm.');return state;
+ const audioOwner=engine.patternHistory?.beginOwnedAudioChange?.();let state;try{state=await entry.controller.redo();}finally{engine.patternHistory?.endOwnedAudioChange?.(audioOwner);}if(!state.detached){entry.revision=++audioRangeRevision;if(state.confirmed){flPublishSlice(state.plan);playlistSelection.sync(project);playlistSelection.select([state.plan.clipId,state.plan.childId]);selectedClip=state.plan.clipId;paintPlaylistSelection();}}toast(state.confirmed?(state.receipt?.engine_reload_required?'Redo: Slice clip (saved; the live engine is resyncing)':'Redo: Slice clip'):state.error||'Audio Redo acknowledged. Reload its state to confirm.');return state;
 }
 async function reloadAudioSlice(){
  const entry=audioSliceEntry();if(workspaceBusy()||rangeBusy()||sliceBusy())throw new Error('Wait for the current cloud operation.');if(!entry)throw new Error('There is no retained audio slice to inspect.');const state=await entry.controller.reload();toast(state.uncertain?'Audio state reloaded. The previous slice remains uncertain and will not be retried.':'Audio slice state reloaded. No edit was repeated.');return state;
@@ -4496,7 +4497,7 @@ function fileImportScope(){return {projectId:engine.projectId,trackId:engine.ses
 function playlistDropLaneLabel(lane,track){if(isFlShapedProject()&&Number.isInteger(track))return playlistTrackName(track);return lane?lane.name||`Track ${track+1}`:'New audio lane';}
 /** FL Studio's live room takes edits from this page: an audio drop on Playlist row `row` goes to FL Studio. */
 function flDropLive(row){try{return isFlShapedProject()&&Number.isInteger(row)&&row>=0&&row<500&&!!flLive?.active&&flLive.room.joined&&flLive.room.canSend&&typeof freestyleHost()?.apiFetch==='function';}catch{return false;}}
-async function audioFileSeconds(bytes){const Context=window.OfflineAudioContext||window.webkitOfflineAudioContext;if(!Context)throw new Error('This browser cannot read the audio file’s length.');let decoded;try{decoded=await new Context(1,1,44100).decodeAudioData(bytes);}catch{throw new Error('The browser could not read this audio file. Drop a WAV, AIFF, FLAC, MP3 or OGG file.');}if(!(decoded.duration>0))throw new Error('The audio file is empty.');return decoded.duration;}
+async function audioFileSeconds(bytes,projectId,sha256){const Context=window.OfflineAudioContext||window.webkitOfflineAudioContext;if(!Context)throw new Error('This browser cannot read the audio file’s length.');let decoded;try{decoded=await new Context(1,1,44100).decodeAudioData(bytes);}catch{throw new Error('The browser could not read this audio file. Drop a WAV, AIFF, FLAC, MP3 or OGG file.');}if(!(decoded.duration>0))throw new Error('The audio file is empty.');cacheFlWave(projectId,sha256,decoded);return decoded.duration;}
 /** Audio files dropped on an FL Studio Playlist track while the live room is connected (fl-audio-drop.js). Each file
  * is put in the session's media, published as a new channel with its clip on the track under the pointer (later files
  * on the tracks below, as FL does), and saved as the Studio clip paired with that Playlist clip: FL's track shows it,
@@ -4505,7 +4506,7 @@ async function flDropAudioFiles(files,context,row,beat){
  const host=freestyleHost(),apiFetch=(path,init)=>host.apiFetch(path,init),projectId=engine.projectId,results=[];let unfetchable=0;
  for(const file of files){if(!flMediaExtension(file.name))throw new Error(`FL Studio cannot take ${file.name}. Drop a WAV, AIFF, FLAC, MP3, OGG or M4A file.`);if(!(file.size>0)||file.size>25*1024*1024)throw new Error('Choose audio files of at most 25 MB.');if(row+results.length+files.length>500)throw new Error('FL Studio’s Playlist has 500 tracks.');}
  for(let index=0;index<files.length;index++){
-  const file=files[index],ext=flMediaExtension(file.name),bytes=await file.arrayBuffer(),sha256=await sha256Hex(bytes),seconds=await audioFileSeconds(bytes.slice(0));context.assertCurrent();
+  const file=files[index],ext=flMediaExtension(file.name),bytes=await file.arrayBuffer(),sha256=await sha256Hex(bytes),seconds=await audioFileSeconds(bytes.slice(0),projectId,sha256);context.assertCurrent();
   const media=await publishFlMedia({apiFetch,projectId,file,sha256,ext});context.assertCurrent();if(media.state!=='stored')unfetchable++;
   if(!flDropLive(row))throw new Error('FL Studio’s live room disconnected. Drop the file again.');
   context.beginWrite();
@@ -4622,7 +4623,7 @@ Object.assign(window.vegetableStudio,{rackSampleUpload,samplePlacement,patternLe
 // PROTOCOL_DAW_MIRROR.md: with a desktop member's FL Studio in the project's live room, this page hears it (WebRTC data
 // channel), follows its view, shows its plug-in windows, plays notes and records into it. Mozart otherwise.
 var flLive=null;
-try{flLive=installFlLive({getProjectId:()=>engine.projectId,getPairedAudioKeys:()=>flAudioTracked.synced&&flAudioTracked.projectId===engine.projectId?new Set([...[...flAudioTracked.map.values()].map(entry=>entry.key),...flServerPairedKeys()]):null,getRoom:()=>freestyleHost()?.dawRoom,getRawProject:()=>project?.cloud?.rawProject,isFlProject:()=>project?.cloud?.rawProject?.dawView?.daw==='fl',$,esc,menu,toast,fail,textDialog,uid,getBarWidth:()=>barWidth,getBeatsPerBar:()=>project?.beatsPerBar||4,getSnapBeats:()=>+$('#snap').value||0,getPlayheadBeat:()=>automationPlayheadBeat(),canEdit:()=>!!engine.ready,openEffectWindow:(track,slot)=>{if(!mirrorUi?.openEffect?.(track,slot))toast('The plug-in window opens when FL Studio is mirrored in this session.');},onRoomChange:()=>{syncPlaylistTrackLeds();syncNativePlaybackMode();try{flRoomSoloChanged();}catch{}try{flCursors?.sync();}catch{}if(flLive?.mixerTrack(currentMixerRow())!=null)renderEffects();},log:(name,data)=>{try{clientLog(String(name),data instanceof Error?{error:String(data.message)}:data||{});}catch{}}});flLive.sync();}catch(error){console.warn('[fl-live] unavailable:',error?.message||error);}
+try{flLive=installFlLive({getHost:freestyleHost,getBpm:()=>Number(project.bpm)||120,getProjectId:()=>engine.projectId,getPairedAudioKeys:()=>flAudioTracked.synced&&flAudioTracked.projectId===engine.projectId?new Set([...[...flAudioTracked.map.values()].map(entry=>entry.key),...flServerPairedKeys()]):null,getRoom:()=>freestyleHost()?.dawRoom,getRawProject:()=>project?.cloud?.rawProject,isFlProject:()=>project?.cloud?.rawProject?.dawView?.daw==='fl',$,esc,menu,toast,fail,textDialog,uid,getBarWidth:()=>barWidth,getBeatsPerBar:()=>project?.beatsPerBar||4,getSnapBeats:()=>+$('#snap').value||0,getPlayheadBeat:()=>automationPlayheadBeat(),canEdit:()=>!!engine.ready,openEffectWindow:(track,slot)=>{if(!mirrorUi?.openEffect?.(track,slot))toast('The plug-in window opens when FL Studio is mirrored in this session.');},onRoomChange:()=>{syncPlaylistTrackLeds();syncNativePlaybackMode();try{flRoomSoloChanged();}catch{}try{flCursors?.sync();}catch{}if(flLive?.mixerTrack(currentMixerRow())!=null)renderEffects();},log:(name,data)=>{try{clientLog(String(name),data instanceof Error?{error:String(data.message)}:data||{});}catch{}}});flLive.sync();}catch(error){console.warn('[fl-live] unavailable:',error?.message||error);}
 // Cursor dots: where this page points goes to the session's other members as an FL window position, and theirs are
 // drawn over the Playlist, Piano roll, Channel Rack and Mixer (fl-cursors.js).
 var flCursors=null;
@@ -4641,7 +4642,7 @@ let flAudioTracked={projectId:null,map:new Map()},flAudioTimer=null;const flAudi
 function flSavedAudioClips(){
  const raw=project?.cloud?.rawProject;if(!raw||!Array.isArray(raw.clips)||!Array.isArray(raw.lanes))return null;
  const lanes=new Map(raw.lanes.map(lane=>[lane.id,lane])),rows=new Map((project.audioClips||[]).map(clip=>[clip.cloudId,clip.track]));
- return raw.clips.map(clip=>{const channel=lanes.get(clip.laneId)?.dawRef?.channel,row=rows.get(clip.id);return{id:clip.id,channel,track:Number.isSafeInteger(row)?row+1:null,startMs:clip.startMs,durationSec:clip.durationSec,offsetSec:clip.audioOffsetSec??0,muted:clip.clipMuted===true};});
+ return raw.clips.map(clip=>{const channel=lanes.get(clip.laneId)?.dawRef?.channel,row=rows.get(clip.id);return{id:clip.id,channel,track:Number.isSafeInteger(row)?row+1:null,startMs:clip.startMs,durationSec:clip.durationSec,offsetSec:clip.audioOffsetSec??clip.effects?.timing?.audioOffsetSec??0,muted:clip.clipMuted===true};});
 }
 // The room keys of the clips Freestyle paired itself (`dawRef.key`), and the same keys as the room has them now.
 function flServerPairedKeys(){
@@ -4672,8 +4673,27 @@ function flMovePairedClips(results,moved){
   if(engine.session.projectFlClipRefs(moves)&&engine.project!==engine.session.project&&!engine.pending&&!engine.inFlight)engine.accept(engine.session.project);
  }catch(error){clientLog('fl-audio-clip-track-move-failed',{code:error?.code??null});toast(error?.message||'FL Studio’s live room did not take the move.');}
 }
+// A receipt creates a cloud child, but does not necessarily pair it with
+// FL. Send both windows together before ordinary trim reconciliation.
+function flPublishSlice(plan){
+ if(!flLive?.active||!flLive.room.joined||!flLive.room.canSend||engine.projectId!==project.cloud?.projectId)return;
+ const clips=project.cloud.rawProject?.clips;
+ if(!Array.isArray(clips))return;
+ const parent=clips.find(c=>c.id===plan.clipId),child=clips.find(c=>c.id===plan.childId);
+ if(!parent||!child||parent.laneId!==child.laneId)return;
+ const reference=parent.dawRef||(flAudioTracked.projectId===engine.projectId&&flAudioTracked.map.get(plan.clipId));
+ const key=reference?.key;
+ if(!key)return;
+ try{
+  const room=flLive.state();
+  if(room[key]?.a!==reference.channel)throw new Error('FL clip channel changed.');
+  const ops=flSliceOps(room,key,plan,child,project.bpm);
+  if(ops.length)flLive.send(ops);
+  flQueueAudioClips();
+ }catch(error){clientLog('fl-slice-failed',{error:String(error.message).slice(0,160)});toast('Slice saved in Freestyle. Check both halves in FL Studio.');}
+}
 function flSyncAudioClips(){
- flAudioTimer=null;if(!flLive?.active||!flLive.room.joined||!engine.projectId||project?.cloud?.projectId!==engine.projectId)return;if(engine.pending||engine.inFlight||engine.interacting||engine.applying||engine.loading){flQueueAudioClips();return;}
+ flAudioTimer=null;if(!flLive?.active||!flLive.room.joined||!engine.projectId||project?.cloud?.projectId!==engine.projectId)return;if(audioSliceBusy()||engine.pending||engine.inFlight||engine.interacting||engine.applying||engine.loading){flQueueAudioClips();return;}
  if(flFollowPairedClips())return; // the project was drawn again, which queues this once more
  const clips=flSavedAudioClips();if(!clips)return;if(flAudioTracked.projectId!==engine.projectId)flAudioTracked={projectId:engine.projectId,map:new Map()};
  const result=flAudioClipSync(flLive.state(),flAudioTracked.map,clips,{bpm:Number(project.bpm)||120}),firstSync=!flAudioTracked.synced,pairsBefore=flAudioTracked.map.size;flAudioTracked.map=result.tracked;flAudioTracked.synced=true;if(firstSync||pairsBefore!==result.tracked.size)try{flLive.paintAutomation();}catch{}

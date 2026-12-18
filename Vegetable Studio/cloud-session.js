@@ -699,7 +699,12 @@ export class CloudSession extends EventTarget {
     const raw=this.rawProject,state=this.rawState||{};if(this.closed||!raw||raw.id!==this.projectId||!Array.isArray(raw.clips)||!Array.isArray(moves))return false;
     const wanted=new Map(moves.filter(move=>move&&typeof move.id==='string'&&typeof move.key==='string'&&Number.isSafeInteger(move.track)&&move.track>=1).map(move=>[move.id,move]));let changed=false;
     const clips=raw.clips.map(clip=>{
-      const move=wanted.get(clip?.id),ref=clip?.dawRef;if(!move||!ref||typeof ref!=='object'||ref.daw!=='fl')return clip;
+      const move=wanted.get(clip?.id);
+      if(!move)return clip;
+      if(move.split&&!clip.dawRef&&raw.lanes?.some(lane=>lane.id===clip.laneId&&lane.dawRef?.channel===move.channel)){
+        changed=true;return {...clip,dawRef:{daw:'fl',key:move.key,clipId:move.key.split('/')[2],channel:move.channel,track:move.track}};
+      }
+      const ref=clip.dawRef;if(!ref||typeof ref!=='object'||ref.daw!=='fl')return clip;
       const startMs=knownNumber(move.startMs)&&move.startMs>=0?Number(move.startMs):clip.startMs;if(ref.key===move.key&&ref.track===move.track&&startMs===clip.startMs)return clip;
       changed=true;return {...clip,startMs,dawRef:{...ref,key:move.key,track:move.track}};
     });
