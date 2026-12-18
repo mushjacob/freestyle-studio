@@ -1,3 +1,4 @@
+import {cacheUploadedWave,paintLiveWave} from './abl-live-wave.js';
 import {freestyleHost} from './freestyle-host-transport.js';
 import {bindNativeAudioDrop,pickNativeAudio} from './native-audio-drop.js';
 // Render the connected Set directly from the Live bridge. Never write a synthetic
@@ -118,7 +119,7 @@ export function installLiveSet({getLive,layout,notice}){
   else notice('Live could not add a MIDI clip.');
  }
  function audioOptions(track,beatAt){
-  return {getLive,trackId:track.id,daw:'ableton',getHost:freestyleHost,beatAt,notice};
+  return {getLive,trackId:track.id,daw:'ableton',getHost:freestyleHost,beatAt,notice,onMedia:cacheUploadedWave};
  }
  function strip(track,state){
   const box=el('div','als-strip');box.style.setProperty('--track',track.color);
@@ -190,6 +191,7 @@ export function installLiveSet({getLive,layout,notice}){
     }else block.append(el('span','als-caption',clip.k==='a'?(clip.w?'Audio · Warp':'Audio'):'MIDI'));
     attachClipGesture({block,clip,getLive,beatWidth,notice,select:()=>select(track,clip)});
     lane.append(block);
+    if(clip.k==='a')paintLiveWave(block,clip,state.tempo??getLive()?.positionAt()?.bpm,freestyleHost()).catch(()=>{});
    }
   }
   playhead=el('div','als-cursor');grid.append(playhead);arrangement.replaceChildren(grid);
@@ -286,7 +288,7 @@ export function installLiveSet({getLive,layout,notice}){
   const ref=live.canEdit?view?.clip:localClip?.session?[track.id,localClip.id]:localClip?.id;
   const clip=track.clips.find(c=>c.session?Array.isArray(ref)&&ref[0]===track.id&&ref[1]===c.id:c.id===ref);
   currentClip=clip;
-  const signature=JSON.stringify([zoom,arrangement.clientWidth,model,track.id,clip?.key,layout.detailKind(),layout.currentView(),state['al/sig'],state['al/loop'],live.canEdit,
+  const signature=JSON.stringify([zoom,arrangement.clientWidth,state.tempo,model,track.id,clip?.key,layout.detailKind(),layout.currentView(),state['al/sig'],state['al/loop'],live.canEdit,
    Object.keys(state).filter(k=>k.startsWith('al/mx/')),
    clip?.session?Object.entries(state).filter(([key])=>key.startsWith(clip.key+'/e/')):null,
    model.tracks.map(t=>[state['al/play/'+t.id],t.devices.map(d=>[...d.params.keys()])])]);

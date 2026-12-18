@@ -127,7 +127,7 @@ function capture({getLive,getHost,trackId,daw,beatAt},event){
  };
 }
 
-async function insert(file,check,notice){
+async function insert(file,check,notice,onMedia){
  const {live,host,projectId,daw}=check();
  if(busy.has(live))throw fail('Wait for the current audio upload to finish.');
  busy.add(live);
@@ -142,6 +142,7 @@ async function insert(file,check,notice){
   const result=await publishMedia({apiFetch:(...args)=>{check();return host.apiFetch(...args);},projectId,...media});
   if(result.state!=='stored')throw fail('The project could not verify this audio upload ('+result.reason+'). No clip was added.');
   const op=clipOp({...check(media),id});
+  onMedia?.(projectId,media);
   if(!live.sendOps([op]))throw fail('The desktop connection closed before the clip could be sent.');
   notice('Audio sent to '+(daw==='logic'?'Logic Pro':'Live')+'.');
  }finally{busy.delete(live);}
@@ -152,7 +153,7 @@ export function pickNativeAudio(options){
  try{
   const check=capture(options);check();
   const input=document.createElement('input');input.type='file';input.accept=extensions;
-  input.onchange=()=>{if(input.files?.length)insert(input.files[0],check,notice).catch(error=>notice(error.message));};
+  input.onchange=()=>{if(input.files?.length)insert(input.files[0],check,notice,options.onMedia).catch(error=>notice(error.message));};
   input.click();
  }catch(error){notice(error.message);}
 }
@@ -165,7 +166,7 @@ export function bindNativeAudioDrop(lane,options){
   if(event.type!=='drop'){event.dataTransfer.dropEffect='copy';return;}
   const files=event.dataTransfer.files,{notice}=options;
   if(files.length!==1)return notice('Drop one audio file at a time.');
-  try{insert(files[0],capture(options,event),notice).catch(error=>notice(error.message));}
+  try{insert(files[0],capture(options,event),notice,options.onMedia).catch(error=>notice(error.message));}
   catch(error){notice(error.message);}
  };
  for(const name of ['dragenter','dragover','drop'])lane.addEventListener(name,receive);

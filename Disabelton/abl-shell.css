@@ -532,3 +532,4 @@ body:has(#desktop.als-connected) .abl-status-bar .als-summary{display:inline!imp
 .als-labels{display:flex;overflow:hidden;flex:0 0 calc(100% - 230px)}
 .als-zoom{position:sticky;right:0;align-self:stretch;display:flex;align-items:center;gap:3px;flex:0 0 230px;padding:0 5px;background:#a5a5a5;border-left:2px solid #555}
 #desktop.als-connected .als-surface .als-zoom button{min-width:24px;padding:2px 7px;background:#bfbfbf;border:1px solid #777;text-align:center}
+.als-wave{position:absolute;left:0;top:17px;width:100%;height:calc(100% - 18px);pointer-events:none}
