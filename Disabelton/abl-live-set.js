@@ -214,7 +214,13 @@ export function installLiveSet({getLive,layout,notice}){
       const key='al/play/'+track.id;write(key,getLive().state()[key]===scene.id?-1:scene.id);
      });
      launch.disabled=!getLive().canEdit;launch.title='Launch or stop '+clip.name;
-     slot.append(launch,button('als-slot-name',clip.name,()=>select(track,clip)));
+     const name=button('als-slot-name',clip.name,()=>select(track,clip));
+     slot.append(launch,name);
+     if(clip.k==='a'&&layout.currentView()==='session'){
+      name.classList.add('als-audio-slot');name.title=clip.name;
+      name.append(el('span','als-caption'));
+      paintLiveWave(name,clip,state.tempo,freestyleHost()).catch(()=>{});
+     }
     }else if(track.kind==='m'){
      slot.title='Double-click to add a MIDI clip';slot.ondblclick=()=>createMidi(track,0,scene.id);
     }else if(track.kind==='M')slot.textContent=scene.name||String(column.children.length);
@@ -237,6 +243,13 @@ export function installLiveSet({getLive,layout,notice}){
     const piano=el('div','als-piano');piano.dataset.clip=clip.key;
     piano.title='Double-click to add or remove notes. Drag to move or resize. Shift-drag changes velocity.';
     cells.push(piano);pianoRoll({box:piano,clip,getLive,notice,scroll});
+   }
+   if(clip.k==='a'){
+    const preview=el('div','als-audio-preview');
+    preview.style.backgroundColor=clip.color;
+    preview.append(el('span','als-caption',clip.w?'Audio · Warp':'Audio'));
+    cells.push(preview);
+    paintLiveWave(preview,clip,state.tempo??getLive()?.positionAt()?.bpm,freestyleHost()).catch(()=>{});
    }
    if(clip.session&&getLive().canEdit){
     const env=el('div','als-device als-envelope');env.append(el('strong','','Clip automation'));

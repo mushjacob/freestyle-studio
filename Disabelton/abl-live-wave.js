@@ -1,6 +1,6 @@
-// Arrangement clips refer to immutable room media. Never request a factory
+// Arrangement and Session clips refer to immutable room media. Never request a factory
 // pack path, a local file name or a peer-provided URL.
-const maxBytes=32*1024*1024;
+const maxBytes=128*1024*1024;
 const cache=new Map();
 let queue=Promise.resolve();
 const key=(project,sha)=>project+':'+sha;
@@ -35,7 +35,7 @@ function remember(id,load){
 
 // A successful upload already supplied these exact bytes and their hash.
 export function cacheUploadedWave(project,{data,sha256}){
- if(data.byteLength<=maxBytes)remember(key(project,sha256),()=>data.slice(0));
+ if(data.byteLength<=maxBytes&&!cache.has(key(project,sha256)))remember(key(project,sha256),()=>data);
 }
 
 async function download(host,project,sha){
@@ -58,44 +58,70 @@ async function download(host,project,sha){
  if(digest===sha)return bytes;
 }
 
-function sourceTime(clip,tempo){
- const markers=clip.mk;
- if(clip.w&&(!Array.isArray(markers)||markers.length<2))return null;
- if(!clip.w&&!(tempo>0))return null;
- return beat=>{
-  let pos=clip.sm+beat*(clip.w?1:60/tempo);
-  if(clip.l&&clip.le>clip.ls&&pos>=clip.le)pos=clip.ls+(pos-clip.ls)%(clip.le-clip.ls);
+// The markers of unwarped clips are seconds. Warped clips use beats and
+// Live's [beat, sampleTime] pairs, including the final tempo marker.
+function sourceWindow(clip,tempo){
+ const {mk,sm,ls,le}=clip;
+ const looping=clip.l&&le>ls;
+ if(!Number.isFinite(sm))return;
+ if(clip.w&&(!Array.isArray(mk)||mk.length<2||!mk.every((m,i)=>Array.isArray(m)&&Number.isFinite(m[0])&&Number.isFinite(m[1])&&(!i||m[0]>mk[i-1][0]))))return;
+ // Session slots have no Arrangement start/end. Preview the first pass,
+ // including the lead-in before the loop if there is one.
+ const start=looping&&sm>=le?ls+(sm-ls)%(le-ls):sm;
+ const span=clip.session?(looping?le:clip.em??le)-start:(clip.e-clip.s)*(clip.w?1:60/tempo);
+ if(!(span>0&&Number.isFinite(span)))return;
+ const seconds=pos=>{
   if(!clip.w)return pos;
-  let lo=0,hi=markers.length-1;
+  let lo=0,hi=mk.length-1;
   while(hi-lo>1){
    const mid=(lo+hi)>>1;
-   if(markers[mid][0]<=pos)lo=mid;else hi=mid;
+   if(mk[mid][0]<=pos)lo=mid;else hi=mid;
   }
-  const [a,t]=markers[lo],[b,u]=markers[hi];
+  const [a,t]=mk[lo],[b,u]=mk[hi];
   return t+(pos-a)*(u-t)/(b-a);
  };
+ return {start,span,seconds,looping,ls,le};
 }
 
-export async function paintLiveWave(block,clip,tempo,host){
+export async function paintLiveWave(block,clip,tempo,host,attempt=0){
  const project=host?.getProjectId?.(),sha=/^m:([0-9a-f]{64})\.[a-z0-9]+$/i.exec(clip.f)?.[1];
- const at=sourceTime(clip,tempo);
- if(!project||!sha||!at)return;
+ const view=sourceWindow(clip,tempo);
+ if(!project||!sha||!view)return;
  const id=key(project,sha);
- const wave=await (cache.get(id)||remember(id,()=>download(host,project,sha)));
- if(!wave||!block.isConnected||host.getProjectId?.()!==project)return;
+ const task=cache.get(id)||remember(id,()=>download(host,project,sha));
+ const wave=await task;
+ if(!wave&&cache.get(id)===task)cache.delete(id);
+ const current=()=>block.isConnected&&host.getProjectId?.()===project;
+ if(!current())return;
+ if(!wave){
+  // Live may publish the clip before its media upload is committed.
+  if(attempt<3)setTimeout(()=>{
+   if(current())paintLiveWave(block,clip,tempo,host,attempt+1).catch(()=>{});
+  },1000*3**attempt);
+  else block.title+=' · Waveform unavailable';
+  return;
+ }
  const canvas=document.createElement('canvas');
  const width=canvas.width=Math.min(4096,Math.max(1,Math.ceil(block.clientWidth*devicePixelRatio)));
  const half=(canvas.height=120)/2,ctx=canvas.getContext('2d');
- const {low,high,duration}=wave;
- const bin=x=>at((clip.e-clip.s)*x/width)*low.length/duration;
+ const {low,high,duration}=wave,{start,span,seconds,looping,ls,le}=view;
+ const bin=pos=>seconds(pos)*low.length/duration;
  ctx.fillStyle='rgba(0,0,0,.78)';
+ const step=span/width;
  for(let x=0;x<width;x++){
-  const start=Math.floor(bin(x)),end=Math.ceil(bin(x+1));
-  if(start<0||start>=low.length)continue;
-  let min=low[start],max=high[start];
-  for(let i=start+1;i<Math.min(end,low.length);i++){
-   min=Math.min(min,low[i]);max=Math.max(max,high[i]);
-  }
+  let pos=start+step*x;
+  if(looping&&pos>=le)pos=ls+(pos-ls)%(le-ls);
+  let min=0,max=0;
+  const sample=(a,b)=>{
+   const from=Math.max(0,Math.floor(bin(a))),to=Math.min(low.length,Math.ceil(bin(b)));
+   for(let i=from;i<to;i++){
+    min=Math.min(min,low[i]);max=Math.max(max,high[i]);
+   }
+  };
+  if(looping&&pos+step>le){
+   // A pixel straddling the wrap includes the tail and the next attack.
+   sample(pos,le);sample(ls,Math.min(le,ls+pos+step-le));
+  }else sample(pos,pos+step);
   ctx.fillRect(x,(1-max)*half,1,Math.max(1,(max-min)*half));
  }
  canvas.className='als-wave';canvas.setAttribute('aria-hidden','true');
