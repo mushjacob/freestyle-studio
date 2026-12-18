@@ -99,15 +99,23 @@ export function installLogicShell(api){
  const anchor=element=>{const rect=element.getBoundingClientRect();return{clientX:rect.left,clientY:rect.bottom+3};};
 
  // ── Panes: Inspector (I), Library (Y), Browser (F) / Loops (O), Automation (A)
+ const automationButton=doc.querySelector('#logic-left-tool');
+ if(automationButton&&!$('[data-logic-pane="automation"]')){
+  const button=doc.createElement('button');button.type='button';button.dataset.logicPane='automation';
+  button.title='Show or hide Automation (A)';button.setAttribute('aria-label','Automation');
+  button.insertAdjacentHTML('afterbegin',LOGIC_ICONS.automation);automationButton.before(button);
+  state.disposers.push(()=>button.remove());
+ }
  function paintPanes(){
   const body=doc.body;for(const pane of PANES)body.classList.toggle('logic-show-'+pane,!!state.panes[pane]);
   body.classList.toggle('logic-show-right-browser',!!(state.panes.browser||state.panes.loops));
-  for(const button of $$('[data-logic-pane]')){const pane=button.dataset.logicPane;if(!PANES.includes(pane))continue;const lit=pane==='inspector'&&api.native?.active?api.native.inspecting:!!state.panes[pane];button.classList.toggle('lit',lit);button.setAttribute('aria-pressed',String(lit));}
+  for(const button of $$('[data-logic-pane]')){const pane=button.dataset.logicPane;if(!PANES.includes(pane))continue;const lit=pane==='inspector'&&api.native?.active?api.native.inspecting:pane==='automation'&&api.native?.active?api.native.automating:!!state.panes[pane];button.classList.toggle('lit',lit);button.setAttribute('aria-pressed',String(lit));}
  }
  function selectBrowserTab(tab){const button=$(`.browser-tabs [data-browser="${tab}"]`);if(button&&!button.classList.contains('selected'))button.click();}
  on(doc.defaultView,'logic-inspector-changed',paintPanes);
  function togglePane(pane,force){
   if(pane==='inspector'&&api.native?.active)return api.native.inspect(force);
+  if(pane==='automation'&&api.native?.active)return api.native.toggleAutomation(force);
   const next=typeof force==='boolean'?force:!state.panes[pane];
   if(pane==='library'){state.panes.library=next;if(next){state.panes.browser=false;state.panes.loops=false;selectBrowserTab('plugins');}}
   else if(pane==='browser'||pane==='loops'){const other=pane==='browser'?'loops':'browser';state.panes[pane]=next;if(next){state.panes[other]=false;state.panes.library=false;selectBrowserTab(pane==='loops'?'favorites':'all');}}

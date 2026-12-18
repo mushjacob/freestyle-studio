@@ -3,6 +3,7 @@ import {paintLogicWave} from './logic-live-wave.js';
 import {freestyleHost} from './freestyle-host-transport.js';
 import {bindNativeAudioDrop} from './native-audio-drop.js';
 import {nativePiano} from './logic-native-piano.js';
+import {nativeLanes,paintNativeLane} from './logic-native-automation.js';
 import {nativeMixer} from './logic-native-mixer.js';
 import {logicTracks,toggleLogicStep} from './logic-panel.js';
 import {logicTrackHeaderHtml} from './logic-shell.js';
@@ -74,7 +75,7 @@ function trimAudio(value,edge,tick,ppq,bpm){
 
 export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,notice,openInspector,inspector,openSteps,openPiano,quantize,setMixerFilter}){
  const lanes=document.createElement('div');lanes.id='logic-native-lanes';cloud.after(lanes);
- let previousMixerFilter=null;
+ let previousMixerFilter=null,automation=false;
  let saved=null,session=null,snapshot=null,selected=null,armed=null,editable=false,drag=null,frame=0;
  const folds=new Map(),rows=new Map();
  const piano=nativePiano({getLive,send,notice});
@@ -319,6 +320,7 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
   frame=0;
   const live=getLive();
   if(session&&(!live?.connected||session!==live.controller)){
+   automation=false;lanes.classList.remove('show-auto');
    document.body.classList.remove('logic-native');lanes.replaceChildren();rows.clear();folds.clear();mixer.clear();piano.clear();showMidi=null;
    drag=session=snapshot=selected=armed=selectedPattern=previousPattern=pending=null;steps.replaceChildren();
    window.dispatchEvent(new Event('logic-inspector-changed'));
@@ -340,6 +342,7 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
   }
   snapshot=state;editable=live.canEdit;
   if(armed!==target){armed=target;if(target)selected=target;}
+  const groups=automation?nativeLanes(tracks,state):null;
   const byId=new Map(tracks.map(t=>[t.id,t])),visible=new Set();
   const folded=t=>t.stack&&(folds.get(t.id)??t.collapsed);
   const ppq=state['lg/ppq']||live.positionAt()?.ppq||960;
@@ -363,6 +366,8 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
    const keys=new Set();
    for(const item of track.regions){keys.add(item.key);region(row,item,ppq);}
    row.ppq=ppq;
+   if(automation||row.picker)paintNativeLane({row,group:groups?.get(id),getLive,getView,session,state,notice,quantize,select,
+    start:dot=>{drag=dot;},end:endDrag});
    for(const [key,r] of row.regions)if(!keys.has(key)){r.el.remove();row.regions.delete(key);}
   }
   for(const [id,row] of rows)if(!visible.has(id)){row.el.remove();rows.delete(id);}
@@ -378,6 +383,12 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
   stopMidiTake(){stopLogicTake();},
   get active(){return !!session;},
   get recordingTrack(){return selected;},
+  get automating(){return automation;},
+  toggleAutomation(force){
+   automation=force??!automation;lanes.classList.toggle('show-auto',automation);
+   snapshot=null;refresh();window.dispatchEvent(new Event('logic-inspector-changed'));
+   return automation;
+  },
   get inspecting(){return inspector.open;},
   inspect(force){
    if(force??!inspector.open)openInspector(selected);
