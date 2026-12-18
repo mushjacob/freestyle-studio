@@ -84,7 +84,7 @@ test('the answer is set and sent with stereo Opus; audio tracks are handed on wi
  const log={},r=rig({peer:fakePeer(log)});await r.mirror.start();
  const tracks=[];r.mirror.on('track',t=>tracks.push(t));
  r.from({t:'sdp',s:'d1',r:'b1',kind:'offer',sdp:'offer'});await settle();
- assert.match(log.local.sdp,/a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1\r\n/);assert.equal(log.local.type,'answer');
+ assert.match(log.local.sdp,/a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxplaybackrate=48000;maxaveragebitrate=510000\r\n/);assert.equal(log.local.type,'answer');
  const answer=r.sent.find(m=>m.t==='sdp');
  assert.equal(answer.kind,'answer');assert.equal(answer.sdp,log.local.sdp);assert.equal(answer.r,'d1');
  const track={kind:'audio'},receiver={};
