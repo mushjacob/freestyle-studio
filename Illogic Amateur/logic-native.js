@@ -1,3 +1,5 @@
+import {freestyleHost} from './freestyle-host-transport.js';
+import {bindNativeAudioDrop} from './native-audio-drop.js';
 import {nativePiano} from './logic-native-piano.js';
 import {nativeMixer} from './logic-native-mixer.js';
 import {logicTracks,toggleLogicStep} from './logic-panel.js';
@@ -122,6 +124,10 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
  function makeRow(track){
   const el=document.createElement('div');el.className='track-lane';el.dataset.logicTrack=track.id;
   const grid=document.createElement('div');grid.className='lane-grid';
+  if(track.kind==='audio')bindNativeAudioDrop(grid,{
+   getLive,trackId:track.id,daw:'logic',getHost:freestyleHost,notice,
+   beatAt:event=>Math.max(0,(event.clientX-grid.getBoundingClientRect().left)*4/getView().scale)
+  });
   const row={el,grid,regions:new Map()};
   grid.onpointerdown=e=>{
    if(e.target!==grid||e.button!==0)return;

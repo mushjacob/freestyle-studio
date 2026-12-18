@@ -1,3 +1,5 @@
+import {freestyleHost} from './freestyle-host-transport.js';
+import {bindNativeAudioDrop,pickNativeAudio} from './native-audio-drop.js';
 // LogicSDKSidecar identifies tracks by room key. Never infer a destination from a
 // cloud lane number, display name, or the order in which tracks arrived.
 export function logicTracks(state){
@@ -109,6 +111,12 @@ export function logicPanel({getLive,anchor,notice}){
    const strip=make(content,'article');strip.setAttribute('data-track-id',id);
    make(strip,'strong',name);
    const controls=make(strip,'div');
+   if(state['lg/tk/'+id]?.k==='audio'){
+    const options={getLive,trackId:id,daw:'logic',getHost:freestyleHost,beatAt:()=>getLive().positionAt()?.beat??0,notice};
+    bindNativeAudioDrop(strip,options);
+    const add=make(controls,'button','Add audio at playhead');
+    add.disabled=!editable;add.onclick=()=>pickNativeAudio(options);
+   }
    for(const {key,field,value} of mix){
     const label=make(controls,'label',field);
     const input=make(label,'input');input.disabled=!editable;
