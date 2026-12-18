@@ -27,6 +27,12 @@ export function attachTempoControl(input,{getBpm,setBpm,enabled=()=>!input.disab
  let drag=null,taps=[];
  const on=(target,type,handler,options)=>{target.addEventListener(type,handler,options);return()=>target.removeEventListener(type,handler,options);};
  const off=[];
+ off.push(on(input,'keydown',event=>{
+  if(event.key!=='Enter'||event.isComposing||!enabled()||drag)return;
+  event.preventDefault();event.stopPropagation();
+  // Commit through the same change event as tabbing out of the field.
+  input.blur();
+ }));
  off.push(on(input,'pointerdown',event=>{
   if(event.button!==0||!enabled()||document.activeElement===input)return;
   event.preventDefault();

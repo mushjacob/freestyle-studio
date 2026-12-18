@@ -1,3 +1,4 @@
+import {startBrowserTake,stopBrowserTake} from './browser-take.js';
 import {bindRoomRack} from './fl-rack-room.js';
 import './freestyle-standalone-host.js';
 import {buildHistoryRows,historyTitle,stepsToTarget} from './history-panel.js';
@@ -2408,7 +2409,7 @@ function pianoKeyAudition(event,key,c){
   gesture.move(inside?pitch:null);
  };
  try{
-  gesture=new PianoKeyAuditionGesture({getScope,isCurrent:valid,acquireNote:(pitch,velocity)=>mirrorUi?.noteVoice(c,pitch,velocity)||engine.acquireInstrumentNote(c,pitch,velocity),onChange:paint,onError:error=>{if(pianoViewScope()===scope)toast(error.message);}});
+  gesture=new PianoKeyAuditionGesture({getScope,isCurrent:valid,acquireNote:(pitch,velocity)=>noteRecordTap((target,n,v)=>mirrorUi?.noteVoice(target,n,v)||engine.acquireInstrumentNote(target,n,v))(c,pitch,velocity),onChange:paint,onError:error=>{if(pianoViewScope()===scope)toast(error.message);}});
   activePianoCancel=cancelGesture;engine.interacting=true;viewport.addEventListener('scroll',scrolled);try{keys.setPointerCapture(event.pointerId);}catch{}
   keys.onpointermove=next=>{if(!matches(next))return;for(const item of next.getCoalescedEvents?.()||[])sample(item);sample(next);};keys.onpointerup=next=>finish(false,next);keys.onpointercancel=keys.onlostpointercapture=next=>finish(true,next);
   if(!gesture.start(+key.dataset.pitch)){finish(true);return false;}return true;
@@ -3498,6 +3499,8 @@ async function finishRecordingForStop(){
  if(context||engine.recorder.recording){const capture=toggleRecord({transportStop:true}),saving=context?.stopPromise;await capture;if(saving)await saving;if(engine.recorder.recording||engine.recordingContext)throw new Error('Finish saving the microphone take before changing playback mode.');}
 }
 function stop(){
+ stopBrowserTake();
+ if(noteRec?.mirror)finishMirrorNotes();
  const mirror=mirrorUi?.controller;
  if(mirror?.connected){
   pianoScrubCancel?.();
@@ -3543,7 +3546,7 @@ let lastLoopBeats=null;
 
 function paintRecordingButton(){
  recording=!!engine.recorder.recording;const button=$('#record'),starting=engine.recordingContext?.state==='starting'||engine.recorder.state==='connecting',saving=engine.recordingContext?.state==='stopping'||engine.recorder.state==='stopping';
- button.classList.toggle('recording',recording||mirrorUi?.controller?.recorder?.state==='recording');button.disabled=saving||modeSwitchPending||!!stopRequest;button.setAttribute('aria-busy',String(starting||saving));button.title=saving?'Saving microphone take…':starting?'Cancel microphone connection':recording?'Stop and save microphone recording':'Record microphone';button.setAttribute('aria-label',button.title);
+ button.classList.toggle('recording',recording||!!noteRec||mirrorUi?.controller?.recorder?.state==='recording');button.disabled=saving||modeSwitchPending||!!stopRequest;button.setAttribute('aria-busy',String(starting||saving));button.title=noteRec?.mirror?'Stop MIDI recording':saving?'Saving microphone take…':starting?'Cancel microphone connection':recording?'Stop and save microphone recording':'Record microphone';button.setAttribute('aria-label',button.title);
 }
 // FL's recording filter (right-click Record): Audio and/or Notes. Notes are captured from the typing keyboard and Web MIDI, then merged into the selected pattern as one undo step.
 const RECORD_FILTER_KEY='vegetable:record-filter';let noteRec=null;
@@ -3608,7 +3611,7 @@ async function finishPunchTake(punch,result){
  try{const out=await trimTakeToPunch(restMixer.client,{projectId:engine.projectId,clip,range:punch,trackId:engine.session.trackId||null});if(out.trimmed){await engine.refresh();renderAll();}}
  catch(error){await engine.refresh().catch(()=>{});renderAll();toast(`${error.message} The take is saved at full length; check its lane.`);}
 }
-function recordFilterMenu(e){e.preventDefault();const filter=recordFilter();menu(e,[['Audio',filter.audio?'✓':'',()=>setRecordFilter({audio:!filter.audio})],['Notes',filter.notes?'✓':'',()=>setRecordFilter({notes:!filter.notes})],['Automation',filter.automation?'✓':'',()=>setRecordFilter({automation:!filter.automation})],null,['Countdown before recording',countdownOption().enabled?'✓':'',()=>setCountdownOption({enabled:!countdownOption().enabled})],...COUNTDOWN_BARS.map(bars=>[`Countdown: ${bars} ${bars===1?'bar':'bars'}`,countdownOption().bars===bars?'●':'',()=>setCountdownOption({bars,enabled:true})]),null,['Loop recording',loopRecordingOn()?'✓':'',()=>setLoopRecording(!loopRecordingOn())],['Punch',punchOn()?'✓':'',()=>setPunchOn(!punchOn())]]);}
+function recordFilterMenu(e){e.preventDefault();const filter=recordFilter();menu(e,[...(mirrorUi?.controller?.connected?[[noteRec?.mirror?'Stop MIDI recording':'Record MIDI notes only','',armMirrorNotes],null]:[]),['Audio',filter.audio?'✓':'',()=>setRecordFilter({audio:!filter.audio})],['Notes',filter.notes?'✓':'',()=>setRecordFilter({notes:!filter.notes})],['Automation',filter.automation?'✓':'',()=>setRecordFilter({automation:!filter.automation})],null,['Countdown before recording',countdownOption().enabled?'✓':'',()=>setCountdownOption({enabled:!countdownOption().enabled})],...COUNTDOWN_BARS.map(bars=>[`Countdown: ${bars} ${bars===1?'bar':'bars'}`,countdownOption().bars===bars?'●':'',()=>setCountdownOption({bars,enabled:true})]),null,['Loop recording',loopRecordingOn()?'✓':'',()=>setLoopRecording(!loopRecordingOn())],['Punch',punchOn()?'✓':'',()=>setPunchOn(!punchOn())]]);}
 // FL recording filter "Automation": knob and fader moves during playback (observed on the realtime control path that fader, rack knob, plugin knob and MIDI-learn moves all use) become automation points when recording stops.
 let automationRec=null;const pluginAutomationSpecs=new Map();
 function startAutomationRecording(){
@@ -3650,8 +3653,26 @@ async function commitAutomationTake({spec,samples},bpm){
 }
 const isInstrumentChannel=c=>!!c&&(c.type==='instrument'||!!c.instrumentType||c.cloudRaw?.kind==='plugin');
 /** Where the recorded pattern is right now, as (phase, raw engine beat), or null without a clock. */
+// The remote transport owns this take. Never sample the cloud engine
+// during a mirrored recording or request a microphone for a MIDI take.
+function armMirrorNotes(){
+ if(noteRec?.mirror)return finishMirrorNotes();
+ const mirror=mirrorUi?.controller,c=channel(),p=pattern();
+ if(!mirror?.canPlayNotes||!flLive?.room?.canSend)return toast('Connect to FL Studio as an editor to record MIDI.');
+ if(!engine.ready||engine.loading||mirror.recording||engine.recordingContext||engine.recorder.recording||noteRec||automationRec||workspaceBusy())return toast('Finish the current operation before recording MIDI.');
+ if(stepEdit)return toast('Turn off Step edit before recording MIDI.');
+ if(!p||!c||!mirrorUi.noteBinding(c))return toast('Select a linked FL channel and a pattern to record MIDI.');
+ if(startNoteRecording(mirror))toast(noteRec.anchored?'Recording MIDI into '+p.name+'.':'MIDI armed for '+p.name+'. Press Play to record.');
+}
+function finishMirrorNotes(){
+ const session=noteRec;if(!session?.mirror)return;
+ const take=takeNoteRecording();paintNoteRecording();
+ if(!take.notes.length)return toast('MIDI recording stopped. No notes captured.');
+ if(session.projectId!==engine.projectId)return toast('The project changed. MIDI was not written into the new project.');
+ commitRecordedNotes(take);
+}
 function noteRecordClock(session){
- const tick=engine.positionAt?.()||{},raw=Number(tick.beat);if(tick.clockAvailable===false||tick.beat==null||!Number.isFinite(raw))return null;
+ const tick=(session.mirror?session.mirror.positionAt():engine.positionAt?.())||{},raw=Number(tick.beat);if(tick.clockAvailable===false||tick.beat==null||!Number.isFinite(raw))return null;
  const p=project.patterns.find(item=>item.id===session.patternId),length=p?patternLengthBeats(p):0;
  const view=p?patternPlaybackAt(project,p.id,tick,{mode,previewPatternId:engine.previewPatternId,selectedClipId:selectedClip}):{active:false};
  return{tick,raw,length,phase:view.active?view.beat:null};
@@ -3673,20 +3694,39 @@ function noteRecordBeat(){
  }
  return session.lastBeat=Math.max(session.lastBeat,session.phaseStart+Math.max(0,clock.raw-session.rawStart));
 }
-function paintNoteRecording(){const button=$('#record');if(!button)return;if(noteRec||automationRec)button.classList.add('recording');else if(!engine.recorder.recording)button.classList.remove('recording');}
-function startNoteRecording(){
- const c=channel(),p=pattern();if(!p||!isInstrumentChannel(c))return false;
- const tick=engine.positionAt?.()||{},raw=Number(tick.beat);if(tick.clockAvailable===false||tick.beat==null||!Number.isFinite(raw)){toast('Freestyle has not supplied a playback position for note recording.');return false;}
+function paintNoteRecording(){const button=$('#record');if(!button)return;paintRecordingButton();if(noteRec||automationRec)button.classList.add('recording');else if(!engine.recorder.recording)button.classList.remove('recording');}
+function startNoteRecording(mirror=null){
+ const c=channel(),p=pattern();if(!p||(!mirror&&!isInstrumentChannel(c)))return false;
+ const tick=(mirror?mirror.positionAt():engine.positionAt?.())||{},raw=Number(tick.beat);if(tick.clockAvailable===false||tick.beat==null||!Number.isFinite(raw)){toast('Freestyle has not supplied a playback position for note recording.');return false;}
  // Pattern-space origin: the audible pattern phase (PAT mode, or the clip under the cursor in Song mode), else the engine beat wrapped at the pattern length.
  const length=patternLengthBeats(p),view=patternPlaybackAt(project,p.id,{...tick,playing:true},{mode,previewPatternId:engine.previewPatternId,selectedClipId:selectedClip}),phase=view.active?view.beat:((raw%length)+length)%length,recorder=new NoteRecorder();
  recorder.start({startBeat:phase,patternLengthBeats:length,loop:true});
- const session={recorder,patternId:p.id,channelId:c.id,rawStart:raw,phaseStart:phase,lastBeat:phase,lastPhase:phase,loops:0,length,anchored:!!tick.playing,sawPlaying:!!tick.playing,listener:null};noteRec=session;
+ const session={recorder,mirror,projectId:engine.projectId,patternId:p.id,channelId:c.id,rawStart:raw,phaseStart:phase,lastBeat:phase,lastPhase:phase,loops:0,length,anchored:!!tick.playing,sawPlaying:!!tick.playing,listener:null};noteRec=session;
+ if(mirror){
+  // WebRTC positions do not emit cloud session ticks. Poll the same
+  // interpolated playhead used by the UI between note edges.
+  session.timer=setInterval(()=>{
+   if(noteRec!==session)return;
+   const t=mirror.positionAt();
+   if(!t||mirrorUi?.controller!==mirror||!mirror.canPlayNotes||engine.projectId!==session.projectId)return finishMirrorNotes();
+   if(t.playing){session.sawPlaying=true;noteRecordBeat();}
+   else if(session.sawPlaying)finishMirrorNotes();
+  },30);
+  paintNoteRecording();return true;
+ }
  // Notes-only takes have no audio recorder to stop them: finish when playback stops.
  session.listener=()=>{if(noteRec!==session)return;const t=engine.positionAt?.()||{};if(t.playing){session.sawPlaying=true;noteRecordBeat();}else if(session.sawPlaying&&!engine.recorder.recording)commitRecordedNotes(takeNoteRecording());paintNoteRecording();};
  engine.session.addEventListener('tick',session.listener);paintNoteRecording();return true;
 }
 function takeNoteRecording(){
- const session=noteRec;if(!session)return null;noteRec=null;engine.session.removeEventListener('tick',session.listener);
+ const session=noteRec;if(!session)return null;
+ if(session.mirror){
+  clearInterval(session.timer);
+  if(session.mirror.positionAt()?.playing)noteRecordBeat();
+  noteRec=null;
+  return{patternId:session.patternId,channelId:session.channelId,notes:session.recorder.stop(session.lastBeat)};
+ }
+ noteRec=null;engine.session.removeEventListener('tick',session.listener);
  const tick=engine.positionAt?.()||{},raw=Number(tick.beat),end=tick.beat!=null&&Number.isFinite(raw)?session.phaseStart+Math.max(0,raw-session.rawStart):session.lastBeat;
  return{patternId:session.patternId,channelId:session.channelId,notes:session.recorder.stop(end)};
 }
@@ -3696,8 +3736,31 @@ function commitRecordedNotes(taken){
  const existing=p.notes[id]||[],added=taken.notes.map(n=>({id:uid(),...n})),ok=edit(()=>{p.notes[id]=[...existing,...added];growPatternForNotes(p,p.notes[id]);});
  if(ok!==false)toast(`Recorded ${countLabel(added.length,'note')} into ${p.name}.`);return ok!==false;
 }
-function noteRecordTap(startVoice){return(current,pitch,velocity)=>{const voice=startVoice(current,pitch,velocity),session=noteRec;if(!session||current?.id!==session.channelId)return voice;const beat=noteRecordBeat();if(beat===null||!session.recorder.noteOn(pitch,velocity,beat))return voice;let released=false;return{...voice,ready:voice.ready,release(){if(!released){released=true;if(noteRec===session)session.recorder.noteOff(pitch,noteRecordBeat());}return voice.release();}};};}
+function noteRecordTap(startVoice){return(current,pitch,velocity)=>{const voice=startVoice(current,pitch,velocity),session=noteRec;if(!session||current?.id!==session.channelId)return voice;if(session.mirror&&(!voice?.mirror||!session.mirror.positionAt()?.playing))return voice;const beat=noteRecordBeat();if(beat===null||!session.recorder.noteOn(pitch,velocity,beat))return voice;let released=false;return{...voice,ready:voice.ready,release(){if(!released){released=true;if(noteRec===session)session.recorder.noteOff(pitch,noteRecordBeat());}return voice.release();}};};}
 async function toggleRecord({transportStop=false,punchStop=null}={}){
+ if(stopBrowserTake())return;
+ if(noteRec?.mirror){finishMirrorNotes();return;}
+ const host=mirrorUi?.controller;
+ if(!transportStop&&!punchStop&&host?.connected&&!host.recording&&!engine.recordingContext&&!engine.recorder.recording){
+  if(!recordFilter().audio&&recordFilter().notes)return armMirrorNotes();
+  if(!host.canRecord&&host.shown&&!host.viewer&&recordFilter().audio&&flDropLive(0)){
+   return startBrowserTake({notice:toast,prepare(){
+    const projectId=engine.projectId;
+    function assertCurrent(){
+     if(projectId!==engine.projectId||host!==mirrorUi?.controller||!host.connected||!flDropLive(0))throw Error('FL session changed.');
+    }
+    return ()=>{
+     assertCurrent();
+     const beat=host.positionAt()?.beat;
+     if(!Number.isFinite(beat))throw Error('Wait for FL Studio’s playhead.');
+     const used=new Set(Object.keys(flLive.state()).filter(k=>k.startsWith('pl/')).map(k=>+k.split('/')[1]));
+     let row=0;while(used.has(row+1))row++;
+     if(!flDropLive(row))throw Error('No empty FL Playlist track.');
+     return file=>{assertCurrent();return flDropAudioFiles([file],{assertCurrent,beginWrite:assertCurrent},row,beat);};
+    };
+   }});
+  }
+ }
  // DAW mirror (section 8): Record while hearing a desktop member's FL records into their FL.
  if(!transportStop&&(modeSwitchPending||stopRequest))return toast('Wait for playback to stop before recording.');
  if(!transportStop&&!punchStop&&!engine.recordingContext&&!engine.recorder.recording&&mirrorUi?.toggleRecord())return;
