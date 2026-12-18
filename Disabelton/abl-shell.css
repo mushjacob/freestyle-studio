@@ -519,8 +519,7 @@ body header.abl-control-bar .abl-bar .abl-bpm input#tempo{
 }
 body header.abl-control-bar .abl-bar .abl-transport .mirror-chip{max-width:clamp(54px,8vw,122px)!important}
 @media(max-width:1250px){
- body header.abl-control-bar .abl-bar #abl-link,
- body header.abl-control-bar .abl-bar #abl-follow{display:none!important}
+ body header.abl-control-bar .abl-bar #abl-link{display:none!important}
 }
 @media(max-width:1100px){
  body header.abl-control-bar .abl-bar #abl-tap,

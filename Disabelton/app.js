@@ -4399,7 +4399,7 @@ engine.onProjectPreview=(next,areas=['playlist'])=>{if(windows.dragging){queuedP
 const liveHost=ablWaveformHost();
 const liveMixer=installLiveMixer({layout:ablLayout,anchor:$('#play'),tempo:$('#tempo'),notice:toast,getLive:()=>liveDaw});
 liveSet=installLiveSet({layout:ablLayout,notice:toast,getLive:()=>liveDaw});
-function refreshLiveSet(){liveMixer.refresh();liveSet.refresh();}
+function refreshLiveSet(){liveMixer.refresh();liveSet.refresh();window.vegetableStudio?.ablShell?.paintFollow?.();}
 liveDaw=installLiveDaw({host:liveHost,monitor:engine.monitor,viewId:'disabelton',roomDaw:'ableton',
  getProjectId:()=>engine.projectId||liveHost?.getProjectId?.(),anchor:$('#play'),onNotice:toast,
  onOps:refreshLiveSet,onChange:refreshLiveSet,onPosition:()=>{
@@ -4678,7 +4678,7 @@ let ablArmTimer=null;
 function ablArmSessionClips(patternIds){clearTimeout(ablArmTimer);ablArmTimer=setTimeout(()=>{if(!ablSceneLaunchAvailable()||engine.pending||engine.inFlight)return;engine.patternArm.armPatterns(patternIds,'session-view').catch(()=>{});},350);}
 function ablOpenBrowserTab(tab){if(!tab)return;browserTab=tab;$$('[data-browser]').forEach(x=>{x.classList.toggle('selected',x.dataset.browser===tab);if(x.getAttribute('role')==='tab')x.setAttribute('aria-selected',String(x.dataset.browser===tab));});if(cloudLibrary&&cloudLibrary.view!==cloudLibraryView)cloudLibraryView=null;renderBrowser();}
 function ablZoomToRange(start,end){const viewport=$('#arrangement-scroll'),visible=Math.max(40,viewport.clientWidth-PLAYLIST_GUTTER),beats=Math.max(.25,end-start),scale=Math.max(timelineViewport.min,Math.min(timelineViewport.max,visible/(beats/4)*.92));return timelineViewport.setView({scale,scrollLeft:Math.max(0,start/4*scale-visible*.04),scrollTop:viewport.scrollTop});}
-const ablShell=installAblShell({...logicShell.api,logicShell,hooks:logicShellHooks,trackOps:ablTrackOps,mainActivator:ablMainActivator,saveVersion:ablSaveVersion,menuItems,openMainMenu,timelineViewport,playlistLayout,playlistLoop:{apply:editLiveLoop},splitNative:()=>liveDaw?.connected?(liveSet.splitAtCursor(),true):false,
+const ablShell=installAblShell({...logicShell.api,getLive:()=>liveDaw,logicShell,hooks:logicShellHooks,trackOps:ablTrackOps,mainActivator:ablMainActivator,saveVersion:ablSaveVersion,menuItems,openMainMenu,timelineViewport,playlistLayout,playlistLoop:{apply:editLiveLoop},splitNative:()=>liveDaw?.connected?(liveSet.splitAtCursor(),true):false,
  selectPattern,openLegacyClipEditor:clip=>{if(clip.patternId){selectPattern(clip.patternId);openEditorPane(editorForPattern(pattern()));}else audioProperties(clip);},
  insertTrack:kind=>openTrackMenu(kind),insertTrackNow:kind=>insertTrackNow(kind),setInsertMarker:beat=>setPlaylistCursor(beat),insertMarkerBeat:()=>editCursorBeat,trackMenuEntries:playlistTrackMenuEntries,insertReturnTrack:()=>window.disabelton.createBus(),renameTrack:row=>renamePlaylistTrack(row),
  openBrowserTab:ablOpenBrowserTab,launchPattern:ablLaunchPattern,launchClip:ablLaunchClip,launchScene:ablLaunchScene,stopSessionTrack:ablStopSessionTrack,armSessionClips:ablArmSessionClips,
