@@ -21,6 +21,32 @@ const color=value=>typeof value==='string'&&/^#[0-9a-f]{6}$/i.test(value)?value.
 function flRef(lane){const ref=lane?.dawRef;return record(ref)&&ref.daw==='fl'?ref:null;}
 function dawView(project){const view=project?.dawView;return record(view)&&view.daw==='fl'?view:null;}
 
+// Upload lanes often have no dawRef. In that case verify the child's
+// channel against another paired clip on its own source lane.
+export function flSliceSource(project,child,channel){
+ if(!child?.laneId||!Number.isSafeInteger(channel))return false;
+ if(project.lanes?.some(lane=>lane.id===child.laneId&&flRef(lane)?.channel===channel))return true;
+ const picture=dawView(project)?.audioClips;
+ return project.clips?.some(other=>other.id!==child.id&&other.laneId===child.laneId&&(
+  flRef(other)?.channel===channel||Array.isArray(picture)&&picture.some(c=>c.clipId===other.id&&c.channel===channel)
+ ));
+}
+
+// Old clients uploaded the sample a second time after a split. Collapse
+// only an exact s-<child ID> link in the view. Keep the original cloud
+// identity for edits and leave all underlying server rows untouched.
+export function flSliceRows(project,takes){
+ const byId=new Map(takes.map(clip=>[clip.id,clip])),hidden=new Set(),linked=new Map();
+ for(const duplicate of takes){
+  const ref=flRef(duplicate),match=/^pl\/(\d+)\/s-([a-f0-9]{32})$/.exec(ref?.key);
+  if(!match||ref.track!==Number(match[1])||ref.clipId!=='s-'+match[2])continue;
+  const child=byId.get(match[2]);
+  if(!child||child===duplicate||child.dawRef&&child.dawRef.key!==ref.key||!flSliceSource(project,child,ref.channel))continue;
+  hidden.add(duplicate);linked.set(child,ref);
+ }
+ return hidden.size?takes.filter(take=>!hidden.has(take)).map(take=>linked.has(take)?{...take,dawRef:linked.get(take)}:take):takes;
+}
+
 /** Whether the project carries FL Playlist identities. */
 export function hasFlPlaylist(project){
  const view=dawView(project);

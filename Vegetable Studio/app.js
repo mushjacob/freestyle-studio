@@ -176,7 +176,7 @@ import {flSamplerNoteOps,flSamplerRefresh} from './fl-sampler-notes.js';
 import {flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync,flSliceOps,flPlacementOffsetTicks,flPairedClipMoves,flAudioClipTrackOps,flMutedTracks,flTrackMuteOps,flSoloTracks,flTrackSoloOps,flTrackAudible,flTrackName,flTrackNameOps,flChannelSolo,flChannelSoloExclusiveOps,flSoloChannels,flInsertSolo,flInsertSoloOps,flInsertSoloExclusiveOps,flSoloInserts} from './fl-room.js';
 import {flAudioDropOps,flDropRollbackOps,flMediaExtension,sha256Hex,publishFlMedia,uploadFlPairedAudio} from './fl-audio-drop.js';
 import {installFlCursors} from './fl-cursors.js';
-import {flPatternNumber,flPatternLabel} from './fl-playlist-rows.js';
+import {flPatternNumber,flPatternLabel,flSliceRows} from './fl-playlist-rows.js';
 import {AutomationStore,paintAutomationTracks,createAutomationFromControl,automationHostClip,chooseAutomationHost,laneAutomationWindow,laneVolumeValue,lanePanValue,automationTargetKey,normalizeAutomationPoints,automationCurveSvg,clipDurationSec,laneAutomationClipId} from './automation-ui.js';
 import {automationPointsEditor} from './automation-points-edit.js';
 import {attachInlineAutomationEditor} from './automation-inline-edit.js';
@@ -4642,7 +4642,7 @@ let flAudioTracked={projectId:null,map:new Map()},flAudioTimer=null;const flAudi
 function flSavedAudioClips(){
  const raw=project?.cloud?.rawProject;if(!raw||!Array.isArray(raw.clips)||!Array.isArray(raw.lanes))return null;
  const lanes=new Map(raw.lanes.map(lane=>[lane.id,lane])),rows=new Map((project.audioClips||[]).map(clip=>[clip.cloudId,clip.track]));
- return raw.clips.map(clip=>{const channel=lanes.get(clip.laneId)?.dawRef?.channel,row=rows.get(clip.id);return{id:clip.id,channel,track:Number.isSafeInteger(row)?row+1:null,startMs:clip.startMs,durationSec:clip.durationSec,offsetSec:clip.audioOffsetSec??clip.effects?.timing?.audioOffsetSec??0,muted:clip.clipMuted===true};});
+ return flSliceRows(raw,raw.clips).map(clip=>{const channel=clip.dawRef?.channel??lanes.get(clip.laneId)?.dawRef?.channel,row=rows.get(clip.id);return{id:clip.id,channel,track:Number.isSafeInteger(row)?row+1:null,startMs:clip.startMs,durationSec:clip.durationSec,offsetSec:clip.audioOffsetSec??clip.effects?.timing?.audioOffsetSec??0,muted:clip.clipMuted===true};});
 }
 // The room keys of the clips Freestyle paired itself (`dawRef.key`), and the same keys as the room has them now.
 function flServerPairedKeys(){

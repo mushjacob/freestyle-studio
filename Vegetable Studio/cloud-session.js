@@ -1,5 +1,5 @@
 import {applyLaneRowHints,laneRowHints} from './playlist-row-hints.js';
-import {flPlaylistLayout,sortFlPatterns,flClipRow,flAdoptHintedLanes} from './fl-playlist-rows.js';
+import {flPlaylistLayout,sortFlPatterns,flClipRow,flSliceRows,flSliceSource,flAdoptHintedLanes} from './fl-playlist-rows.js';
 import {resolvedStepPianoPattern,isStepPianoNote,stepPianoEventId,retiredStepKey,retireSampleStep,retiredSampleStep} from './step-piano.js';
 /** Authoritative Freestyle cloud DAW session; no local instruments or audio rendering. */
 import {patternLengthBeats} from './pattern-preview.js';
@@ -548,7 +548,7 @@ export function normalizeCloudProject(project,state={},context={}) {
     }
     return pattern;
   });
-  const takes=array(project.clips);
+  const takes=flSliceRows(project,array(project.clips));
   const observedPlacements=state.patternPlacements?.placements??state.placements,placements=Array.isArray(observedPlacements)?observedPlacements:array(project.placements);assertCompleteCanonicalData(placements,'canonical pattern placement list');
   // FL Playlist rows are fixed: one row per saved timeline lane in its persisted
   // `order` (ties keep the saved array order). Row positions never depend on
@@ -701,7 +701,7 @@ export class CloudSession extends EventTarget {
     const clips=raw.clips.map(clip=>{
       const move=wanted.get(clip?.id);
       if(!move)return clip;
-      if(move.split&&!clip.dawRef&&raw.lanes?.some(lane=>lane.id===clip.laneId&&lane.dawRef?.channel===move.channel)){
+      if(move.split&&!clip.dawRef&&flSliceSource(raw,clip,move.channel)){
         changed=true;return {...clip,dawRef:{daw:'fl',key:move.key,clipId:move.key.split('/')[2],channel:move.channel,track:move.track}};
       }
       const ref=clip.dawRef;if(!ref||typeof ref!=='object'||ref.daw!=='fl')return clip;
