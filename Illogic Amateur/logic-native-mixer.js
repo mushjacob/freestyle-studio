@@ -1,4 +1,5 @@
 import {logicEffectEdit} from './logic-panel.js';
+import {throttleInput} from './live-input-throttle.js';
 // Live strips are keyed by the same room track identities as the timeline.
 // The abbreviated names from Logic's control surface are display hints only.
 export function nativeMixer({openInspector,openEffect,bypass,select,write,send,setPan,endDrag,beginDrag}){
@@ -28,9 +29,12 @@ export function nativeMixer({openInspector,openEffect,bypass,select,write,send,s
   solo.onclick=()=>write(id,'solo',!strip.mix.solo);
   volume.onpointerdown=e=>{beginDrag(volume);volume.setPointerCapture(e.pointerId);};
   volume.onlostpointercapture=endDrag;
-  volume.oninput=()=>{readout.value=Math.round(volume.value*100)+'%';if(strip.surface)send(strip.surface+'vol',Number(volume.value));else write(id,'volume',Number(volume.value));};
+  const sendVolume=throttleInput(v=>{if(strip.surface)send(strip.surface+'vol',v);else write(id,'volume',v);});
+  volume.oninput=()=>{readout.value=Math.round(volume.value*100)+'%';sendVolume(Number(volume.value));};
+  for(const type of ['change','pointerup','lostpointercapture'])volume.addEventListener(type,()=>sendVolume.flush());
+  const writePan=throttleInput(v=>write(id,'pan',v));
   function changePan(raw){
-   const value=Math.max(-1,Math.min(1,raw));setPan(pan,value);write(id,'pan',value);
+   const value=Math.max(-1,Math.min(1,raw));setPan(pan,value);writePan(value);
   }
   pan.onpointerdown=e=>{
    if(e.button!==0||pan.tabIndex<0)return;
@@ -38,7 +42,7 @@ export function nativeMixer({openInspector,openEffect,bypass,select,write,send,s
    const initial=strip.mix.pan;
    pan.onpointermove=m=>changePan(initial+(m.clientX-e.clientX+e.clientY-m.clientY)/90);
   };
-  pan.onlostpointercapture=()=>{pan.onpointermove=null;endDrag();};
+  pan.onlostpointercapture=()=>{pan.onpointermove=null;writePan.flush();endDrag();};
   pan.ondblclick=()=>{if(pan.tabIndex>=0)changePan(0);};
   pan.onkeydown=e=>{
    if(pan.tabIndex<0||!e.key.startsWith('Arrow'))return;

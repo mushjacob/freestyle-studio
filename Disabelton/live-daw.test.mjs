@@ -63,7 +63,7 @@ test('Live election and native controls follow IDs across room changes',()=>{
  delete state['al/t/m'];assert.equal(liveControls(state).length,1);
 });
 
-test('Live mixer publishes by stable ID, receives view changes without an echo and drops stale gestures',()=>{
+test('Live mixer publishes by stable ID, receives view changes without an echo and drops stale gestures',async()=>{
  const previousDocument=globalThis.document,previousFrame=globalThis.requestAnimationFrame;
  const make=()=>({children:[],setAttribute(){},append(...els){this.children.push(...els);},replaceChildren(){this.children=[];}});
  const body=make();globalThis.document={body,createElement:make};globalThis.requestAnimationFrame=fn=>fn();
@@ -78,7 +78,8 @@ test('Live mixer publishes by stable ID, receives view changes without an echo a
   layout.setView('arrangement');assert.deepEqual(messages.shift(),[['al/view',{...rows['al/view'],main:'Arranger'}]]);
   button.onclick();const panel=body.children[0],slider=panel.children[2].children[1].children[0];
   slider.valueAsNumber=.3;slider.oninput();assert.deepEqual(messages.shift(),[['al/mx/a/vol',.3]]);
-  live.controller={};slider.oninput();assert.equal(messages.length,0);
+  // A slider sends at most one op per 32 ms: the second move goes out on the trailing timer.
+  live.controller={};slider.oninput();await new Promise(resolve=>setTimeout(resolve,40));assert.equal(messages.length,0);
   live.connected=false;mixer.refresh();assert.equal(panel.hidden,true);assert.equal(button.hidden,true);
  }finally{globalThis.document=previousDocument;globalThis.requestAnimationFrame=previousFrame;}
 });
