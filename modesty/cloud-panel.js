@@ -23,6 +23,13 @@ function setProject(id, track = trackId) {
 export function setCloudPanelProject(id) { setProject(id || '', id === projectId ? trackId : ''); }
 /** There is no cloud tool panel. Standalone: the project picker. Embedded (or no picker): the host owns the
  * project, so this only announces that the engine is not ready yet (`vegetable-cloud-connect`). */
+/** File ▸ Open…: the host's project picker (Freestyle Home when embedded, the project list standalone). */
+export async function openProjectPicker() {
+  const host = (globalThis.parent !== globalThis ? globalThis.parent?.__freestyleStudioHost : null) || globalThis.__freestyleStudioHost;
+  if (typeof host?.showProjectPicker === 'function') return host.showProjectPicker();
+  return openCloudPanel();
+}
+
 export async function openCloudPanel() {
   const standalone = globalThis.__freestyleStudioHost;
   if (standalone?.mode === 'standalone' && typeof standalone.showProjectPicker === 'function') return standalone.showProjectPicker();

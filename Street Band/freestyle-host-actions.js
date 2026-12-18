@@ -38,4 +38,8 @@ export function switchStudioView(id) { freestyleHost()?.requestView?.(id); }
 export function openFreestyleShare() { return freestyleHost()?.openShare?.(); }
 export function openFreestyleMozart() { return freestyleHost()?.openMozart?.(); }
 export function toggleFreestyleChat() { return freestyleHost()?.toggleChat?.(); }
+/** Freestyle's own project picker (embedded: Freestyle Home; standalone: the project list). */
+export function openFreestyleProjects() { return freestyleHost()?.showProjectPicker?.(); }
+/** Freestyle's YouTube backing-track import (the same flow as the Default studio). */
+export function importFreestyleYouTube() { return freestyleHost()?.importYouTube?.(); }
 export function hostCan(name) { return typeof freestyleHost()?.[name] === 'function'; }
