@@ -5,7 +5,7 @@ import {freestyleHost} from './freestyle-host-transport.js';
 import {bindNativeAudioDrop,pickNativeAudio} from './native-audio-drop.js';
 // Render the connected Set directly from the Live bridge. Never write a synthetic
 // project into the saved cloud timeline. The cloud editors survive disconnect.
-import {arrangementEditor,attachClipGesture,editClip,pianoRoll,sessionEnvelopes,liveId} from './abl-live-edits.js';
+import {warpEditor,arrangementEditor,attachClipGesture,editClip,pianoRoll,sessionEnvelopes,liveId} from './abl-live-edits.js';
 import {liveTracks} from './abl-native-room.js';
 
 function el(tag,cls,text){
@@ -246,6 +246,10 @@ export function installLiveSet({getLive,layout,notice}){
     cells.push(piano);pianoRoll({box:piano,clip,getLive,notice,scroll});
    }
    if(clip.k==='a'){
+    if(getLive().canEdit&&!clip.ln){
+     const warp=el('div','als-device als-warp');
+     warpEditor({box:warp,clip,getLive,notice});cells.push(warp);
+    }
     const preview=el('div','als-audio-preview');
     preview.style.backgroundColor=clip.color;
     preview.append(el('span','als-caption',clip.w?'Audio · Warp':'Audio'));
