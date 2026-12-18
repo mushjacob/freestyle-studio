@@ -1,3 +1,4 @@
+import {toggleLogicTake,stopLogicTake} from './logic-live-take.js';
 import {paintLogicWave} from './logic-live-wave.js';
 import {freestyleHost} from './freestyle-host-transport.js';
 import {bindNativeAudioDrop} from './native-audio-drop.js';
@@ -367,6 +368,8 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
  function refresh(){if(!frame)frame=requestAnimationFrame(update);}
  return {
   refresh,
+  toggleMidiTake(){return toggleLogicTake(getLive(),selected,rows.get(selected)?.grid,notice);},
+  stopMidiTake(){stopLogicTake();},
   get active(){return !!session;},
   get inspecting(){return inspector.open;},
   inspect(force){
