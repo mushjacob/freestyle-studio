@@ -175,7 +175,13 @@ const engine=new CloudEngine();
 let liveDaw=null;
 // A running cloud take/preview still owns its stop action. Never hand its
 // first Stop to a newly connected desktop and leave it playing under the mix.
-function cloudRolling(){return engine.playing||engine.session.playing||engine.previewing||engine.playAttempt;}
+// A desktop Play can also set the session's is_playing flag. Once we have
+// a mirror position, those flags must not replace the native clock (or
+// lg/cy) with a cloud clock. Explicit browser previews still own Stop.
+function cloudRolling(){
+ return engine.previewing||engine.playAttempt||
+  (!liveDaw?.controller?.drivesPlayhead&&(engine.playing||engine.session.playing));
+}
 function liveTransport(){return liveDaw?.connected&&!recordingActive()&&!midiTake&&!cloudRolling();}
 function liveClock(at){return liveTransport()?logicClock(liveDaw,liveDaw.positionAt(at)):null;}
 function transportSeek(beat){return liveTransport()?liveDaw.transport('seek',beat):engine.seek(beat);}
