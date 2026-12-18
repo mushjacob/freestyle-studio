@@ -77,7 +77,9 @@ export function logicPanel({getLive,anchor,notice}){
  const expanded=new Set();
  let bound=null,picture=null,editable=false,editing=false;
  function show(open){
+  const changed=panel.hidden===open;
   panel.hidden=!open;toggle.setAttribute('aria-expanded',String(open));
+  if(changed)window.dispatchEvent(new Event('logic-inspector-changed'));
   if(open)refresh();
  }
  toggle.onclick=()=>show(panel.hidden);close.onclick=()=>show(false);
@@ -111,12 +113,6 @@ export function logicPanel({getLive,anchor,notice}){
    const strip=make(content,'article');strip.setAttribute('data-track-id',id);
    make(strip,'strong',name);
    const controls=make(strip,'div');
-   if(state['lg/tk/'+id]?.k==='audio'){
-    const options={getLive,trackId:id,daw:'logic',getHost:freestyleHost,beatAt:()=>getLive().positionAt()?.beat??0,notice};
-    bindNativeAudioDrop(strip,options);
-    const add=make(controls,'button','Add audio at playhead');
-    add.disabled=!editable;add.onclick=()=>pickNativeAudio(options);
-   }
    for(const {key,field,value} of mix){
     const label=make(controls,'label',field);
     const input=make(label,'input');input.disabled=!editable;
@@ -127,6 +123,12 @@ export function logicPanel({getLive,anchor,notice}){
      input.type='range';input.min=field==='pan'?'-1':'0';input.max='1';input.step='.001';input.value=value;
      input.oninput=()=>send(key,Number(input.value));
     }
+   }
+   if(state['lg/tk/'+id]?.k==='audio'){
+    const options={getLive,trackId:id,daw:'logic',getHost:freestyleHost,beatAt:()=>getLive().positionAt()?.beat??0,notice};
+    bindNativeAudioDrop(strip,options);
+    const add=make(controls,'button','Add audio at playhead');
+    add.disabled=!editable;add.onclick=()=>pickNativeAudio(options);
    }
    for(const fx of effects){
     const state=fx.value.legacy?fx.value:fx.value.state;
@@ -201,7 +203,7 @@ export function logicPanel({getLive,anchor,notice}){
   }
   content.scrollTop=scroll;content.scrollLeft=left;
  }
- return {refresh,focus(id){
+ return {refresh,get open(){return !panel.hidden;},close(){show(false);},focus(id){
   show(true);const target=Array.from(content.children).find(strip=>strip.dataset.trackId===id);
   if(target)content.scrollTop=target.offsetTop-content.offsetTop;
  }};

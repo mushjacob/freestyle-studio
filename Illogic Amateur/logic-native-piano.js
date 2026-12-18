@@ -23,7 +23,13 @@ export function nativePiano({getLive,send,notice}){
  const viewport=make(host,'div','native-roll-viewport'),body=make(viewport,'div','native-roll-body');
  const keys=make(body,'div','native-roll-keys'),grid=make(body,'div','native-roll-grid');
  let key=null,value=null,ppq=960,selected=null,editable=false,voice=null,displayed=null,pending=null,patternList='';
- let pixelsPerTick=0;
+ let pixelsPerTick=0,needsCenter=false;
+ function centerNotes(){
+  if(!needsCenter||!value||!viewport.clientHeight)return;
+  viewport.scrollTop=Math.max(0,(127-(value.nt[0]?.[2]??60))*rowHeight-viewport.clientHeight/2);
+  needsCenter=false;
+ }
+ new ResizeObserver(centerNotes).observe(viewport);
  function release(){voice?.release();voice=null;}
  function preview(pitch,level){
   release();
@@ -139,7 +145,7 @@ export function nativePiano({getLive,send,notice}){
   displayed=key;
   paint();
   if(!value)status.textContent='Create or select a MIDI region in Logic Pro.';
-  else if(changed)viewport.scrollTop=Math.max(0,(127-(value.nt[0]?.[2]??60))*rowHeight-106);
+  else if(changed){needsCenter=true;centerNotes();}
  }
  regions.onchange=()=>{key=regions.value;redraw();};
  let redraw=()=>{};

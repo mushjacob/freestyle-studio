@@ -53,7 +53,7 @@ function paintPreview(canvas,region){
  }
 }
 
-export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,notice,openInspector,openSteps,openPiano,quantize,setMixerFilter}){
+export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,notice,openInspector,inspector,openSteps,openPiano,quantize,setMixerFilter}){
  const lanes=document.createElement('div');lanes.id='logic-native-lanes';cloud.after(lanes);
  let previousMixerFilter=null;
  let saved=null,session=null,snapshot=null,selected=null,armed=null,editable=false,drag=null,frame=0;
@@ -226,6 +226,7 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
   if(session&&(!live?.connected||session!==live.controller)){
    document.body.classList.remove('logic-native');lanes.replaceChildren();rows.clear();folds.clear();mixer.clear();piano.clear();showMidi=null;
    drag=session=snapshot=selected=armed=selectedPattern=previousPattern=pending=null;steps.replaceChildren();
+   window.dispatchEvent(new Event('logic-inspector-changed'));
    if(previousMixerFilter)setMixerFilter(previousMixerFilter);previousMixerFilter=null;
    if(saved)setView(saved);saved=null;
   }
@@ -239,6 +240,7 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
    previousMixerFilter=document.querySelector('#mixer').dataset.mixerFilter;
    setMixerFilter('tracks');
    document.body.classList.add('logic-native');
+   window.dispatchEvent(new Event('logic-inspector-changed'));
    setView({scale:Math.max(48,(viewport.clientWidth-gutter)/4),rowHeight:52,scrollLeft:0,scrollTop:0});
   }
   snapshot=state;editable=live.canEdit;
@@ -275,5 +277,24 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
   piano.render(tracks,ppq,editable,showMidi);showMidi=null;
  }
  function refresh(){if(!frame)frame=requestAnimationFrame(update);}
- return {refresh};
+ return {
+  refresh,
+  get active(){return !!session;},
+  get inspecting(){return inspector.open;},
+  inspect(force){
+   if(force??!inspector.open)openInspector(selected);
+   else inspector.close();
+   return inspector.open;
+  },
+  toggle(field){
+   const current=valueOf(selected,field);
+   if(editable&&typeof current==='boolean')write(selected,field,!current);
+   else notice('This control is unavailable on the selected Logic track.');
+  },
+  moveSelection(delta){
+   const order=Array.from(lanes.children),at=order.findIndex(el=>el.dataset.logicTrack===selected);
+   const next=order[Math.max(0,Math.min(order.length-1,at+delta))];
+   if(next){select(next.dataset.logicTrack);next.scrollIntoView({block:'nearest'});}
+  }
+ };
 }

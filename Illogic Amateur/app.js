@@ -4674,7 +4674,7 @@ async function pauseForHiddenView(){
 const logicTracks=logicPanel({getLive:()=>liveDaw,anchor:$('.logic-titlebar .hint-display')||$('#play'),notice:toast});
 const nativeLogic=nativeTimeline({getLive:()=>liveDaw,viewport:$('#arrangement-scroll'),cloud:$('#track-lanes'),
  getView:playlistView,setView:applyPlaylistView,gutter:PLAYLIST_GUTTER,notice:toast,
- openInspector:id=>logicTracks.focus(id),openSteps:()=>showWindow('rack'),openPiano:()=>showWindow('piano'),quantize,setMixerFilter});
+ inspector:logicTracks,openInspector:id=>logicTracks.focus(id),openSteps:()=>showWindow('rack'),openPiano:()=>showWindow('piano'),quantize,setMixerFilter});
 liveDaw=installLiveDaw({
  host:freestyleHost(),monitor:engine.monitor,viewId:'illogic-amateur',roomDaw:'logic',
  getProjectId:()=>engine.projectId,onNotice:toast,anchor:$('.logic-titlebar .hint-display')||$('#play'),
@@ -4956,6 +4956,7 @@ function logicTrimNoteEnds({pool='all',force=false,gap=8}={}){
  return transformPianoNotes(notes=>{const picked=new Set(notes.map(note=>note.id));return notes.map(note=>{const next=all.filter(other=>other.id!==note.id&&other.start>note.start+1e-9&&(pool==='selected'?picked.has(other.id):pool==='pitch'?other.pitch===note.pitch:true)).sort((a,b)=>a.start-b.start)[0];if(!next||!force&&next.start>=note.start+note.duration-1e-9)return note;return{...note,duration:Math.max(min,next.start-note.start-gap/960)};});});
 }
 const logicShell=installLogicShell({
+ native:nativeLogic,
  document,menu,toast,fail,dialog,textDialog,command:(name,args)=>logicKeyCommand(name,args),mainMenu:name=>menuItems[name]?.()||[],catchEnabled:()=>logicCatch,
  getProject:()=>project,findClip,allClips,selectedIds:()=>playlistSelection.ids,
  selectRegions:ids=>{playlistSelection.select(ids);selectedClip=playlistSelection.ids.values().next().value||null;paintPlaylistSelection();},
