@@ -265,6 +265,15 @@ export function flPatternDeleteOps(number){
 }
 /** A pattern the view creates with number N: its name, and the delete mark of an earlier pattern N cleared. */
 export function flPatternCreateOps(number,name){return[...flPatternNameOps(number,name),[`pat/${number}/del`,null]];}
+/** Only FL-assigned pattern numbers travel in pat/sel. */
+export function flSelectedPattern(state){
+ const value=state?.['pat/sel'];
+ return int(value)&&value>=1&&value<=9999?value:null;
+}
+export function flSelectPatternOps(number){
+ if(!int(number)||number<1||number>9999)throw fail('That is not an FL Studio pattern.');
+ return [['pat/sel',number]];
+}
 /** FL pattern numbers the room marks deleted (`pat/<N>/del` = 1), ascending. */
 export function flDeletedPatterns(state){
  const out=[];for(const [key,value]of Object.entries(state||{})){const m=/^pat\/(\d+)\/del$/.exec(key);if(m&&(value===1||value===true))out.push(Number(m[1]));}

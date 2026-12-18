@@ -25,6 +25,7 @@ export function nativeMixer({openInspector,openEffect,bypass,select,write,send,s
   mute.setAttribute('aria-label','Mute');solo.setAttribute('aria-label','Solo');
   const strip={el,heading,source,fx,pan,readout,volume,mute,solo,mix:{}};
   el.onpointerdown=()=>{if(!strip.surface)select(id);};
+  heading.onclick=()=>{if(!strip.surface){select(id);openInspector(id);}};
   mute.onclick=()=>write(id,'mute',!strip.mix.mute);
   solo.onclick=()=>write(id,'solo',!strip.mix.solo);
   volume.onpointerdown=e=>{beginDrag(volume);volume.setPointerCapture(e.pointerId);};
@@ -78,7 +79,7 @@ export function nativeMixer({openInspector,openEffect,bypass,select,write,send,s
    strip.surface=track.surface;el.classList.toggle('stack-child',!!track.parent&&!visible.has(id));
    el.classList.toggle('output-strip',!!track.surface);el.dataset.kind=track.stack?'stack':track.kind;
    heading.disabled=!!track.surface;
-   heading.textContent=name;heading.title=name;
+   heading.textContent=name;heading.title=track.surface?name:name+' · Open channel settings and routing';
    const prefix='lg/mx/'+track.index+'/';
    source.textContent=track.surface?'Output':kind==='audio'?'Audio':track.stack?'Stack':visible.has(id)&&state[prefix+'inst']||'Instrument';
    const slots=effects.map(effect=>effect.name);

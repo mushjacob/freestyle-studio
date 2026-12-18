@@ -6,7 +6,7 @@ import {freestyleHost} from './freestyle-host-transport.js';
 import {bindNativeAudioDrop,pickNativeAudio} from './native-audio-drop.js';
 // Render the connected Set directly from the Live bridge. Never write a synthetic
 // project into the saved cloud timeline. The cloud editors survive disconnect.
-import {warpEditor,arrangementEditor,attachClipGesture,editClip,pianoRoll,liveId} from './abl-live-edits.js';
+import {warpEditor,arrangementEditor,attachClipGesture,editClip,pianoRoll,readNotes,liveId} from './abl-live-edits.js';
 import {sessionEnvelopes} from './abl-live-envelope.js';
 import {liveTracks} from './abl-native-room.js';
 
@@ -57,6 +57,49 @@ export function projectLiveSet(state){
   }
  }
  return {tracks,scenes:scenes.sort(order),end};
+}
+
+// Live compresses larger clips. Serialize decompression and abandon old
+// renders before allocating canvases for a zoomed or replaced arrangement.
+let previews=Promise.resolve();
+function previewMidi(caption,clip,pixels){
+ previews=previews.then(async()=>{
+  if(!caption.isConnected)return;
+  const rows=await readNotes(clip.notes);
+  if(!caption.isConnected||!rows.length)return;
+  const span=clip.e-clip.s,{ls,le}=clip,loop=!!clip.l&&le>ls;
+  let offset=clip.sm??ls??0;
+  if(loop&&offset>=le)offset=ls+(offset-ls)%(le-ls);
+  const canvas=el('canvas','als-midi-preview');
+  canvas.width=Math.max(1,Math.min(4096,Math.ceil(pixels*devicePixelRatio)));
+  canvas.height=96;
+  let low=127,high=0;
+  for(const [pitch] of rows){low=Math.min(low,pitch);high=Math.max(high,pitch);}
+  // Paint the first, possibly trimmed pass and a single repeat tile.
+  // A very short loop may repeat thousands of times inside a single pixel.
+  function paint(surface,from,length){
+   const ctx=surface.getContext('2d'),scale=surface.width/length;
+   for(const [pitch,start,duration,,muted] of rows){
+    const a=Math.max(from,start),b=Math.min(start+duration,from+length);
+    if(b<=a)continue;
+    ctx.fillStyle=muted?'#14141455':'#141414';
+    ctx.fillRect(Math.floor((a-from)*scale),85-77*(pitch-low)/Math.max(1,high-low),
+     Math.max(1,(b-a)*scale),6);
+   }
+  }
+  const first=loop?Math.min(span,le-offset):span,scale=canvas.width/span;
+  const ctx=canvas.getContext('2d');
+  ctx.save();ctx.beginPath();ctx.rect(0,0,first*scale,canvas.height);ctx.clip();
+  paint(canvas,offset,span);ctx.restore();
+  if(first<span){
+   const tile=el('canvas'),length=Math.min(le-ls,span-first);
+   const width=Math.max(1,length*scale);
+   tile.width=Math.ceil(width);tile.height=canvas.height;
+   paint(tile,ls,length);
+   for(let x=first*scale;x<canvas.width;x+=width)ctx.drawImage(tile,x,0,width,canvas.height);
+  }
+  caption.replaceWith(canvas);
+ }).catch(()=>{caption.textContent='MIDI preview unavailable';});
 }
 
 export function installLiveSet({getLive,layout,notice}){
@@ -189,13 +232,9 @@ export function installLiveSet({getLive,layout,notice}){
     const block=button('als-clip',clip.name,e=>{e.stopPropagation();select(track,clip);});
     block.style.left=clip.s*beatWidth+'px';block.style.width=(clip.e-clip.s)*beatWidth+'px';block.style.backgroundColor=clip.color;
     block.dataset.clip=clip.id;block.title=clip.name+' · '+(clip.e-clip.s)+' beats';
-    if(Array.isArray(clip.notes)&&clip.notes.length){
-     const notes=clip.notes.slice(0,2000),pitches=notes.map(n=>n[0]),lo=Math.min(...pitches),hi=Math.max(...pitches);
-     for(const [pitch,start,len] of notes){
-      const note=el('i','als-note');note.style.left=(start-(clip.sm||0))*beatWidth+'px';note.style.width=Math.max(1,len*beatWidth)+'px';
-      note.style.bottom=(5+35*(pitch-lo)/Math.max(1,hi-lo))+'px';block.append(note);
-     }
-    }else block.append(el('span','als-caption',clip.k==='a'?(clip.w?'Audio · Warp':'Audio'):'MIDI'));
+    const caption=el('span','als-caption',clip.k==='a'?(clip.w?'Audio · Warp':'Audio'):'MIDI');
+    block.append(caption);
+    if(clip.k==='m'&&clip.notes?.length)previewMidi(caption,clip,(clip.e-clip.s)*beatWidth);
     attachClipGesture({block,clip,getLive,beatWidth,notice,select:()=>select(track,clip)});
     lane.append(block);
     if(clip.k==='a')paintLiveWave(block,clip,state.tempo??getLive()?.positionAt()?.bpm,freestyleHost()).catch(()=>{});

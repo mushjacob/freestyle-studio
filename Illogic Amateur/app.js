@@ -121,7 +121,7 @@ import {RecordingRegionView} from './logic-recording-region.js';
 import {mountAudioEditor} from './logic-audio-editor.js';
 import {NoteTake,takeToRegionNotes,takeLengthBeats,paintTakeNotes,midiCountInPlan} from './logic-note-recorder.js';
 import {installLiveDaw} from './live-daw.js';
-import {logicClock,logicCycle,logicVoice,logicTempo,toggleLogic} from './logic-live.js';
+import {logicClock,logicCycle,logicEndBeat,logicVoice,logicTempo,toggleLogic} from './logic-live.js';
 import {nativeTimeline} from './logic-native.js';
 import {logicPanel} from './logic-panel.js';
 import {freestyleHost} from './freestyle-host-transport.js';
@@ -976,7 +976,8 @@ function ensureTimelineCorner(ruler){
  const corner=document.createElement('div');corner.className='timeline-corner';corner.id='timeline-corner';corner.setAttribute('aria-hidden','true');ruler.before(corner);
 }
 function renderTimelineGeometry(clock=liveClock()||engine.session.positionAt?.()||engine.positionAt?.()||{}){queueMicrotask(()=>{try{paintClipWaves();}catch{}});
- const loopEnd=clock.loopEnabled?(Number(clock.loopEndSec)||0)*(clock.bpm||project.bpm)/60:0,length=Math.max(64,loopEnd,...allClips().map(c=>c.start+c.length)),bars=Math.max(16,Math.ceil(length/4)+4,Math.ceil(Math.max(0,$('#arrangement-scroll').clientWidth-PLAYLIST_GUTTER)/barWidth)+4);
+ const arrangementEnd=logicEndBeat(liveDaw)??allClips().reduce((end,c)=>Math.max(end,c.start+c.length),0);
+ const loopEnd=clock.loopEnabled?(Number(clock.loopEndSec)||0)*(clock.bpm||project.bpm)/60:0,length=Math.max(64,loopEnd,arrangementEnd),bars=Math.max(16,Math.ceil(length/4)+4,Math.ceil(Math.max(0,$('#arrangement-scroll').clientWidth-PLAYLIST_GUTTER)/barWidth)+4);
  $('#arrangement').style.width=`calc(${PLAYLIST_GUTTER}px + ${bars} * var(--bar))`;
  // Ruler: bar numbers every 1, 2, 4, 8 ... bars by zoom; beat then division ticks and labels ("5 2", "5 2 3") when zoomed in.
  const ruler=$('#timeline-ruler');ensureTimelineCorner(ruler);renderBarRuler(ruler,bars,barWidth,{host:$('#playlist')});
@@ -3164,7 +3165,12 @@ window.addEventListener('beforeunload',()=>playlistKeyboard.destroy(),{once:true
 
 playlistLoop=new PlaylistLoopRegion({
  getClock:()=>liveClock()||engine.session.positionAt?.()||{},
- setRange:range=>liveTransport()?logicCycle(liveDaw,range):engine.setLoopRegion(range),
+ getMirror:()=>liveDaw?.connected?liveDaw.controller:null,
+ getMirrorEnd:()=>logicEndBeat(liveDaw),
+ setRange:range=>{
+  if(liveDaw?.connected&&!liveTransport())throw new Error('Finish the current recording or preview before changing Cycle.');
+  return liveTransport()?logicCycle(liveDaw,range):engine.setLoopRegion(range);
+ },
  ruler:$('#timeline-ruler'),viewport:$('#arrangement-scroll'),engine,getProject:()=>project,getScale:()=>barWidth,getSnap:()=>Number($('#snap').value),dialog,onError:fail,onGestureEnd:()=>{if(engine.pending)engine.update(engine.pending);},onChanged:result=>{if(result?.mirror)return;lastLoopKey='';renderPlaylist();updateTick(engine.positionAt());toast('Loop change acknowledged by Freestyle.');}});
 const arrangementScroll=$('#arrangement-scroll');
 function syncPlaylistCursorViewport(){
@@ -3698,7 +3704,13 @@ function startTransportFrames(){if(playheadFrame===null)playheadFrame=requestAni
 // Default primes its sink/receiver on pointer intent over the transport and rack : the first Space/Play is instant.
 document.addEventListener('pointerdown',event=>{if(!liveDaw?.connected&&event.target?.closest?.('#play,#mode,#stop,#rack'))engine.primeTransport?.('pointer-intent');},{passive:true,capture:true});
 engine.onTick=t=>{if(liveTransport()&&liveDaw.controller.drivesPlayhead)return;if(t.playing)startTransportFrames();else{if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;if(rangePlayback&&!stopRequest&&!t.localStop&&finishRangePlayback())return;updateTick(t);}};engine.onEnded=()=>{if(!liveTransport())return stop();};
-async function toggleLoopPlayback(){if(liveTransport())return logicCycle(liveDaw,{enabled:!liveClock()?.loopEnabled});const scope=playbackUiScope(),clock=await engine.ensureTransportKnown({loop:true});if(scope!==playbackUiScope()||engine.loading)throw Object.assign(new Error('The project changed before its loop could be toggled.'),{name:'AbortError'});if(transportClockUnknown(clock)||typeof clock.loopEnabled!=='boolean')throw new Error('Freestyle has not supplied the current loop state.');/* #17 (2026-11-18): the loop switch and the region are separate in Freestyle: {enabled:false} keeps the cycle area and
+async function toggleLoopPlayback(){
+ if(liveDaw?.connected){
+  const clock=liveClock();
+  if(!clock)throw new Error('Wait for the Logic Pro transport before changing Cycle.');
+  return logicCycle(liveDaw,{enabled:!clock.loopEnabled});
+ }
+ const scope=playbackUiScope(),clock=await engine.ensureTransportKnown({loop:true});if(scope!==playbackUiScope()||engine.loading)throw Object.assign(new Error('The project changed before its loop could be toggled.'),{name:'AbortError'});if(transportClockUnknown(clock)||typeof clock.loopEnabled!=='boolean')throw new Error('Freestyle has not supplied the current loop state.');/* #17 (2026-11-18): the loop switch and the region are separate in Freestyle: {enabled:false} keeps the cycle area and
  {enabled:true} alone loops it again. Only a project that never had a cycle area answers 409 loop_region_required; Logic
  then shows its default cycle area (bars 1–5), which is sent explicitly. */return playlistLoop.apply({enabled:!clock.loopEnabled}).catch(error=>{if(clock.loopEnabled||!loopRegionRequired(error))throw error;clientLog('cycle-default-area',{code:'loop_region_required',requestId:error?.requestId??error?.cause?.requestId??null});return playlistLoop.apply({enabled:true,startBeat:0,endBeat:16});});}
 /** 409 loop_region_required: Cycle was switched on with no cycle area (any error envelope). */
@@ -4710,6 +4722,9 @@ liveDaw=installLiveDaw({
  onChange:()=>{nativeLogic.refresh();logicTracks.refresh();},onOps:ops=>{
   nativeLogic.refresh();
   logicTracks.refresh();
+  if(project&&liveDaw?.connected&&(!ops.length||ops.some(([key])=>key.startsWith('lg/rg/')||key.startsWith('lg/tk/')||key==='lg/ppq'))){
+   renderTimelineGeometry();
+  }
   if(liveTransport()&&project&&ops.some(([key])=>key==='lg/cy'||key==='lg/metronome')){
    const clock=liveClock();if(clock)updateTick(clock);
   }

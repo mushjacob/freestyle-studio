@@ -8,8 +8,12 @@
 #playlist .fl-automation-point{position:absolute;width:9px;height:9px;margin:-5px 0 0 -5px;border-radius:50%;background:#e9f3c5;border:1px solid #2d4844;cursor:move;z-index:5;touch-action:none}
 #playlist .fl-automation-point:hover{background:#fff}
 .fl-insert-channels{margin:6px 4px 0;font-size:10px;color:#8b979e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* The "Follow" button is a word, not an icon: a square tool button cut it to "Fol". */
-.mirror-follow.tool-square{width:auto!important;min-width:max-content;max-width:none;flex:none;padding:0 7px;font-size:11px;letter-spacing:.02em;white-space:nowrap;overflow:visible}
+/* Follow uses the label and a status dot, even in a compact toolbar. */
+header.toolbar .second-row > .mirror-follow.tool-square,.mirror-follow.tool-square{min-height:0;width:auto!important;min-width:max-content;max-width:none;flex:none;display:inline-flex;align-items:center;align-self:center;gap:6px;height:22px!important;margin-right:8px;padding:0 8px;font-size:11px;white-space:nowrap;overflow:visible;border-radius:11px}
+.mirror-follow.tool-square[hidden]{display:none!important}
+.mirror-follow.tool-square::before{content:"";width:7px;height:7px;border-radius:50%;background:#7b878d;flex:none}
+header.toolbar .second-row > .mirror-follow.tool-square.lit,.mirror-follow.tool-square.lit{background:rgba(181,230,100,.12);border-color:rgba(181,230,100,.45);color:#d9f2a8;box-shadow:none;text-shadow:none}
+.mirror-follow.tool-square.lit::before{background:#b5e664;box-shadow:0 0 5px #b5e66499}
 /* A loaded FL effect slot reads as loaded: the plug-in's name in the bright text colour, upright (empty slots stay dim italic). */
 #effect-rack .effect-slot-loaded .cloud-plugin-slot[data-fl-slot] .effect-slot-name{color:#d6dde1;font-style:normal}
 #effect-rack .effect-slot-loaded.bypassed .cloud-plugin-slot[data-fl-slot] .effect-slot-name{color:#8d989d}
