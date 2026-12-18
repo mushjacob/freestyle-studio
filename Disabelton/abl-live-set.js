@@ -1,3 +1,4 @@
+import {throttleRange} from './live-input-throttle.js';
 import {liveMidiTake} from './abl-live-midi-take.js';
 import {watchNumber,reflectNumber} from './abl-number-edit.js';
 import {cacheUploadedWave,paintLiveWave} from './abl-live-wave.js';
@@ -104,7 +105,8 @@ export function installLiveSet({getLive,layout,notice}){
    const box=el('label','als-field',label);node=el('input','als-input');
    if(min===null){node.type='number';node.step='any';watchNumber(node,refresh);}
    else{node.type='range';node.min=min;node.max=max;node.step='.001';}
-   node[node.type==='range'?'oninput':'onchange']=()=>{if(Number.isFinite(node.valueAsNumber))write(key,node.valueAsNumber);};
+   if(node.type==='range')throttleRange(node,v=>{if(Number.isFinite(v))write(key,v);});
+   else node.onchange=()=>{if(Number.isFinite(node.valueAsNumber))write(key,node.valueAsNumber);};
    box.append(node);parent.append(box);
   }
   node.setAttribute('aria-label',label);node.dataset.liveKey=key;
@@ -170,7 +172,9 @@ export function installLiveSet({getLive,layout,notice}){
   ruler.onclick=seek;grid.append(ruler);
   for(const track of tracks){
    const row=el('div','als-row'),lane=el('div','als-lane');row.dataset.track=track.id;
-   lane.onclick=seek;
+   // Like Logic and FL: an empty-lane click moves the playhead only while the
+   // desktop is stopped and this tab has transport rights (the ruler always seeks).
+   lane.onclick=e=>{const live=getLive();if(e.target===lane&&live?.controller?.canTransport&&live.positionAt()?.playing===false)seek(e);};
    if(track.kind==='a')bindNativeAudioDrop(lane,audioOptions(track,event=>{
     const at=Math.max(0,(event.clientX-lane.getBoundingClientRect().left)/beatWidth);
     return event.altKey?at:Math.round(at*4)/4;

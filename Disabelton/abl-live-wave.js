@@ -1,6 +1,13 @@
 // Arrangement and Session clips refer to immutable room media. Never request a factory
 // pack path, a local file name or a peer-provided URL.
-const maxBytes=128*1024*1024;
+// Decoding is bounded for phones (iOS kills a tab that holds too much decoded
+// audio): uncompressed media up to 24 MB, compressed media (which expands far
+// more when decoded) up to 8 MB, and peaks of at most 24 clips kept. A bigger
+// file is drawn as a flat block instead of being downloaded and decoded.
+const maxBytes=24*1024*1024,maxCompressedBytes=8*1024*1024,maxClips=24;
+const COMPRESSED=/^(mp3|m4a|aac|mp4|ogg|oga|opus|flac|webm|caf)$/i;
+const limitFor=ext=>COMPRESSED.test(ext||'')?maxCompressedBytes:maxBytes;
+const TOO_LARGE=Object.freeze({tooLarge:true}),FLAT=Object.freeze({flat:true});
 const cache=new Map();
 let queue=Promise.resolve();
 const key=(project,sha)=>project+':'+sha;
@@ -21,36 +28,38 @@ async function peaks(data){
  }
  return {low,high,duration:audio.duration};
 }
-function remember(id,load){
+function remember(id,load,limit=maxBytes){
  const task=queue.then(async()=>{
   if(cache.get(id)!==task)return;
   const bytes=await load();
-  if(bytes?.byteLength&&bytes.byteLength<=maxBytes)return peaks(bytes);
+  if(bytes===TOO_LARGE||bytes?.byteLength>limit)return FLAT;
+  if(bytes?.byteLength)return peaks(bytes);
  }).catch(()=>null);
  queue=task.then(()=>{});
  cache.set(id,task);
- if(cache.size>64)cache.delete(cache.keys().next().value);
+ if(cache.size>maxClips)cache.delete(cache.keys().next().value);
  return task;
 }
 
 // A successful upload already supplied these exact bytes and their hash.
-export function cacheUploadedWave(project,{data,sha256}){
- if(data.byteLength<=maxBytes&&!cache.has(key(project,sha256)))remember(key(project,sha256),()=>data);
+export function cacheUploadedWave(project,{data,sha256,ext}){
+ // Without the file type, assume compressed media (the smaller limit).
+ const limit=ext?limitFor(ext):maxCompressedBytes;
+ if(data.byteLength<=limit&&!cache.has(key(project,sha256)))remember(key(project,sha256),()=>data,limit);
 }
 
-async function download(host,project,sha){
+async function download(host,project,sha,limit=maxBytes){
  if(host.getProjectId?.()!==project)return;
  const response=await host.apiFetch('/api/v1/sync/blobs/'+sha+'/content',{method:'GET',signal:AbortSignal.timeout(20000)});
- if(!response.ok||Number(response.headers.get('content-length'))>maxBytes){
-  await response.body?.cancel();return;
- }
+ if(!response.ok){await response.body?.cancel();return;}
+ if(Number(response.headers.get('content-length'))>limit){await response.body?.cancel();return TOO_LARGE;}
  const reader=response.body.getReader(),parts=[];
  let size=0;
  while(true){
   const {value,done}=await reader.read();
   if(done)break;
   size+=value.byteLength;
-  if(size>maxBytes){await reader.cancel();return;}
+  if(size>limit){await reader.cancel();return TOO_LARGE;}
   parts.push(value);
  }
  const bytes=await new Blob(parts).arrayBuffer();
@@ -84,11 +93,11 @@ export function sourceWindow(clip,tempo){
 }
 
 export async function paintLiveWave(block,clip,tempo,host,attempt=0){
- const project=host?.getProjectId?.(),sha=/^m:([0-9a-f]{64})\.[a-z0-9]+$/i.exec(clip.f)?.[1];
+ const project=host?.getProjectId?.(),match=/^m:([0-9a-f]{64})\.([a-z0-9]+)$/i.exec(clip.f),sha=match?.[1];
  const view=sourceWindow(clip,tempo);
  if(!project||!sha||!view)return;
- const id=key(project,sha);
- const task=cache.get(id)||remember(id,()=>download(host,project,sha));
+ const id=key(project,sha),limit=limitFor(match[2]);
+ const task=cache.get(id)||remember(id,()=>download(host,project,sha,limit),limit);
  const wave=await task;
  if(!wave&&cache.get(id)===task)cache.delete(id);
  const current=()=>block.isConnected&&host.getProjectId?.()===project;
@@ -99,6 +108,12 @@ export async function paintLiveWave(block,clip,tempo,host,attempt=0){
    if(current())paintLiveWave(block,clip,tempo,host,attempt+1).catch(()=>{});
   },1000*3**attempt);
   else block.title+=' · Waveform unavailable';
+  return;
+ }
+ if(wave.flat){
+  const flat=paintFlat(Math.min(4096,Math.ceil(block.clientWidth*devicePixelRatio)),'rgba(0,0,0,.5)');
+  flat.className='als-wave';block.title+=' · Large file: waveform not drawn';
+  block.querySelector('.als-caption')?.replaceWith(flat);
   return;
  }
  const canvas=document.createElement('canvas');
@@ -126,4 +141,13 @@ export async function paintLiveWave(block,clip,tempo,host,attempt=0){
  }
  canvas.className='als-wave';canvas.setAttribute('aria-hidden','true');
  block.querySelector('.als-caption')?.replaceWith(canvas);
+}
+
+/** A clip too large to decode on this device: a flat block at the clip's level. */
+function paintFlat(canvasWidth,fill){
+ const canvas=document.createElement('canvas');
+ canvas.setAttribute('aria-hidden','true');
+ const width=canvas.width=Math.max(1,canvasWidth),ctx=canvas.getContext('2d');
+ canvas.height=120;ctx.fillStyle=fill;ctx.fillRect(0,56,width,8);
+ return canvas;
 }

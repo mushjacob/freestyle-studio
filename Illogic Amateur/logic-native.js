@@ -1,3 +1,4 @@
+import {throttleInput,throttleRange} from './live-input-throttle.js';
 import {toggleLogicTake,stopLogicTake} from './logic-live-take.js';
 import {paintLogicWave} from './logic-live-wave.js';
 import {freestyleHost} from './freestyle-host-transport.js';
@@ -217,10 +218,11 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
   volume.min=0;volume.max=1;volume.step=.001;
   volume.onpointerdown=e=>{drag=volume;volume.setPointerCapture(e.pointerId);};
   volume.onlostpointercapture=endDrag;
-  volume.oninput=()=>write(id,'volume',Number(volume.value));
+  throttleRange(volume,v=>write(id,'volume',v));
   const pan=row.pan=label.querySelector('.logic-track-pan');
+  const writePan=throttleInput(v=>write(id,'pan',v));
   function change(value){
-   const v=Math.min(1,Math.max(-1,value));setPan(pan,v);write(id,'pan',v);
+   const v=Math.min(1,Math.max(-1,value));setPan(pan,v);writePan(v);
   }
   pan.onpointerdown=e=>{
    if(e.button!==0||pan.tabIndex<0)return;
@@ -228,7 +230,7 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
    const start=valueOf(id,'pan');
    pan.onpointermove=m=>{if(drag===pan)change(start+(m.clientX-e.clientX+e.clientY-m.clientY)/90);};
   };
-  pan.onlostpointercapture=()=>{pan.onpointermove=null;endDrag();};
+  pan.onlostpointercapture=()=>{pan.onpointermove=null;writePan.flush();endDrag();};
   pan.ondblclick=()=>{if(pan.tabIndex>=0)change(0);};
   pan.onkeydown=e=>{
    if(pan.tabIndex<0||!e.key.startsWith('Arrow'))return;

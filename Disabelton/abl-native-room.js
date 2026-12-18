@@ -1,3 +1,4 @@
+import {throttleRange} from './live-input-throttle.js';
 import {watchNumber,reflectNumber} from './abl-number-edit.js';
 // Remote Script IDs are stable across reordering. Never use Mozart channel
 // numbers, names or array indices as Live object IDs.
@@ -78,7 +79,8 @@ export function installLiveMixer({layout,anchor,tempo,notice,getLive}){
     const label=create('label',item.label),input=create('input');input.type=item.type;fields.set(item.key,input);
     if(item.type==='range'){input.min=item.min;input.max=item.max;input.step='0.001';}
     if(item.type==='number'){input.step='any';watchNumber(input,refresh);}
-    input[item.type==='range'?'oninput':'onchange']=()=>edit(item.key,item.type==='checkbox'?Number(input.checked):input.valueAsNumber,controller);
+    if(item.type==='range')throttleRange(input,v=>edit(item.key,v,controller));
+    else input.onchange=()=>edit(item.key,item.type==='checkbox'?Number(input.checked):input.valueAsNumber,controller);
     label.append(input);section.append(label);
    }
   }

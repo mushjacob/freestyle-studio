@@ -1,3 +1,4 @@
+import {throttleRange} from './live-input-throttle.js';
 import {freestyleHost} from './freestyle-host-transport.js';
 import {bindNativeAudioDrop,pickNativeAudio} from './native-audio-drop.js';
 // LogicSDKSidecar identifies tracks by room key. Never infer a destination from a
@@ -135,7 +136,7 @@ export function logicPanel({getLive,anchor,notice}){
      input.onchange=()=>send(key,input.checked);
     }else{
      input.type='range';input.min=field==='pan'?'-1':'0';input.max='1';input.step='.001';input.value=value;
-     input.oninput=()=>send(key,Number(input.value));
+     throttleRange(input,v=>send(key,v));
     }
    }
    if(state['lg/tk/'+id]?.k==='audio'){
