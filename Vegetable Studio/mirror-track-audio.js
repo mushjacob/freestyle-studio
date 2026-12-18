@@ -20,7 +20,10 @@ import {tuneAudioReceiver} from './cloud-monitor.js';
  *  The track plays through one hidden `<video playsinline>` element that a user gesture primes (autoplay policy).
  *  Everything that touches the page is injected, so the logic runs under node:test. */
 
-/** The answer SDP with stereo Opus: `stereo=1;sprop-stereo=1` on the Opus `a=fmtp` line of every `m=audio` section
+// Match Default Studio's receiver capabilities. These are ceilings, not the sender's target bitrate.
+const opusReceiveParams='stereo=1;sprop-stereo=1;maxplaybackrate=48000;maxaveragebitrate=510000';
+
+/** The answer SDP with stereo Opus on the Opus `a=fmtp` line of every `m=audio` section
  *  (libwebrtc decodes to mono without `stereo=1` in the receiver's description). Other parameters are kept; an SDP
  *  without Opus is returned as it is. */
 export function stereoOpusSdp(sdp){
@@ -34,9 +37,9 @@ export function stereoOpusSdp(sdp){
   if(payload===null){index=end-1;continue;}
   const prefix=`a=fmtp:${payload} `;let at=-1;for(let i=index+1;i<end;i++)if(lines[i].startsWith(prefix)){at=i;break;}
   if(at>=0){
-   const params=lines[at].slice(prefix.length).split(';').map(part=>part.trim()).filter(Boolean).filter(part=>!/^(?:sprop-)?stereo(?:=|$)/.test(part));
-   lines[at]=prefix+[...params,'stereo=1','sprop-stereo=1'].join(';');
-  }else{lines.splice(rtpmap+1,0,`${prefix}stereo=1;sprop-stereo=1`);end++;}
+   const params=lines[at].slice(prefix.length).split(';').map(part=>part.trim()).filter(Boolean).filter(part=>!/^(?:(?:sprop-)?stereo|maxplaybackrate|maxaveragebitrate)\s*(?:=|$)/i.test(part));
+   lines[at]=prefix+[...params,opusReceiveParams].join(';');
+  }else{lines.splice(rtpmap+1,0,prefix+opusReceiveParams);end++;}
   index=end-1;
  }
  return lines.join(newline);
