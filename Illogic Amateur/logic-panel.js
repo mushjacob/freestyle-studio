@@ -7,11 +7,15 @@ export function logicTracks(state){
  for(const [key,value] of Object.entries(state)){
   if(!/^lg\/tk\/[^/]+$/.test(key)||!['instrument','audio'].includes(value?.k))continue;
   const id=key.slice(6);
-  tracks.set(id,{id,index:value.i,name:value.n||value.k,mix:[],regions:[],effects:[]});
+  tracks.set(id,{id,index:value.i,name:value.n||value.k,mix:[],regions:[],effects:[],routes:[]});
  }
  for(const [key,value] of Object.entries(state)){
   if(key.startsWith('lg/rg/')&&['a','p','m'].includes(value?.k)){
    tracks.get(value.tr)?.regions.push({key,value});continue;
+  }
+  const route=/^lg\/mix\/([^/]+)\/route\/(input|output|send\/[1-8])$/.exec(key);
+  if(route&&typeof value?.name==='string'&&Number.isInteger(value.index)){
+   tracks.get(route[1])?.routes.push({field:route[2],key,value});continue;
   }
   const match=/^lg\/(mix|fx)\/([^/]+)\/([^/]+)$/.exec(key);
   if(!match)continue;
@@ -27,9 +31,19 @@ export function logicTracks(state){
  for(const track of tracks.values()){
   track.regions.sort((a,b)=>a.value.t-b.value.t);
   track.effects.sort((a,b)=>a.slot-b.slot);
+  track.routes.sort((a,b)=>a.field.localeCompare(b.field));
   track.mix.sort((a,b)=>a.field.localeCompare(b.field));
  }
  return [...tracks.values()].sort((a,b)=>a.index-b.index);
+}
+
+// Logic 13 supplies host parameter IDs and formatted strings without the
+// optional Logic 10 labels. Keep the actual IDs instead of guessing controls.
+function parameterInfo(state,id){
+ const detail=state.parameter_details?.[id];
+ if(detail)return detail;
+ if(state.scope==='host_parameters'&&state.version===1&&state.family==='audio_effect'&&
+    /^(0|[1-9]\d{0,4})$/.test(id)&&Number(id)<=32767)return {name:'Parameter '+id};
 }
 
 export function logicEffectEdit(value,field,next){
@@ -40,7 +54,7 @@ export function logicEffectEdit(value,field,next){
   if(typeof state.bypassed!=='boolean'||typeof next!=='boolean')return null;
   update={...state,bypassed:next};
  }else{
-  const detail=state.parameter_details?.[field];
+  const detail=parameterInfo(state,field);
   if(!detail?.name||detail.read_only===true||typeof state.parameters?.[field]!=='string'||
      typeof next!=='string'||!next.trim()||next.length>128)return null;
   update={...state,parameters:{...state.parameters,[field]:next}};
@@ -109,7 +123,7 @@ export function logicPanel({getLive,anchor,notice}){
    }
    return true;
   }
-  for(const {id,name,mix,regions,effects} of tracks){
+  for(const {id,name,mix,regions,effects,routes} of tracks){
    const strip=make(content,'article');strip.setAttribute('data-track-id',id);
    make(strip,'strong',name);
    const controls=make(strip,'div');
@@ -130,9 +144,30 @@ export function logicPanel({getLive,anchor,notice}){
     const add=make(controls,'button','Add audio at playhead');
     add.disabled=!editable;add.onclick=()=>pickNativeAudio(options);
    }
+   for(const {field,key,value} of routes){
+    const row=make(strip,'div');
+    make(row,'span',field.replace('send/','Send ')+' · '+value.name);
+    if(!field.startsWith('send/')||value.index<0||!Number.isFinite(value.level)||typeof value.muted!=='boolean')continue;
+    const level=make(make(row,'label','Level'),'input'),mute=make(make(row,'label','Mute'),'input');
+    level.type='range';level.min=0;level.max=1;level.step=.001;level.value=value.level;
+    mute.type='checkbox';mute.checked=value.muted;
+    level.disabled=mute.disabled=!editable;
+    function update(delta){
+     const current=live.state()[key];
+     if(current?.index!==value.index||current.name!==value.name||!Number.isFinite(current.level)||typeof current.muted!=='boolean'){
+      notice('The send destination changed. Check the new routing.');picture=null;refresh();return;
+     }
+     if(live.positionAt()?.playing!==false){
+      notice('Stop Logic Pro playback to change a send.');picture=null;refresh();return;
+     }
+     send(key,{...current,...delta});
+    }
+    level.onchange=()=>update({level:Number(level.value)});
+    mute.onchange=()=>update({muted:mute.checked});
+   }
    for(const fx of effects){
     const state=fx.value.legacy?fx.value:fx.value.state;
-    const group=make(strip,'details');group.open=expanded.has(fx.key);
+    const group=make(strip,'details');group.setAttribute('data-effect-key',fx.key);group.open=expanded.has(fx.key);
     group.ontoggle=()=>{if(group.isConnected)group.open?expanded.add(fx.key):expanded.delete(fx.key);};
     make(group,'summary',fx.slot+' · '+fx.name);
     const change=(field,next)=>{
@@ -146,12 +181,13 @@ export function logicPanel({getLive,anchor,notice}){
      bypass.type='checkbox';bypass.checked=state.bypassed;bypass.disabled=!editable;
      bypass.onchange=()=>change(null,bypass.checked);
     }
-    for(const [id,detail] of Object.entries(state.parameter_details||{})){
-     const value=state.parameters?.[id];
+    for(const [id,value] of Object.entries(state.parameters||{})){
+     const detail=parameterInfo(state,id);
      if(!detail?.name||typeof value!=='string'||detail.read_only===true)continue;
      const label=make(group,'label',detail.name);
      const input=make(label,'input');input.type='text';input.value=value;input.disabled=!editable;input.maxLength=128;
      make(label,'span',detail.unit||'');
+     input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();input.blur();}else if(e.key==='Escape'){e.stopPropagation();input.value=value;input.blur();}};
      input.onchange=()=>change(id,input.value);input.onblur=()=>requestAnimationFrame(refresh);
     }
    }
@@ -203,8 +239,11 @@ export function logicPanel({getLive,anchor,notice}){
   }
   content.scrollTop=scroll;content.scrollLeft=left;
  }
- return {refresh,get open(){return !panel.hidden;},close(){show(false);},focus(id){
+ return {refresh,get open(){return !panel.hidden;},close(){show(false);},focus(id,effectKey){
   show(true);const target=Array.from(content.children).find(strip=>strip.dataset.trackId===id);
-  if(target)content.scrollTop=target.offsetTop-content.offsetTop;
+  if(!target)return;
+  const group=effectKey&&Array.from(target.querySelectorAll('details')).find(el=>el.dataset.effectKey===effectKey);
+  if(group){group.open=true;expanded.add(effectKey);}
+  content.scrollTop=(group||target).offsetTop-content.offsetTop;
  }};
 }

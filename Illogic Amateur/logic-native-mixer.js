@@ -1,6 +1,7 @@
+import {logicEffectEdit} from './logic-panel.js';
 // Live strips are keyed by the same room track identities as the timeline.
 // The abbreviated names from Logic's control surface are display hints only.
-export function nativeMixer({openInspector,select,write,send,setPan,endDrag,beginDrag}){
+export function nativeMixer({openInspector,openEffect,bypass,select,write,send,setPan,endDrag,beginDrag}){
  const mixer=document.querySelector('#mixer'),host=document.createElement('div');
  host.id='logic-native-mixer';mixer.append(host);
  const strips=new Map();
@@ -12,8 +13,7 @@ export function nativeMixer({openInspector,select,write,send,setPan,endDrag,begi
  function createStrip(id){
   const el=create(host,'article');el.dataset.logicTrack=id;
   const heading=create(el,'button','native-strip-name'),source=create(el,'span','native-source');
-  const fx=create(el,'button','native-inserts');
-  fx.onclick=()=>openInspector(id);
+  const fx=create(el,'section','native-insert-list');
   const pan=create(el,'span','logic-knob');
   pan.setAttribute('role','slider');pan.setAttribute('aria-label','Pan');pan.setAttribute('aria-valuemin',-64);pan.setAttribute('aria-valuemax',63);
   const readout=create(el,'output');
@@ -57,7 +57,8 @@ export function nativeMixer({openInspector,select,write,send,setPan,endDrag,begi
   // lack track UUIDs and must never inherit a drum child’s mixer controls.
   const count=state['lg/mx/count'],outputs=[];
   if(Number.isInteger(count)&&count>0&&count<=256&&/^master$/i.test(state['lg/mx/'+count+'/name'])){
-   for(let i=tracks.filter(t=>!t.parent).length+1;i<=count;i++){
+   const roots=tracks.filter(t=>!state['lg/tk/'+t.id]?.parent).length;
+   for(let i=count===roots+2?count-1:count;i<=count;i++){
     const name=state['lg/mx/'+i+'/name'];
     if(typeof name!=='string'||!name)continue;
     outputs.push({id:'surface:'+i,index:i,name,kind:'output',effects:[],mix:[],surface:'lg/mx/'+(i===count?0:i)+'/'});
@@ -72,7 +73,7 @@ export function nativeMixer({openInspector,select,write,send,setPan,endDrag,begi
    index++;
    strip.surface=track.surface;el.classList.toggle('stack-child',!!track.parent&&!visible.has(id));
    el.classList.toggle('output-strip',!!track.surface);el.dataset.kind=track.stack?'stack':track.kind;
-   heading.disabled=!!track.surface;fx.disabled=!!track.surface;
+   heading.disabled=!!track.surface;
    heading.textContent=name;heading.title=name;
    const prefix='lg/mx/'+track.index+'/';
    source.textContent=track.surface?'Output':kind==='audio'?'Audio':track.stack?'Stack':visible.has(id)&&state[prefix+'inst']||'Instrument';
@@ -80,13 +81,40 @@ export function nativeMixer({openInspector,select,write,send,setPan,endDrag,begi
    if((track.surface||!track.parent)&&!slots.length){
     for(let i=1;i<=8;i++)if(typeof state[prefix+'fx/'+i]==='string')slots.push(state[prefix+'fx/'+i]);
    }
-   fx.textContent=slots.length?slots.join(' · '):'Audio FX';
-   fx.title=effects.length?'Edit '+slots.join(', '):'Open live track settings';
+   strip.effects=effects;
+   // Keep pointer targets stable while other controls and meters update.
+   const signature=JSON.stringify([slots,editable,effects.map(e=>[e.key,(e.value.legacy?e.value:e.value.state).bypassed])]);
+   if(strip.signature!==signature){
+    strip.signature=signature;fx.replaceChildren();
+    if(!effects.length){
+     const button=create(fx,'button','native-inserts',slots.join(' · ')||'Audio FX');
+     button.disabled=!!track.surface;button.title=slots.join(', ')||'Open live track settings';
+     button.onclick=()=>openInspector(id);
+    }
+    effects.forEach((effect,i)=>{
+     const row=create(fx,'div','native-slot');
+     const state=effect.value.legacy?effect.value:effect.value.state;
+     if(typeof state.bypassed==='boolean'){
+      const power=create(row,'button','native-power','⏻');
+      power.title=(state.bypassed?'Enable ':'Bypass ')+effect.name;
+      power.setAttribute('aria-label',power.title);power.setAttribute('aria-pressed',String(!state.bypassed));
+      power.disabled=!editable;
+      power.onclick=()=>{
+       const current=strip.effects[i],update=logicEffectEdit(current.value,null,!state.bypassed);
+       if(update)bypass(current,update);
+      };
+     }
+     const button=create(row,'button','native-inserts',effect.name);
+     button.title='Insert '+effect.slot+' · '+effect.name;
+     button.onclick=()=>openEffect(id,effect.key);
+    });
+   }
    const mix=strip.mix=Object.fromEntries(track.mix.map(m=>[m.field,m.value]));
    if(track.surface)mix.volume=state[track.surface+'vol'];
    mute.disabled=!editable||typeof mix.mute!=='boolean';solo.disabled=!editable||typeof mix.solo!=='boolean';
    mute.setAttribute('aria-pressed',String(mix.mute===true));solo.setAttribute('aria-pressed',String(mix.solo===true));
    pan.tabIndex=editable&&Number.isFinite(mix.pan)?0:-1;pan.setAttribute('aria-disabled',String(pan.tabIndex<0));
+   pan.hidden=!!track.surface;mute.parentElement.hidden=!!track.surface;
    setPan(pan,mix.pan??0);
    volume.disabled=!editable||!Number.isFinite(mix.volume);
    volume.value=mix.volume??0;readout.value=Number.isFinite(mix.volume)?Math.round(mix.volume*100)+'%':'—';
