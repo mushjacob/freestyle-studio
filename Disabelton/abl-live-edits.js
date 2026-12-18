@@ -50,9 +50,12 @@ function warped(clip,duration,tempo,off){
   }else{
    if(clip.l||ratio<.1||ratio>20)return;
    next.wm=0;
-   next.mk=[[0,0],[1,Number((1/ratio).toFixed(6))]];
+   // Live anchors a trimmed audio file at its first audible sample.
+   // Using the file origin here creates a second native anchor at the
+   // trim point and can leave the heard part playing at its old speed.
+   next.mk=[[0,clip.ls],[1,Number((clip.ls+1/ratio).toFixed(6))]];
   }
-  for(const field of fields)next[field]=round(clip[field]*ratio);
+  for(const field of fields)next[field]=round((clip[field]-(clip.w?0:clip.ls))*ratio);
   if(!session)next.e=round(clip.s+duration);
  }
  if(fields.some(k=>!Number.isFinite(next[k]))||next.le<=next.ls||!sourceWindow({...next,session},tempo))return;
