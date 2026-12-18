@@ -11,7 +11,15 @@ export async function startBrowserTake({prepare,notice}){
  badge.type='button';
  badge.style.cssText='position:fixed;z-index:2147483647;top:62px;left:50%;transform:translateX(-50%);background:#991e36;color:white;padding:10px 20px;border-radius:8px;font:600 14px system-ui';
  let stream,recorder,timer,cancelled=false,done=false,ctx;
- const release=()=>{clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop());window.removeEventListener('pagehide',abort);};
+ const monitor=document.createElement('button');
+ monitor.type='button';monitor.textContent='Monitor · Off';
+ monitor.setAttribute('aria-pressed','false');
+ monitor.title='Hear the microphone while recording. Use headphones to avoid feedback.';
+ monitor.style.cssText=badge.style.cssText+';top:108px;background:#27303d';
+ let input,volume,frame;
+ const release=()=>{
+  cancelAnimationFrame(frame);monitor.remove();volume?.disconnect();input?.disconnect();
+  clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop());window.removeEventListener('pagehide',abort);};
  const finish=()=>{release();ctx?.close().catch(()=>{});badge.remove();if(current===session)current=null;};
  const abort=()=>{cancelled=true;release();};
  const session={stop(){
@@ -24,7 +32,7 @@ export async function startBrowserTake({prepare,notice}){
  document.body.append(badge);window.addEventListener('pagehide',abort);
  try{
   const destination=prepare();
-  ctx=new AudioContext();
+  ctx=new AudioContext({latencyHint:'interactive'});
   stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false},video:false});
   if(cancelled){finish();return;}
   const save=destination();
@@ -51,7 +59,32 @@ export async function startBrowserTake({prepare,notice}){
     document.body.append(link);
    }finally{finish();}
   };
+  // Monitor the dry input locally. Never route speaker output back into the take.
+  input=ctx.createMediaStreamSource(stream);
+  const meter=ctx.createAnalyser();meter.fftSize=1024;
+  volume=ctx.createGain();volume.gain.value=.25;
+  input.connect(meter);meter.connect(volume);
+  monitor.onclick=async()=>{
+   if(monitor.getAttribute('aria-pressed')==='true'){
+    volume.disconnect();monitor.setAttribute('aria-pressed','false');monitor.textContent='Monitor · Off';return;
+   }
+   try{
+    await ctx.resume();
+    if(!monitor.isConnected||ctx.state!=='running')return;
+    volume.connect(ctx.destination);
+    monitor.setAttribute('aria-pressed','true');monitor.textContent='Monitor · On';
+   }catch{notice('Headphone monitoring unavailable.');}
+  };
+  const samples=new Float32Array(meter.fftSize);
+  function paint(){
+   meter.getFloatTimeDomainData(samples);
+   let peak=0;for(const x of samples)peak=Math.max(peak,Math.abs(x));
+   const level=Math.max(0,Math.min(100,100+25*Math.log10(peak||1e-6)));
+   monitor.style.background='linear-gradient(to right,#13664e '+level+'%,#27303d '+level+'%)';
+   frame=requestAnimationFrame(paint);
+  }
   recorder.start();
+  document.body.append(monitor);paint();
   badge.textContent='● Recording microphone · Stop and send';
   timer=setTimeout(session.stop,180000);
  }catch(error){finish();if(!cancelled)notice(error.message||'Microphone unavailable.');}
