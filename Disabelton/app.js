@@ -1,3 +1,5 @@
+import {prepareRecordedAudio} from './native-audio-drop.js';
+import {startBrowserTake,stopBrowserTake} from './browser-take.js';
 import './freestyle-standalone-host.js';
 import {syncProjectStepPiano,projectStepPiano,isStepPianoNote} from './step-piano.js';
 import {STUDIO_VIEWS,activeStudioView,embeddedInFreestyle,openFreestyleMozart,openFreestyleShare,switchStudioView} from './freestyle-host-actions.js';
@@ -3518,7 +3520,9 @@ async function stopOwnTakeThenPause(armEnded){
  await finishing;if(refusal)throw refusal;
 }
 function stop(){
+ stopBrowserTake();
  if(liveDaw?.connected&&!cloudTakeActive()){
+  liveSet?.finishMidiRecord();
   if(liveDaw.controller.recording)liveDaw.controller.toggleRecord();
   const sent=liveDaw.transport('stop');
   return cloudPlaybackActive()?engine.stop({endRecording:false}).catch(fail):sent;
@@ -3660,7 +3664,14 @@ const NO_ARMED_TRACK_MESSAGE='No track is armed, so ● only plays the Arrangeme
  * (Play starts there too). The engine's own clock can sit elsewhere (r14: 6.17 s / 33.6 s while 1.1.1 / 13.3.3 showed). */
 function recordStartSec(){const bpm=Number(project?.bpm),beat=Number(editCursorBeat);return Number.isFinite(bpm)&&bpm>0&&Number.isFinite(beat)&&beat>=0?beat*60/bpm:null;}
 async function toggleRecord({transportStop=false}={}){
+ if(stopBrowserTake())return;
  if(liveDaw?.connected&&!cloudTakeActive()){
+  if(!liveDaw.controller.recording){
+   if(liveSet?.toggleMidiRecord())return;
+   if(!liveDaw.controller.canRecord&&liveDaw.canEdit){
+    return startBrowserTake({notice:toast,prepare:()=>prepareRecordedAudio(liveDaw,liveDaw.state()['al/view']?.track,toast)});
+   }
+  }
   const result=liveDaw.controller.toggleRecord();
   if(result==='unavailable'||result==='failed')toast('Recording is unavailable on this Live connection.');
   return result;

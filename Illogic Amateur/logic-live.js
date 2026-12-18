@@ -1,9 +1,10 @@
+import {captureLogicVoice} from './logic-live-take.js';
 /** Connected browser actions target the desktop. Never audition a second voice in
  * the cloud when the native instrument is missing, stale, or read-only. */
 export function logicVoice(live, pitch, velocity, notice){
  const target=live.controller?.noteChannel;
  const voice=target?.channel===0&&target.name&&live.noteVoice(0,pitch,velocity,target.name);
- if(voice)return voice;
+ if(voice)return captureLogicVoice(live,target.name,pitch,velocity,voice);
  notice(live.canEdit?'Select a software instrument in Logic Pro to play notes.':'Only editors can play Logic Pro instruments.');
  return {ready:Promise.resolve(false),release(){},mirror:true};
 }

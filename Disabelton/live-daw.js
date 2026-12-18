@@ -8,7 +8,7 @@ import {MirrorController,mirrorChipText,mirrorChipTitle} from './mirror-controll
 export function installLiveDaw({host,monitor,viewId,roomDaw,getProjectId,onPosition=()=>{},onNotice=()=>{},
  onOps=()=>{},onChange=()=>{},anchor,document:doc=globalThis.document,
  createController=options=>new MirrorController(options),log=(...args)=>console.warn('[live-daw]',...args)}={}){
- const room=host?.dawRoom,off=[];
+ const room=host?.dawRoom,off=[],noteObservers=new Set();
  let shown=true,controller=null,project='',disposed=false,offOps=null;
  const label=roomDaw==='logic'?'Logic Pro':'Ableton Live';
  const hostAudio=host?.capabilities?.hostAudioMute===true&&host.audio?.setMuted?host.audio:null;
@@ -100,9 +100,13 @@ export function installLiveDaw({host,monitor,viewId,roomDaw,getProjectId,onPosit
   get canEdit(){return this.connected&&!controller.viewer;},
   positionAt(at){return this.connected?controller.positionAt(at):null;},
   transport(action,beat){return this.connected&&controller.transport(action,beat);},
+  observeNotes(handler){noteObservers.add(handler);return ()=>noteObservers.delete(handler);},
   noteVoice(trackIndex,pitch,velocity,name){
-   return this.canEdit&&controller.hello?.caps?.notes===true&&Number.isSafeInteger(trackIndex)&&trackIndex>=0?
-    controller.noteVoice(trackIndex,pitch,velocity,name):null;
+   if(!this.canEdit||controller.hello?.caps?.notes!==true||!Number.isSafeInteger(trackIndex)||trackIndex<0)return null;
+   const voice=controller.noteVoice(trackIndex,pitch,velocity,name);
+   if(!voice||!noteObservers.size)return voice;
+   const ends=[...noteObservers].map(start=>start(pitch,velocity));
+   return {...voice,release(){voice.release();for(const end of ends.splice(0))end?.();}};
   },
   state(){return current()?room.state?.()||{}:{};},
   sendOps(ops){return this.canEdit&&!!ops?.length&&room.sendOps?.(ops)===true;},

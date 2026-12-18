@@ -1,3 +1,5 @@
+import {prepareRecordedAudio} from './native-audio-drop.js';
+import {startBrowserTake,stopBrowserTake} from './browser-take.js';
 import './freestyle-standalone-host.js';
 import {syncProjectStepPiano,projectStepPiano,isStepPianoNote} from './step-piano.js';
 import {STUDIO_VIEWS,activeStudioView,embeddedInFreestyle,openFreestyleMozart,openFreestyleShare,switchStudioView} from './freestyle-host-actions.js';
@@ -3612,7 +3614,9 @@ async function stopTransportAndTake({wait=ms=>new Promise(resolve=>setTimeout(re
  await saving;
 }
 function stop(){
+ stopBrowserTake();
  if(liveTransport()){
+  nativeLogic.stopMidiTake();
   if(liveDaw.controller.recording)liveDaw.controller.toggleRecord();
   return Promise.resolve(liveDaw.transport('stop'));
  }
@@ -3831,8 +3835,15 @@ async function finishMidiRecording({stopTransport=true}={}){
  finally{endRecordingRegion();}
 }
 async function toggleRecord({transportStop=false}={}){
+ if(stopBrowserTake())return;
  if(!transportStop&&liveDaw?.connected&&!recordingActive()&&!midiTake){
   if(cloudRolling())return toast('Stop cloud playback before starting a Logic Pro take.');
+  if(!liveDaw.controller.recording){
+   if(nativeLogic.toggleMidiTake())return;
+   if(!liveDaw.controller.canRecord&&liveDaw.canEdit){
+    return startBrowserTake({notice:toast,prepare:()=>prepareRecordedAudio(liveDaw,nativeLogic.recordingTrack,toast)});
+   }
+  }
   const result=liveDaw.controller.toggleRecord();
   if(result==='unavailable')toast('This desktop does not accept browser takes. Record in Logic Pro.');
   if(result==='failed')toast('Logic Pro did not start recording.');
