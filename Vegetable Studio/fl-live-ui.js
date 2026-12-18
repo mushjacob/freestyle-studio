@@ -14,7 +14,7 @@
  */
 import {paintFlWave} from './fl-live-wave.js';
 import {bindSlotMix,slotMixMarkup,slotMixState} from './mixer-slot-mix.js';
-import {createFlRoom,flEffectMixOps,flEffectSlots,flEffectAddOps,flEffectRemoveOps,flEffectEnableOps,flEffectNames,flAutomationClips,flAutomationCreateOps,flAutomationClipOps,flAutomationClipDeleteOps,flAutomationPointsOps,flRoomPpq,flRoomAudioClips} from './fl-room.js';
+import {createFlRoom,flEffectMixOps,flEffectSlots,flEffectAddOps,flEffectRemoveOps,flEffectEnableOps,flEffectNames,flAutomationClips,flAutomationCreateOps,flAutomationClipOps,flAutomationSliceOps,flAutomationClipDeleteOps,flAutomationPointsOps,flRoomPpq,flRoomAudioClips} from './fl-room.js';
 
 const SVG='http://www.w3.org/2000/svg';
 const clamp=(value,min,max)=>Math.min(max,Math.max(min,value));
@@ -194,8 +194,23 @@ export function installFlLive({getHost=()=>null,getBpm=()=>120,getProjectId=()=>
     el.append(grip);
    }
    for(const type of ['click','mousedown','mouseup'])el.addEventListener(type,event=>event.stopPropagation());
+   const splitAt=x=>{
+    const rect=body.getBoundingClientRect(),at=clip.start+(x-rect.left)*clip.length/rect.width;
+    const key='s-au'+uid().replace(/[^A-Za-z0-9]/g,'').slice(0,20);
+    const current=clipByKey(clip.key);
+    if(!current||['channel','start','length','offset','muted'].some(field=>current[field]!==clip[field]))throw new Error('The automation clip changed. Select the split point again.');
+    const ops=flAutomationSliceOps(current,snap(at/ppq)*ppq,key);
+    if(state()[ops[1][0]]!=null)throw new Error('The second clip ID is already in use.');
+    send(ops);
+   };
    el.onpointerdown=event=>{
     if(event.target.closest?.('.fl-automation-point,.fl-automation-trim'))return;if(event.button!==0)return;if(!canEdit())return;
+    const tool=$('#playlist')?.dataset.playlistTool;
+    if(['slice','mute','erase'].includes(tool)){
+     event.preventDefault();event.stopPropagation();lastPress=null;
+     guarded(()=>tool==='slice'?splitAt(event.clientX):send(tool==='mute'?flAutomationClipOps(clip,{muted:!clip.muted}):flAutomationClipDeleteOps(clip)))();
+     return;
+    }
     // A second press in the same place adds a point there (a prevented pointerdown gives no dblclick event).
     {const r=body.getBoundingClientRect(),now=event.timeStamp,twice=lastPress&&lastPress.key===clip.key&&now-lastPress.time<450&&Math.abs(event.clientX-lastPress.x)<5&&Math.abs(event.clientY-lastPress.y)<5;lastPress={key:clip.key,time:now,x:event.clientX,y:event.clientY};
      if(twice&&event.clientY>=r.top){lastPress=null;event.preventDefault();event.stopPropagation();const made=addPoint(clip.points,clip.offset+(event.clientX-r.left)/r.width*clip.length,1-(event.clientY-r.top)/r.height);try{send(flAutomationPointsOps(clip.channel,made.points));}catch(error){fail(error);}return;}}
@@ -203,7 +218,7 @@ export function installFlLive({getHost=()=>null,getBpm=()=>120,getProjectId=()=>
     gesture(event,{move:e=>{if(Math.abs(e.clientX-startX)>2)moved=true;const startBeats=Math.max(0,snap(beats.start+(e.clientX-startX)/pxPerBeat()));start=Math.round(startBeats*ppq);el.style.left=`calc(${startBeats/perBar} * var(--bar))`;const over=laneAt(e.clientY);if(over){const next=Number(over.dataset.track)+1;if(next!==track){track=next;moved=true;}el.style.transform=`translateY(${over.getBoundingClientRect().top-lane.getBoundingClientRect().top}px)`;}},
      end:()=>{if(moved&&(start!==clip.start||track!==clip.track))send(flAutomationClipOps(clip,{start,playlistTrack:track}));}});
    };
-   el.oncontextmenu=event=>{if(event.target.closest?.('.fl-automation-point'))return;event.preventDefault();event.stopPropagation();const current=clipByKey(clip.key)||clip;menu(event,[[current.muted?'Unmute':'Mute','',guarded(()=>send(flAutomationClipOps(current,{muted:!current.muted})))],['Delete','',guarded(()=>{send(flAutomationClipDeleteOps(current));toast(`${current.name} removed from the Playlist.`);})]]);};
+   el.oncontextmenu=event=>{if(event.target.closest?.('.fl-automation-point'))return;event.preventDefault();event.stopPropagation();const current=clipByKey(clip.key)||clip;menu(event,[['Split here','',guarded(()=>splitAt(event.clientX))],[current.muted?'Unmute':'Mute','',guarded(()=>send(flAutomationClipOps(current,{muted:!current.muted})))],['Delete','',guarded(()=>{send(flAutomationClipDeleteOps(current));toast(`${current.name} removed from the Playlist.`);})]]);};
    lane.append(el);
   }
  }

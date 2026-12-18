@@ -138,6 +138,15 @@ export function flAutomationClipOps(clip,{playlistTrack=clip.track,start=clip.st
  const next=clipValue({channel:clip.channel,start:Math.max(0,start),length,offset:finite(offset)?Math.max(0,offset):0,muted}),key=`pl/${playlistTrack}/${clip.id}`;
  return key===clip.key?[[key,next]]:[[clip.key,null],[key,next]];
 }
+// Both windows still address the original automation channel. Splitting
+// a placement must not rewrite the envelope or change another occurrence.
+export function flAutomationSliceOps(clip,cut,id){
+ const left=Math.round(cut)-clip.start;
+ if(!int(left)||left<=0||left>=clip.length)throw fail('Choose a split point inside the automation clip.');
+ if(typeof id!=='string'||!/^[A-Za-z0-9_-]{4,64}$/.test(id)||id===clip.id)throw fail('The second automation clip needs a new ID.');
+ const right={...clip,id,start:clip.start+left,length:clip.length-left,offset:clip.offset+left};
+ return [...flAutomationClipOps(clip,{length:left}),[`pl/${clip.track}/${id}`,clipValue(right)]];
+}
 export function flAutomationClipDeleteOps(clip){return[[clip.key,null]];}
 /** Ops that replace an automation clip's points. The first point stays at tick 0, as FL keeps it. */
 export function flAutomationPointsOps(channel,points){
