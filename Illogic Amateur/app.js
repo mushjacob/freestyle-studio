@@ -3853,7 +3853,7 @@ async function toggleRecord({transportStop=false}={}){
   if(!liveDaw.controller.recording){
    if(nativeLogic.toggleMidiTake())return;
    if(!liveDaw.controller.canRecord&&liveDaw.canEdit){
-    return startBrowserTake({notice:toast,prepare:()=>prepareRecordedAudio(liveDaw,nativeLogic.recordingTrack,toast)});
+    return startBrowserTake({controller:liveDaw.controller,notice:toast,prepare:assertSession=>prepareRecordedAudio(liveDaw,nativeLogic.recordingTrack,toast,assertSession)});
    }
   }
   const result=liveDaw.controller.toggleRecord();

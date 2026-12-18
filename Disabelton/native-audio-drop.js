@@ -114,12 +114,14 @@ function clipOp({daw,trackId,beat,state,bpm,media,id}){
  return [prefix+id,{k:'a',s,e,f:ref,fn,w:0,l:0,ls:0,sm:0,le:round(seconds)}];
 }
 
-function capture({getLive,getHost,trackId,daw,beatAt},event){
+function capture({getLive,getHost,trackId,daw,beatAt,assertSession},event){
  const live=getLive(),controller=live?.controller,host=getHost(),projectId=host?.getProjectId?.(),beat=beatAt(event);
  if(!projectId||!host?.apiFetch||!controller||!live.canEdit)throw fail('Connect to an editable desktop session to add audio.');
  const self=host.dawRoom?.selfId?.();
  return media=>{
-  if(getLive()!==live||live.controller!==controller||!live.canEdit||getHost()?.getProjectId?.()!==projectId||host.dawRoom?.selfId?.()!==self)
+  assertSession?.();
+  const current=getHost();
+  if(getLive()!==live||live.controller!==controller||!live.canEdit||current?.getProjectId?.()!==projectId||current?.dawRoom?.selfId?.()!==self)
    throw fail('The desktop session changed during import. Drop the file again.');
   const state=live.state(),track=state[(daw==='logic'?'lg/tk/':'al/t/')+trackId];
   if(track?.k!==(daw==='logic'?'audio':'a'))throw fail('Choose an existing audio track.');
@@ -139,7 +141,7 @@ async function insert(file,check,notice,onMedia){
   const id=crypto.randomUUID().replaceAll('-','').slice(0,daw==='logic'?12:8);
   clipOp({...check(media),id});
   notice('Uploading audio…');
-  const result=await publishMedia({apiFetch:(...args)=>{check();return host.apiFetch(...args);},projectId,...media});
+  const result=await publishMedia({apiFetch:(...args)=>{check();return host.apiFetch(...args);},put:(url,init)=>{check();return globalThis.fetch(url,init);},projectId,...media});
   if(result.state!=='stored')throw fail('The project could not verify this audio upload ('+result.reason+'). No clip was added.');
   const op=clipOp({...check(media),id});
   onMedia?.(projectId,media);
@@ -172,11 +174,16 @@ export function bindNativeAudioDrop(lane,options){
  for(const name of ['dragenter','dragover','drop'])lane.addEventListener(name,receive);
 }
 
-export function prepareRecordedAudio(live,trackId,notice){
- const options={getLive:()=>live,getHost:freestyleHostForTake,trackId,daw:'ableton',beatAt:()=>live.positionAt()?.beat};
- const owner=live.controller;
+export function prepareRecordedAudio(live,trackId,notice,assertSession){
+ const options={assertSession,getLive:()=>live,getHost:freestyleHostForTake,trackId,daw:'ableton',beatAt:()=>live.positionAt()?.beat};
+ // Pin the room before the permission sheet. The live controller can
+ // be reused when switching projects while the browser waits for consent.
+ const owner=live.controller,host=freestyleHostForTake(),projectId=host?.getProjectId?.(),self=host?.dawRoom?.selfId?.();
+ if(!projectId||!owner||!live.connected||!live.canEdit)throw Error('Connect to an editable desktop session to record.');
  return ()=>{
-  if(!live.connected||owner!==live.controller)throw Error('Desktop session changed.');
+  const current=freestyleHostForTake();
+  if(!live.connected||owner!==live.controller||current?.getProjectId?.()!==projectId||current?.dawRoom?.selfId?.()!==self)
+   throw Error('Desktop session changed.');
   const check=capture(options);
   const {beat}=check();
   if(!Number.isFinite(beat))throw Error('Wait for the desktop playhead.');

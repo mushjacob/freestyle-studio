@@ -3827,11 +3827,16 @@ async function toggleRecord({transportStop=false,punchStop=null}={}){
  if(!transportStop&&!punchStop&&host?.connected&&!host.recording&&!engine.recordingContext&&!engine.recorder.recording){
   if(!recordFilter().audio&&recordFilter().notes)return armMirrorNotes();
   if(!host.canRecord&&host.shown&&!host.viewer&&recordFilter().audio&&flDropLive(0)){
-   return startBrowserTake({notice:toast,prepare(){
-    const projectId=engine.projectId;
+   return startBrowserTake({controller:host,notice:toast,prepare(assertSession){
+    const projectId=engine.projectId,owner=freestyleHost(),self=owner?.dawRoom?.selfId?.();
     function assertCurrent(){
-     if(projectId!==engine.projectId||host!==mirrorUi?.controller||!host.connected||!flDropLive(0))throw Error('FL session changed.');
+     assertSession();
+     const current=freestyleHost();
+     if(!projectId||projectId!==engine.projectId||current!==owner||
+        (current?.getProjectId&&String(current.getProjectId())!==String(projectId))||current?.dawRoom?.selfId?.()!==self||
+        host!==mirrorUi?.controller||!host.connected||!host.shown||host.viewer||!flDropLive(0))throw Error('FL session changed.');
     }
+    assertCurrent();
     return ()=>{
      assertCurrent();
      const beat=host.positionAt()?.beat;
@@ -4649,11 +4654,12 @@ async function audioFileSeconds(bytes,projectId,sha256){const Context=window.Off
  * on the tracks below, as FL does), and saved as the Studio clip paired with that Playlist clip: FL's track shows it,
  * no lane row is added. A clip Freestyle refuses is withdrawn from the room. */
 async function flDropAudioFiles(files,context,row,beat){
- const host=freestyleHost(),apiFetch=(path,init)=>host.apiFetch(path,init),projectId=engine.projectId,results=[];let unfetchable=0;
+ const host=freestyleHost(),apiFetch=(path,init)=>{context.assertCurrent();return host.apiFetch(path,init);},
+  put=(url,init)=>{context.assertCurrent();return globalThis.fetch(url,init);},projectId=engine.projectId,results=[];let unfetchable=0;
  for(const file of files){if(!flMediaExtension(file.name))throw new Error(`FL Studio cannot take ${file.name}. Drop a WAV, AIFF, FLAC, MP3, OGG or M4A file.`);if(!(file.size>0)||file.size>25*1024*1024)throw new Error('Choose audio files of at most 25 MB.');if(row+results.length+files.length>500)throw new Error('FL Studio’s Playlist has 500 tracks.');}
  for(let index=0;index<files.length;index++){
   const file=files[index],ext=flMediaExtension(file.name),bytes=await file.arrayBuffer(),sha256=await sha256Hex(bytes),seconds=await audioFileSeconds(bytes.slice(0),projectId,sha256);context.assertCurrent();
-  const media=await publishFlMedia({apiFetch,projectId,file,sha256,ext});context.assertCurrent();if(media.state!=='stored')unfetchable++;
+  const media=await publishFlMedia({apiFetch,put,projectId,file,sha256,ext});context.assertCurrent();if(media.state!=='stored')unfetchable++;
   if(!flDropLive(row))throw new Error('FL Studio’s live room disconnected. Drop the file again.');
   context.beginWrite();
   const state=flLive.state(),ppq=flRoomPpq(state),made=flAudioDropOps(state,{sha256,ext,name:file.name,playlistTrack:row+index+1,startTick:beat*ppq,lengthTicks:Math.floor(seconds*(Number(project.bpm)||120)/60*ppq),id:`s-${crypto.randomUUID().replace(/-/g,'').slice(0,16)}`});

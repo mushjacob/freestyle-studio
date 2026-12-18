@@ -86,11 +86,13 @@ export class MirrorController{
  get connected(){return this.mirror.connected;}
  get viewer(){return this.mirror.viewer;}
  stateChanged(){
+  if(!this.connected||this.viewer)this.interruptBrowserTake?.();
   if(this.connected&&!this.player.ready)this.player.open().then(()=>{this.player.setVolume(this.volume);this.player.resume();this.emitChange();},error=>{this.log('mirror audio could not start',error);this.emitChange();});
   this.refreshMute();this.emitChange();
  }
  emitChange(){try{this.onChange(this.status());}catch(error){this.log('onChange failed',error);}}
  closed(){
+  this.interruptBrowserTake?.();
   this.recorder.abort();this.notes.reset();this.player.reset();this.track.reset();this.hello=null;this.pos=null;this.pendingSeek=null;this.layout=null;this.noteChannel=null;this.smoother.reset();
   this.windows?.clear();this.refreshMute();this.emitChange();try{this.onPosition(null);}catch{}
  }
@@ -115,7 +117,7 @@ export class MirrorController{
  setShown(shown){
   shown=!!shown;if(shown===this.shown)return;this.shown=shown;
   this.player.setOutputMuted?.(!shown);this.track.setOutputMuted(!shown||!!this.player.cuePlaying);
-  if(!shown){if(this.recorder.active)this.recorder.stop();this.notes.releaseAll();}
+  if(!shown){this.interruptBrowserTake?.();if(this.recorder.active)this.recorder.stop();this.notes.releaseAll();}
   this.refreshMute();this.emitChange();
  }
  message(m){
@@ -212,6 +214,7 @@ export class MirrorController{
  /** A user gesture: let the mirror's audio start (autoplay policy): the packets' context and the track's element. */
  resume(){this.track.prime();return this.player.resume();}
  stop(){
+  this.interruptBrowserTake?.();
   for(const off of this.off.splice(0))try{off();}catch{}
   this.recorder.abort();this.notes.dispose();this.mirror.stop();this.windows?.clear();this.player.close();this.track.close();
   if(this.muted){this.muted=false;try{this.monitor?.setMirrorMuted?.(false);}catch{}}

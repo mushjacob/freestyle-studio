@@ -5,7 +5,7 @@ export function stopBrowserTake(){
  if(!current)return false;
  current.stop();return true;
 }
-export async function startBrowserTake({prepare,notice}){
+export async function startBrowserTake({controller,prepare,notice}){
  if(current)return;
  const badge=document.createElement('button');
  badge.type='button';
@@ -19,39 +19,67 @@ export async function startBrowserTake({prepare,notice}){
  let input,volume,frame;
  const release=()=>{
   cancelAnimationFrame(frame);monitor.remove();volume?.disconnect();input?.disconnect();
-  clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop());window.removeEventListener('pagehide',abort);};
- const finish=()=>{release();ctx?.close().catch(()=>{});badge.remove();if(current===session)current=null;};
- const abort=()=>{cancelled=true;release();};
+  clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop());};
+ const finish=()=>{
+  release();ctx?.close().catch(()=>{});badge.remove();
+  window.removeEventListener('pagehide',abort);
+  if(controller?.interruptBrowserTake===abort)controller.interruptBrowserTake=null;
+  if(current===session)current=null;
+ };
+ // A controller can reconnect to another streamer without being replaced.
+ const connection=controller?.mirror?.session;
+ const assertSession=()=>{
+  if(captureFailed||cancelled||!connection||controller.mirror.session!==connection||
+     !controller.connected||!controller.shown||controller.viewer)throw Error('The recording session changed.');
+ };
+ const abort=()=>{
+  captureFailed=true;
+  if(done)return;
+  if(!recorder){cancelled=true;finish();return;}
+  // Stop the input now, retaining pending dataavailable/stop for recovery.
+  if(recorder.state==='recording')recorder.stop();
+  release();
+ };
+ let stopRequested=false,captureFailed=false;
  const session={stop(){
   if(done)return;
   if(!recorder){cancelled=true;finish();return;}
-  if(recorder.state==='recording')recorder.stop();
+  if(recorder.state==='recording'){stopRequested=true;recorder.stop();}
  }};
  current=session;
  badge.textContent='Connecting microphone · Cancel';badge.onclick=session.stop;
  document.body.append(badge);window.addEventListener('pagehide',abort);
  try{
-  const destination=prepare();
+  assertSession();
+  controller.interruptBrowserTake=abort;
+  const destination=prepare(assertSession);
   ctx=new AudioContext({latencyHint:'interactive'});
   stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false},video:false});
   if(cancelled){finish();return;}
+  assertSession();
   const save=destination();
   const parts=[];
   recorder=new MediaRecorder(stream);
   recorder.ondataavailable=e=>{if(e.data.size)parts.push(e.data);};
-  recorder.onerror=()=>{cancelled=true;notice('Microphone capture failed.');finish();};
+  // A recorder error is followed by the final dataavailable and stop.
+  // Keep earlier chunks and offer the partial take locally, never send it.
+  recorder.onerror=()=>{captureFailed=true;};
   recorder.onstop=async()=>{
    done=true;release();
    if(cancelled){finish();return;}
    badge.textContent='Saving microphone take…';badge.disabled=true;
    let file=new Blob(parts,{type:recorder.mimeType});
    try{
+    if(!file.size)throw Error('Microphone capture ended without audio.');
+    if(captureFailed||!stopRequested)throw Error('Microphone capture was interrupted. Download the partial take.');
     const decoded=await ctx.decodeAudioData(await file.arrayBuffer());
     if(decoded.duration<.05)throw Error('Take too short.');
     file=monoWav(decoded);
+    assertSession();
     await save(file);
    }catch(error){
     notice(error.message||'Take could not be sent.');
+    if(!file.size)return;
     const link=document.createElement('a');
     link.href=URL.createObjectURL(file);link.download=file.name||('Take.'+(file.type.includes('mp4')?'m4a':'webm'));
     link.style.cssText=badge.style.cssText;link.style.top='auto';link.style.bottom='32px';
@@ -83,7 +111,7 @@ export async function startBrowserTake({prepare,notice}){
    monitor.style.background='linear-gradient(to right,#13664e '+level+'%,#27303d '+level+'%)';
    frame=requestAnimationFrame(paint);
   }
-  recorder.start();
+  recorder.start(1000);
   document.body.append(monitor);paint();
   badge.textContent='● Recording microphone · Stop and send';
   timer=setTimeout(session.stop,180000);
