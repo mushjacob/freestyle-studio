@@ -1,3 +1,4 @@
+import {monitorTake} from './mic-monitor.js';
 /** Recording into the desktop member's DAW (PROTOCOL_DAW_MIRROR.md section 8).
  *
  *  request (F7 0) -> approved (1) | declined (4) -> mic open, capture worklet in the playback audio context -> ready (2)
@@ -71,7 +72,13 @@ export class MirrorRecorder{
   this.lastHeard=this.now();
   switch(message.action){
    case REC_ACTION.approved:if(this.state==='requesting')this.approved();return true;
-   case REC_ACTION.started:if(this.state==='ready'){this.state='recording';this.status(`Recording into ${this.streamerName()}'s FL Studio`);}return true;
+   case REC_ACTION.started:
+    if(this.state==='ready'){
+     this.state='recording';
+     this.status(`Recording into ${this.streamerName()}'s FL Studio`);
+     this.stopMonitoring=monitorTake(this.player.context,this.stream,message=>this.status(message));
+    }
+    return true;
    case REC_ACTION.declined:this.endedByHost=this.take;this.finish(`${this.streamerName()} declined the recording.`);return true;
    case REC_ACTION.stopped:this.endedByHost=this.take;this.finish(this.state==='recording'?null:`${this.streamerName()} stopped the recording.`);return true;
    case REC_ACTION.heartbeat:return true;
@@ -146,6 +153,7 @@ export class MirrorRecorder{
  /** The mirror dropped mid-take. */
  abort(reason='The connection to the DAW dropped: the take ended.'){if(this.active)this.finish(reason);}
  finish(problem){
+  this.stopMonitoring?.();this.stopMonitoring=null;
   if(this.timer!==null)this.stopEvery(this.timer);this.timer=null;
   try{this.source?.disconnect();}catch{}try{this.node?.disconnect();if(this.node)this.node.port.onmessage=null;}catch{}
   for(const track of this.stream?.getTracks?.()||[])try{track.stop();}catch{}

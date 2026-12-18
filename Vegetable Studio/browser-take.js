@@ -1,3 +1,4 @@
+import {monitorTake} from './mic-monitor.js';
 // Capture a finite, mono PCM take for the same verified media path as a WAV drop.
 // No native input routing or recording plug-in required.
 let current;
@@ -10,8 +11,8 @@ export async function startBrowserTake({prepare,notice}){
  const badge=document.createElement('button');
  badge.type='button';
  badge.style.cssText='position:fixed;z-index:2147483647;top:62px;left:50%;transform:translateX(-50%);background:#991e36;color:white;padding:10px 20px;border-radius:8px;font:600 14px system-ui';
- let stream,recorder,timer,cancelled=false,done=false,ctx;
- const release=()=>{clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop());window.removeEventListener('pagehide',abort);};
+ let stream,recorder,timer,cancelled=false,done=false,ctx,stopMonitoring;
+ const release=()=>{stopMonitoring?.();clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop());window.removeEventListener('pagehide',abort);};
  const finish=()=>{release();ctx?.close().catch(()=>{});badge.remove();if(current===session)current=null;};
  const abort=()=>{cancelled=true;release();};
  const session={stop(){
@@ -52,6 +53,7 @@ export async function startBrowserTake({prepare,notice}){
    }finally{finish();}
   };
   recorder.start();
+  stopMonitoring=monitorTake(ctx,stream,notice);
   badge.textContent='● Recording microphone · Stop and send';
   timer=setTimeout(session.stop,180000);
  }catch(error){finish();if(!cancelled)notice(error.message||'Microphone unavailable.');}
