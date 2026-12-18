@@ -203,7 +203,7 @@ export function installAblShell(api){
  // ── Position display (bars.beats.sixteenths, live during playback)
  const timeValue=$('#time-value'),position=$('#abl-position');
  function currentClockBeat(){let beat=null;try{beat=Number(api.clock?.()?.beat);}catch{}return Number.isFinite(beat)&&beat>=0?beat:null;}
- const heldStopBeat=()=>{if(state.heldStopBeat==null)return null;let active=false;try{active=!!api.transportActive?.();}catch{}return active?null:state.heldStopBeat;};
+ const heldStopBeat=()=>{if(state.heldStopBeat==null||api.getLive?.()?.connected)return null;let active=false;try{active=!!api.transportActive?.();}catch{}return active?null:state.heldStopBeat;};
  // QA r14: a running count-in wins over the held stop point (the warm path showed a stale 13.3.3 for the whole count-in).
  const countingIn=()=>/^-\d+\.\d+\.\d+$/.test(String(timeValue?.textContent||'').trim());
  function paintPosition(){if(position){const held=countingIn()?null:heldStopBeat();let next=held!=null?beatsToLive(held):livePosition(timeValue?.textContent);/* Owner bug 7: Live's Arrangement Position never goes blank. While the engine clock is unknown (project loading, a save in flight) the display keeps the last position (1. 1. 1 before the first one). */if(next==='-. -. -')next=/\d/.test(position.textContent)?position.textContent:'1. 1. 1';if(position.textContent!==next)position.textContent=next;}try{followStep();}catch{}paintSignature();paintLoopBoxes();paintDraw();
@@ -225,6 +225,9 @@ export function installAblShell(api){
   const px=beat/4*(Number(api.barWidth?.())||30);heldLine.style.transform=`translate3d(${px}px,0,0)`;heldLine.dataset.beat=String(beat);
  }
  function holdStop(){
+  // Native Live reports its own final tick after the stop reaches the host.
+  // Holding the pre-click estimate here also masks subsequent native seeks.
+  if(api.getLive?.()?.connected){releaseHold();return;}
   const beat=currentClockBeat();state.heldStopBeat=beat;clearTimeout(heldTimer);if(beat==null)return;
   let tries=0;const settle=()=>{paintPosition();paintHeldPlayhead();let active=false;try{active=!!api.transportActive?.();}catch{}if(active&&++tries<200)heldTimer=setTimeout(settle,50);};heldTimer=setTimeout(settle,0);
  }
