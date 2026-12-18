@@ -1,3 +1,4 @@
+import {cacheUploadedWave} from './logic-live-wave.js';
 // Use the same verified sync blob contract as Vegetable Studio's fl-audio-drop.
 // Publish the native edit only when the project can fetch these exact bytes.
 const int=Number.isSafeInteger,fail=message=>new Error(message);
@@ -143,6 +144,7 @@ async function insert(file,check,notice){
   if(result.state!=='stored')throw fail('The project could not verify this audio upload ('+result.reason+'). No clip was added.');
   const op=clipOp({...check(media),id});
   if(!live.sendOps([op]))throw fail('The desktop connection closed before the clip could be sent.');
+  cacheUploadedWave(projectId,media);
   notice('Audio sent to '+(daw==='logic'?'Logic Pro':'Live')+'.');
  }finally{busy.delete(live);}
 }
