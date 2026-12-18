@@ -96,3 +96,45 @@ test('effect updates preserve UID, immutable fields and legacy Logic shape',()=>
  assert.equal(logicEffectEdit(native,'2','1'),null);
  assert.equal(logicEffectEdit({removed:legacy},null,true),null);
 });
+
+test('Logic election, PPQ transport and F4 packet history follow the active instrument',async t=>{
+ const {MirrorController}=await import('./mirror-controller.js');
+ const {parseLiveNotes}=await import('./daw-mirror-wire.js');
+ const {electStreamer}=await import('./daw-mirror.js');
+ const peers=[
+  {id:'fl-host',daw:'FL Studio',role:'owner',dawConnected:true},
+  {id:'logic-host',daw:'Logic Pro',role:'editor',dawConnected:true},
+  {id:'offline',daw:'Logic Pro',role:'owner',dawConnected:true,unsynced:true},
+ ];
+ const data=[],signal=[],transport=[];
+ let writable=true;
+ const mirror={connected:true,viewer:false,on:()=>()=>{},start(){},stop(){},status:()=>({state:'connected'}),
+  sendRec:bytes=>{if(!writable)return false;data.push(parseLiveNotes(bytes));return true;},
+  sendNotesSignal:packet=>signal.push(packet),sendMessage:message=>transport.push(message)};
+ const live=installLiveDaw({viewId:'illogic-amateur',roomDaw:'logic',getProjectId:()=>'one',
+  host:{getProjectId:()=>'one',dawRoom:{available:true,join(){}}},
+  createController:options=>new MirrorController({...options,createMirror:config=>{
+   assert.equal(electStreamer(peers,config).id,'logic-host');return mirror;
+  }})});
+ t.after(()=>live.dispose());
+ const a='34A4943A-5382-41B6-A72B-B85997C4934A',b='2F3C03E3-F205-4203-8B1D-730E71C1701B';
+ live.controller.message({t:'hello',ppq:960,caps:{transport:true,notes:true}});
+ toggleLogic(live,1.5);
+ assert.deepEqual(transport,[{t:'transport',action:'seek',tick:1440},{t:'transport',action:'play'}]);
+ live.controller.message({t:'note-channel',channel:0,name:a});
+ const old=logicVoice(live,61,.5,assert.fail);
+ assert.equal(data[0].c[0],a);
+ assert.deepEqual(data[0].e[0].slice(2),[0,61,64]);
+ live.controller.message({t:'note-channel',channel:0,name:b});
+ assert.deepEqual(data[1].h,[]);
+ assert.equal(data[1].c[0],a);
+ writable=false;
+ const current=logicVoice(live,61,1,assert.fail);
+ old.release();
+ assert.equal(signal.length,1);
+ assert.equal(signal[0].c[0],b);
+ assert.equal(signal[0].e.length,1);
+ assert.deepEqual(signal[0].h,[[0,61]]);
+ current.release();
+ assert.deepEqual(signal[1].h,[]);
+});
