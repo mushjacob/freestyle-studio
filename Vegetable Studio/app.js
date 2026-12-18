@@ -1793,10 +1793,36 @@ const liveMixSweep=new LiveMixSweep({
   return restMixer.client.call(request.operationId,{path:request.path,body:request.body},{idempotencyKey:globalThis.crypto.randomUUID()}).then(result=>{mixRevision?.noteWrite?.(result,[change],{expected});return result;});},
  onSent:request=>clientLog('mixer-live-sweep',{control:request.control,kind:request.target.kind,id:request.target.id,value:request.value,operationId:request.operationId}),
  onError:(error,request)=>clientLog('mixer-live-sweep-failed',{control:request.control,kind:request.target.kind,id:request.target.id,operationId:request.operationId,status:error?.status??null,code:error?.code??null,error:String(error?.message||error).slice(0,160)})});
+// The room carries native fader position, but MixerStripView callbacks and
+// the saved PATCH use linear gain. Only forward explicit insert bindings.
+// Called by local gestures only. Room refreshes never emit another gesture.
+function previewFlInsert(row,control,value){
+ const target=row?.controls?.[control]?.target;
+ if(target?.kind!=='flInsert'||!Number.isSafeInteger(target.insert)||target.insert<0||target.insert>125||
+    !row.controls[control].enabled||row.fl?.insert!==target.insert||!flTrackMuteLive())return false;
+ const field=control==='gain'?'vol':control;
+ if(!['vol','pan','mute'].includes(field))return false;
+ const key='mx/'+target.insert+'/'+field,current=flLive.state()[key];
+ if(current==null)return false;
+ let native;
+ if(control==='mute'){
+  if(typeof value!=='boolean'||![true,false,0,1].includes(current))return false;
+  native=value?1:0;
+ }else{
+  if(!Number.isFinite(current)||!Number.isFinite(value))return false;
+  const position=control==='gain'?Math.min(1,flFaderLevelScale.toPosition(value)):value;
+  if(position< -1||position>1)return false;
+  native=Math.round(position*10000)/10000;
+ }
+ if(Number(current)===native)return true;
+ try{return flLive.send([[key,native]]);}
+ catch(error){clientLog('fl-insert-preview-unavailable',{key,code:error?.code});return false;}
+}
 function liveMixerControl({row,value,scope},control='gain'){
  if(control==='gain'&&liveMixerLevel({row,value,scope}))return true;
  if(!['gain','pan'].includes(control)||!restMixer?.isRestMode||JSON.stringify(scope)!==JSON.stringify(mixerScope())||!mixerControlEditable())return false;
  const actual=currentMixerModel().rows.find(item=>item.key===row?.key);if(!actual?.controls?.[control]?.enabled)return false;
+ if(previewFlInsert(actual,control,value))return true;
  const target={kind:actual.kind,id:actual.id},request=liveMixSweepRequest(engine.projectId,target,control,value);
  return !!request&&liveMixSweep.set(liveMixSweepKey(target,control),request)!==false;
 }
@@ -1847,7 +1873,7 @@ async function mixerControl({row,before,value,scope,wait=false,reset=false,confi
  const flTarget=actual.kind==='flInsert'?{kind:'flInsert',id:actual.id}:actual.controls?.[control]?.target?.kind==='flInsert'?{kind:'flInsert',id:String(actual.controls[control].target.insert)}:null;
  // An insert's solo is FL's own room key (`mx/<n>/solo`): there is no saved request for it.
  if(flTarget&&control==='solo'){if(!flTrackMuteLive())throw new Error('Solo on an FL Studio insert needs the live session.');flLive.send(flInsertSoloOps(Number(flTarget.id),value===true));clientLog('mixer-click',{control,flInsert:Number(flTarget.id),value,before,room:true});mixerChanged();return wait?Promise.resolve(null):undefined;}
- if(flTarget){const saved=mixerQueue.set(flTarget,control,value,{scope:mixerScope(),before:confirmed!==undefined?confirmed:actual.values[control].persisted?.reported?actual.values[control].value:undefined});clientLog('mixer-click',{control,flInsert:Number(flTarget.id),value,before});return wait?saved:undefined;}
+ if(flTarget){previewFlInsert(actual,control,value);const saved=mixerQueue.set(flTarget,control,value,{scope:mixerScope(),before:confirmed!==undefined?confirmed:actual.values[control].persisted?.reported?actual.values[control].value:undefined});clientLog('mixer-click',{control,flInsert:Number(flTarget.id),value,before});return wait?saved:undefined;}
  if(restMixer?.isRestMode){const cascade=mixerCascade([{target:{kind:actual.kind,id:actual.id},control,value}]);if(cascade)engine.patternHistory?.expectCascade?.(cascade.after);const live=sendLiveMixerFinal(actual,control,value);if(control!=='gain'&&control!=='pan')clientLog('mixer-click',{control,laneId:actual.id,kind:actual.kind,value,before,liveSent:live,liveStatus:engine.liveControl?.stats?.last?.status??null,queued:mixerQueue.entries.size,inFlight:restMixer.busy});const gestureBefore=before??actual.values[control].value,saved=mixerQueue.set({kind:actual.kind,id:actual.id},control,value,{scope:mixerScope(),before:confirmed!==undefined?confirmed:actual.values[control].value});retainMixerHistory(saved,{target:{kind:actual.kind,id:actual.id},rowKey:actual.key,control,before:gestureBefore,after:value,label:mixerStepLabel(reset?'Reset':MIXER_CONTROL_LABELS[control]||'Mixer',actual.name)});return wait?saved:undefined;}
  if(!sameMixerValue(actual.values[control].value,before))throw new Error('Reload the current mixer control before changing it.');
  mixerLastOperation=control==='pan'?'pan':actual.kind==='bus'&&actual.id==='master'?'master':'bus';
