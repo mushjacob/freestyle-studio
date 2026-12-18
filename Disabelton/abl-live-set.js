@@ -236,7 +236,7 @@ export function installLiveSet({getLive,layout,notice}){
   if(clip&&layout.detailKind()==='clip'){
    const box=el('div','als-device');box.append(el('strong','',clip.name));
    control(box,state,clip.key+'/mute','Mute');control(box,state,clip.key+'/gain','Gain',0,1);
-   if(!clip.session)box.append(el('span','', 'Start beat '+(clip.s+1)+' · '+(clip.e-clip.s)+' beats'));
+   if(!clip.session)box.append(el('span','', 'Start beat '+Number((clip.s+1).toFixed(5))+' · '+Number((clip.e-clip.s).toFixed(5))+' beats'));
    if(!clip.session&&getLive().canEdit&&!clip.ln)arrangementEditor({box,clip,getLive,notice});
    cells.push(box);
    if(clip.k==='m'){
