@@ -3566,7 +3566,23 @@ document.addEventListener('pointerdown',event=>{if(!liveDaw?.connected&&event.ta
 function paintPlayback(t){if(t.playing)startTransportFrames();else{if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;updateTick(t);}}
 engine.onTick=t=>{if(!liveDaw?.positionAt())paintPlayback(t);};
 engine.onEnded=()=>{if(!liveDaw?.connected)stop();};
-async function toggleLoopPlayback(){const scope=playbackUiScope(),clock=await engine.ensureTransportKnown({loop:true});if(scope!==playbackUiScope()||engine.loading)throw Object.assign(new Error('The project changed before its loop could be toggled.'),{name:'AbortError'});if(transportClockUnknown(clock)||typeof clock.loopEnabled!=='boolean')throw new Error('Freestyle has not supplied the current loop state.');
+function liveClock(){
+ const tick=liveDaw?.positionAt();
+ if(!liveDaw?.connected)return engine.positionAt?.()||{};
+ const state=liveDaw.state(),loop=state['al/loop'],bpm=tick?.bpm||state.tempo;
+ if(!loop||!bpm)return tick||{};
+ return {...tick,bpm,loopEnabled:!!loop[0],loopStartSec:loop[1]*60/bpm,loopEndSec:(loop[1]+loop[2])*60/bpm};
+}
+function editLiveLoop({enabled,startBeat,endBeat}){
+ if(!liveDaw?.connected)return playlistLoop.apply({enabled,startBeat,endBeat});
+ const current=liveDaw.state()['al/loop'];if(!current)return toast('Live has not supplied its loop.');
+ const start=startBeat??current[1],length=endBeat==null?current[2]:endBeat-start;
+ if(!Number.isFinite(start)||start<0||!Number.isFinite(length)||length<=0||!liveDaw.sendOps([['al/loop',[enabled?1:0,start,length]]]))return toast('Unable to change the Live loop.');
+ return true;
+}
+async function toggleLoopPlayback(){
+ if(liveDaw?.connected)return editLiveLoop({enabled:!liveClock().loopEnabled});
+ const scope=playbackUiScope(),clock=await engine.ensureTransportKnown({loop:true});if(scope!==playbackUiScope()||engine.loading)throw Object.assign(new Error('The project changed before its loop could be toggled.'),{name:'AbortError'});if(transportClockUnknown(clock)||typeof clock.loopEnabled!=='boolean')throw new Error('Freestyle has not supplied the current loop state.');
  // Freestyle #17: {enabled} alone keeps / re-loops the saved region; with no region the engine answers 409
  // loop_region_required, and Live's default brace (the first 4 bars) is set and switched on instead.
  try{return await playlistLoop.apply({enabled:!clock.loopEnabled});}
@@ -4559,8 +4575,8 @@ const logicShell=installLogicShell({
  selectRegions:ids=>{playlistSelection.select(ids);selectedClip=playlistSelection.ids.values().next().value||null;paintPlaylistSelection();},
  activeEditor,dialogOpen:event=>shortcutDialogOpen(event),showWindow,windowVisible:id=>!!$('#'+id)&&!$('#'+id).classList.contains('hidden'),
  getTool:()=>tool,setTool:name=>$(`button[data-tool="${name}"]`)?.click(),editable:()=>playlistEditable(),
- playheadBeat:playheadBeatNow,jumpTo:beat=>playlistCursorJump(beat),goToStart:()=>playlistHome(),clock:()=>liveDaw?.positionAt()||engine.positionAt?.()||{},
- toggleCycle:()=>toggleLoopPlayback(),setLocators:(startBeat,endBeat)=>playlistLoop.apply({enabled:true,startBeat,endBeat}),
+ playheadBeat:playheadBeatNow,jumpTo:beat=>playlistCursorJump(beat),goToStart:()=>playlistHome(),clock:liveClock,
+ toggleCycle:()=>toggleLoopPlayback(),setLocators:(startBeat,endBeat)=>editLiveLoop({enabled:true,startBeat,endBeat}),
  record:()=>$('#record').click(),toggleMetronome:()=>toggleMetronomeUi(),toggleTyping:()=>typingToggle.click(),typingEnabled:()=>typingEnabled,
  undo,redo,showHistory,clipboard:action=>playlistClipboardAction(action),deleteSelected,repeat:()=>queuePlaylistDuplicate(),
  split:(clip,beat)=>splitClipOptimistic(clip,beat),snapBeat:beat=>quantize(beat),barWidth:()=>barWidth,
@@ -4662,7 +4678,7 @@ let ablArmTimer=null;
 function ablArmSessionClips(patternIds){clearTimeout(ablArmTimer);ablArmTimer=setTimeout(()=>{if(!ablSceneLaunchAvailable()||engine.pending||engine.inFlight)return;engine.patternArm.armPatterns(patternIds,'session-view').catch(()=>{});},350);}
 function ablOpenBrowserTab(tab){if(!tab)return;browserTab=tab;$$('[data-browser]').forEach(x=>{x.classList.toggle('selected',x.dataset.browser===tab);if(x.getAttribute('role')==='tab')x.setAttribute('aria-selected',String(x.dataset.browser===tab));});if(cloudLibrary&&cloudLibrary.view!==cloudLibraryView)cloudLibraryView=null;renderBrowser();}
 function ablZoomToRange(start,end){const viewport=$('#arrangement-scroll'),visible=Math.max(40,viewport.clientWidth-PLAYLIST_GUTTER),beats=Math.max(.25,end-start),scale=Math.max(timelineViewport.min,Math.min(timelineViewport.max,visible/(beats/4)*.92));return timelineViewport.setView({scale,scrollLeft:Math.max(0,start/4*scale-visible*.04),scrollTop:viewport.scrollTop});}
-const ablShell=installAblShell({...logicShell.api,logicShell,hooks:logicShellHooks,trackOps:ablTrackOps,mainActivator:ablMainActivator,saveVersion:ablSaveVersion,menuItems,openMainMenu,timelineViewport,playlistLayout,playlistLoop,
+const ablShell=installAblShell({...logicShell.api,logicShell,hooks:logicShellHooks,trackOps:ablTrackOps,mainActivator:ablMainActivator,saveVersion:ablSaveVersion,menuItems,openMainMenu,timelineViewport,playlistLayout,playlistLoop:{apply:editLiveLoop},splitNative:()=>liveDaw?.connected?(liveSet.splitAtCursor(),true):false,
  selectPattern,openLegacyClipEditor:clip=>{if(clip.patternId){selectPattern(clip.patternId);openEditorPane(editorForPattern(pattern()));}else audioProperties(clip);},
  insertTrack:kind=>openTrackMenu(kind),insertTrackNow:kind=>insertTrackNow(kind),setInsertMarker:beat=>setPlaylistCursor(beat),insertMarkerBeat:()=>editCursorBeat,trackMenuEntries:playlistTrackMenuEntries,insertReturnTrack:()=>window.disabelton.createBus(),renameTrack:row=>renamePlaylistTrack(row),
  openBrowserTab:ablOpenBrowserTab,launchPattern:ablLaunchPattern,launchClip:ablLaunchClip,launchScene:ablLaunchScene,stopSessionTrack:ablStopSessionTrack,armSessionClips:ablArmSessionClips,

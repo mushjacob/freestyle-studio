@@ -1,5 +1,6 @@
 // Render the connected Set directly from the Live bridge. Never write a synthetic
 // project into the saved cloud timeline. The cloud editors survive disconnect.
+import {arrangementEditor,attachClipGesture,editClip,pianoRoll,sessionEnvelopes,liveId} from './abl-live-edits.js';
 import {liveTracks} from './abl-native-room.js';
 
 function el(tag,cls,text){
@@ -63,7 +64,7 @@ export function installLiveSet({getLive,layout,notice}){
   // The cloud strip renderer replaces every child on update. Keep this pane
   // beside its host and share the same layout dimensions.
   mixer=mount('desktop','als-mixer');
- let pending=false,source=null,follow=false,shape='',playhead=null,beatWidth=22,fields=[],selected=null,localClip=null;
+ let currentClip=null,pending=false,source=null,follow=false,shape='',playhead=null,beatWidth=22,fields=[],selected=null,localClip=null;
  function write(key,value){
   const live=getLive();
   if(live?.controller===source&&live?.sendOps([[key,value]]))return true;
@@ -98,6 +99,17 @@ export function installLiveSet({getLive,layout,notice}){
   node.setAttribute('aria-label',label);node.dataset.liveKey=key;
   fields.push({node,key,initial,label});
  }
+ function createMidi(track,beat,scene=null){
+  const live=getLive(),state=live.state();
+  if(source!==live.controller||!live.canEdit||state['al/t/'+track.id]?.k!=='m')return;
+  const id=scene||liveId(),prefix=(scene?'al/c/':'al/a/')+track.id+'/',key=prefix+id;
+  if(state[key]||scene&&!state['al/s/'+scene])return;
+  const length=4;
+  if(!scene&&Object.entries(state).some(([k,v])=>k.startsWith(prefix)&&!v?.ln&&v?.s<beat+length&&v?.e>beat))return notice('Choose four empty beats to add a MIDI clip.');
+  const clip={k:'m',l:1,ls:0,le:length,sm:0,...scene?{em:length}:{s:beat,e:beat+length}};
+  if(live.sendOps([[key,clip],[key+'/n',[]]]))select(track,{id,session:!!scene});
+  else notice('Live could not add a MIDI clip.');
+ }
  function strip(track,state){
   const box=el('div','als-strip');box.style.setProperty('--track',track.color);
   const title=button('als-title',track.name,()=>select(track));title.dataset.trackId=track.id;
@@ -122,12 +134,21 @@ export function installLiveSet({getLive,layout,notice}){
   const bars=Math.min(8192,Math.ceil(end/bar)+4),grid=el('div','als-grid');
   grid.style.width=(bars*bar*beatWidth+230)+'px';grid.style.setProperty('--bar',bar*beatWidth+'px');
   const ruler=el('div','als-ruler');
+  const loop=state['al/loop'];
+  if(Array.isArray(loop)&&loop[0]){
+   const band=el('div','als-loop');band.style.left=loop[1]*beatWidth+'px';band.style.width=loop[2]*beatWidth+'px';ruler.append(band);
+  }
   for(let i=0;i<bars;i++)ruler.append(el('span','',i+1));
   const seek=e=>{if(getLive()?.canEdit)getLive().transport('seek',Math.max(0,(e.clientX-e.currentTarget.getBoundingClientRect().left)/beatWidth));};
   ruler.onclick=seek;grid.append(ruler);
   for(const track of tracks){
    const row=el('div','als-row'),lane=el('div','als-lane');row.dataset.track=track.id;
-   lane.onclick=seek;row.append(lane,strip(track,state));grid.append(row);
+   lane.onclick=seek;
+   if(track.kind==='m'){
+    lane.title='Double-click empty space to add a MIDI clip';
+    lane.ondblclick=e=>{if(e.target===lane)createMidi(track,Math.max(0,Math.floor((e.clientX-lane.getBoundingClientRect().left)/beatWidth)));};
+   }
+   row.append(lane,strip(track,state));grid.append(row);
    for(const clip of track.clips){
     if(clip.session)continue;
     const block=button('als-clip',clip.name,e=>{e.stopPropagation();select(track,clip);});
@@ -140,25 +161,32 @@ export function installLiveSet({getLive,layout,notice}){
       note.style.bottom=(5+35*(pitch-lo)/Math.max(1,hi-lo))+'px';block.append(note);
      }
     }else block.append(el('span','als-caption',clip.k==='a'?(clip.w?'Audio · Warp':'Audio'):'MIDI'));
+    attachClipGesture({block,clip,getLive,beatWidth,notice,select:()=>select(track,clip)});
     lane.append(block);
    }
   }
   playhead=el('div','als-cursor');grid.append(playhead);arrangement.replaceChildren(grid);
+  const cycle=document.getElementById('logic-cycle');
+  if(cycle&&loop){cycle.setAttribute('aria-pressed',String(!!loop[0]));cycle.classList.toggle('lit',!!loop[0]);}
  }
  function slots({tracks,scenes},state){
   const columns=[];
   for(const track of tracks){
    const column=el('div','als-column'),clips=new Map(track.clips.filter(c=>c.session).map(c=>[c.id,c]));
-   const head=button('als-title',track.name,()=>select(track));head.style.backgroundColor=track.color;column.append(head);
+   const head=button('als-title',track.name,()=>select(track));head.dataset.trackId=track.id;head.style.backgroundColor=track.color;column.append(head);
    for(const scene of scenes){
     const slot=el('div','als-slot'),clip=clips.get(scene.id);
     if(clip){
      slot.style.backgroundColor=clip.color;
+     const focus=state['al/view']?.slot;
+     slot.classList.toggle('als-selected',focus?.[0]===track.id&&focus?.[1]===scene.id);
      const launch=button('als-launch',state['al/play/'+track.id]===scene.id?'■':'▶',()=>{
       const key='al/play/'+track.id;write(key,getLive().state()[key]===scene.id?-1:scene.id);
      });
      launch.disabled=!getLive().canEdit;launch.title='Launch or stop '+clip.name;
      slot.append(launch,button('als-slot-name',clip.name,()=>select(track,clip)));
+    }else if(track.kind==='m'){
+     slot.title='Double-click to add a MIDI clip';slot.ondblclick=()=>createMidi(track,0,scene.id);
     }else if(track.kind==='M')slot.textContent=scene.name||String(column.children.length);
     column.append(slot);
    }
@@ -167,16 +195,42 @@ export function installLiveSet({getLive,layout,notice}){
   session.replaceChildren(...columns);
  }
  function devices(track,clip,state){
-  const cells=[];
+  const cells=[],oldPiano=detail.querySelector('.als-piano'),oldPath=detail.querySelector('.als-envelope select')?.value;
+  const scroll=oldPiano?.dataset.clip===clip?.key&&oldPiano?{top:oldPiano.scrollTop,left:oldPiano.scrollLeft}:null;
   if(clip&&layout.detailKind()==='clip'){
    const box=el('div','als-device');box.append(el('strong','',clip.name));
    control(box,state,clip.key+'/mute','Mute');control(box,state,clip.key+'/gain','Gain',0,1);
    if(!clip.session)box.append(el('span','', 'Start beat '+(clip.s+1)+' · '+(clip.e-clip.s)+' beats'));
+   if(!clip.session&&getLive().canEdit&&!clip.ln)arrangementEditor({box,clip,getLive,notice});
    cells.push(box);
+   if(clip.k==='m'){
+    const piano=el('div','als-piano');piano.dataset.clip=clip.key;
+    piano.title='Double-click to add or remove notes. Drag to move or resize. Shift-drag changes velocity.';
+    cells.push(piano);pianoRoll({box:piano,clip,getLive,notice,scroll});
+   }
+   if(clip.session&&getLive().canEdit){
+    const env=el('div','als-device als-envelope');env.append(el('strong','','Clip automation'));
+    sessionEnvelopes({box:env,clip,state,getLive,notice,oldPath});cells.push(env);
+   }
   }else for(const dev of track?.devices||[]){
    const box=el('div','als-device');box.append(el('strong','',dev.name));
    for(const [param,value] of dev.params)control(box,state,dev.key+'/p/'+param,param,null,null,value);
    cells.push(box);
+  }
+  if(track&&layout.detailKind()==='device'&&getLive().canEdit){
+   const box=el('div','als-device'),picker=el('select','als-effect-picker');
+   picker.setAttribute('aria-label','Live effect');
+   for(const [name,cls] of [['EQ Eight','Eq8'],['Reverb','Reverb'],['Compressor','Compressor2'],['Utility','StereoGain'],['Auto Filter','AutoFilter2'],['Delay','Delay']]){
+    const option=el('option','',name);option.value=cls;picker.append(option);
+   }
+   const add=button('als-add-effect','Add effect',()=>{
+    const state=getLive().state();
+    if(!box.isConnected||track.kind!=='M'&&!state['al/t/'+track.id])return;
+    const key='al/d/'+liveId();if(state[key])return;
+    const last=track.devices.at(-1)?.o||'';
+    write(key,{in:track.id,o:last+'i',n:picker.selectedOptions[0].textContent,c:picker.value});
+   });
+   box.append(el('strong','',track.name),picker,add,el('p','','Adding devices requires Live 12.3 or later.'));cells.push(box);
   }
   if(!cells.length)cells.push(el('span','als-none',track?track.name+' · No devices':'Select a track'));
   detail.replaceChildren(...cells);
@@ -193,8 +247,10 @@ export function installLiveSet({getLive,layout,notice}){
   const track=model.tracks.find(t=>t.id===id)||model.tracks[0];
   const ref=live.canEdit?view?.clip:localClip?.session?[track.id,localClip.id]:localClip?.id;
   const clip=track.clips.find(c=>c.session?Array.isArray(ref)&&ref[0]===track.id&&ref[1]===c.id:c.id===ref);
-  const signature=JSON.stringify([model,track.id,clip?.key,layout.detailKind(),layout.currentView(),state['al/sig'],live.canEdit,
+  currentClip=clip;
+  const signature=JSON.stringify([model,track.id,clip?.key,layout.detailKind(),layout.currentView(),state['al/sig'],state['al/loop'],live.canEdit,
    Object.keys(state).filter(k=>k.startsWith('al/mx/')),
+   clip?.session?Object.entries(state).filter(([key])=>key.startsWith(clip.key+'/e/')):null,
    model.tracks.map(t=>[state['al/play/'+t.id],t.devices.map(d=>[...d.params.keys()])])]);
   if(shape!==signature){
    shape=signature;fields=[];
@@ -202,6 +258,7 @@ export function installLiveSet({getLive,layout,notice}){
    timeline(model,state);slots(model,state);devices(track,clip,state);
    mixer.replaceChildren(...model.tracks.map(t=>strip(t,state)));
    for(const [i,node] of [arrangement,session,mixer,detail].entries()){node.scrollLeft=scroll[i][0];node.scrollTop=scroll[i][1];}
+   for(const row of session.querySelectorAll('.als-column'))row.classList.toggle('als-selected',row.firstChild?.dataset.trackId===track.id);
    for(const row of arrangement.querySelectorAll('.als-row'))row.classList.toggle('als-selected',row.dataset.track===track.id);
    for(const block of arrangement.querySelectorAll('.als-clip'))block.classList.toggle('als-selected',block.dataset.clip===clip?.id);
   }
@@ -214,5 +271,10 @@ export function installLiveSet({getLive,layout,notice}){
  }
  function refresh(){if(!pending){pending=true;requestAnimationFrame(render);}}
  layout.onChange(refresh);
- return {refresh,tick};
+ function splitAtCursor(){
+  const live=getLive();
+  if(!live?.canEdit||!currentClip||currentClip.session)return notice('Select an Arrangement clip to split.');
+  return editClip(getLive,currentClip.key,'split',live.positionAt()?.beat,live.state()[currentClip.key],notice);
+ }
+ return {refresh,tick,splitAtCursor};
 }

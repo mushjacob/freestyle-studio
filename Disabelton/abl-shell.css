@@ -487,3 +487,25 @@ header.abl-control-bar .abl-bar #abl-session-record{color:#8c2a20!important}
 
 #desktop.als-connected>.als-mixer{display:none}
 body.abl-view-arrangement.abl-arr-mixer-open #desktop.als-connected>.als-mixer{display:flex;top:auto;bottom:calc(var(--abl-detail-h,0px) + 4px);height:var(--abl-arr-mixer-h,0px);z-index:4}
+#desktop.als-connected .als-clip{cursor:grab;touch-action:none}
+#desktop.als-connected .als-clip.als-preview{cursor:grabbing;opacity:.82;z-index:2}
+.als-edge{position:absolute;top:0;bottom:0;width:min(7px,25%);z-index:1;cursor:ew-resize}
+.als-edge:hover{background:#0003}
+.als-edge.als-left{left:0}
+.als-edge.als-right{right:0}
+.als-loop{position:absolute;top:21px;height:6px;background:#ffb632;border:1px solid #544229;pointer-events:none}
+.als-device .als-edit{display:flex;justify-content:space-between;align-items:center;gap:6px;margin:5px 0}
+.als-device .als-edit input{width:74px;background:#ddd;border:1px solid #777;color:#171717}
+#desktop.als-connected .als-device .als-edit button{border:1px solid #777;background:#d5d5d5;width:105px;padding:2px 7px}
+.als-column.als-selected>.als-title,.als-row.als-selected .als-title,.als-slot.als-selected{outline:2px solid #242424;outline-offset:-2px}
+.als-piano{flex:1 0 400px;overflow:auto;border:1px solid #666;background:#bcbcbc}
+.als-piano-grid{position:relative;min-width:100%}
+.als-piano-line{height:15px;border-bottom:1px solid #a6a6a6;background-image:linear-gradient(90deg,#777 1px,transparent 1px),linear-gradient(90deg,#999 1px,transparent 1px);background-size:64px 100%,16px 100%;background-position:46px 0;overflow:visible}
+.als-piano-line.als-black{background-color:#adadad}
+#desktop.als-connected .als-piano-line button{position:sticky;left:0;z-index:2;background:#eee;color:#181818;height:14px;width:46px;font-size:10px}
+#desktop.als-connected .als-piano-line.als-black button{background:#454545;color:#eee}
+#desktop.als-connected .als-piano-line button:active{background:#ffba44}
+#desktop.als-connected .als-piano-grid>.als-piano-note{position:absolute;border:1px solid #383838;background:#7bdce4;height:14px;font-size:10px;padding:0 2px;cursor:move;touch-action:none}
+.als-envelope select,.als-device .als-edit input{color:#151515;background:#dedede}
+#desktop.als-connected .als-envelope button{border:1px solid #777;background:#ddd;padding:2px 5px}
+#desktop.als-connected .als-device .als-add-effect,.als-effect-picker{border:1px solid #777;background:#ddd;color:#151515;padding:3px;margin:4px 3px}
