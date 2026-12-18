@@ -11,6 +11,7 @@
 //                      like the Freestyle Studio, and engine_clock is pushed.
 //   * push          -> interactive-session WebSocket (ticket bound to this origin).
 // Inside Freestyle (a parent host exists) this module does nothing.
+import {createDawRoom} from './daw-room-client.js';
 const VIEW_ID = 'illogic-amateur';
 const APP_NAME = 'Illogic Amateur';
 
@@ -179,6 +180,20 @@ function install() {
     });
   }
 
+  // The live DAW room (DAW mirror): lazy, nothing happens until a view calls join().
+  const dawRoom = createDawRoom({
+    apiFetch,
+    getProjectId: () => String(state.project?.id || ''),
+    deviceId: () => deviceId,
+    pageOrigin: () => location.origin,
+    freestyleOrigin: async () => {
+      if (state.status?.freestyleOrigin) return state.status.freestyleOrigin;
+      const status = await fetch('/api/status').then((r) => r.json()).catch(() => null);
+      return status?.freestyleOrigin || 'https://freestyle.audio';
+    },
+    log: (...args) => console.warn('[standalone-host]', ...args),
+  });
+
   async function openProject(projectId) {
     const id = String(projectId || '');
     if (!id) return false;
@@ -187,6 +202,7 @@ function install() {
     openMonitor(id).catch(() => null);
     const project = await apiJson('GET', `/api/v1/projects/${encodeURIComponent(id)}`).catch(() => null);
     if (!project) return false;
+    if (state.project?.id && state.project.id !== (project.id || id)) dawRoom.reset();
     state.project = { ...project, id: project.id || id };
     try { await fetch('/api/workspace', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: id, trackId: '' }) }); } catch { /* best effort */ }
     hideOverlay();
@@ -214,6 +230,7 @@ function install() {
     getTurnCredentials: turnCredentials,
     ensureEngineSession: async () => { await openMonitor(state.project?.id, { force: true }); return { ok: true, projectId: state.project?.id }; },
     waitForIceGathering,
+    dawRoom,
     requestView: () => false,
     openProject,
     showProjectPicker: () => showPicker(),

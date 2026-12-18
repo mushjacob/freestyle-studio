@@ -3,8 +3,8 @@ const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;
 
 /** FL ruler gestures edit the cloud loop; the transport clock supplies its bounds. */
 export class PlaylistLoopRegion {
- constructor({ruler,viewport,engine,getProject,getScale,getSnap=()=>.25,dialog,onChanged=()=>{},onError=()=>{},onGestureEnd=()=>{},now=()=>performance.now(),raf=fn=>requestAnimationFrame(fn),caf=id=>cancelAnimationFrame(id)}){
-  Object.assign(this,{ruler,viewport,engine,getProject,getScale,getSnap,dialog,onChanged,onError,onGestureEnd,now,raf,caf});this.document=ruler.ownerDocument;this.window=this.document.defaultView;this.draft=null;this.active=null;this.frame=null;ruler.title='Right-drag to set a loop; right-click for loop controls';this.busy=false;this.suppressUntil=0;
+ constructor({ruler,viewport,engine,getClock=()=>engine.session.positionAt?.()||{},setRange=range=>engine.setLoopRegion(range),getProject,getScale,getSnap=()=>.25,dialog,onChanged=()=>{},onError=()=>{},onGestureEnd=()=>{},now=()=>performance.now(),raf=fn=>requestAnimationFrame(fn),caf=id=>cancelAnimationFrame(id)}){
+  Object.assign(this,{ruler,viewport,engine,getClock,setRange,getProject,getScale,getSnap,dialog,onChanged,onError,onGestureEnd,now,raf,caf});this.document=ruler.ownerDocument;this.window=this.document.defaultView;this.draft=null;this.active=null;this.frame=null;ruler.title='Right-drag to set a loop; right-click for loop controls';this.busy=false;this.suppressUntil=0;
   this.down=event=>{
    if(event.button!==2||this.busy||engine.interacting)return;
    event.preventDefault();const rect=ruler.getBoundingClientRect(),scale=getScale(),scroll=viewport.scrollLeft;
@@ -36,7 +36,7 @@ export class PlaylistLoopRegion {
   if(!a.moved||range.endBeat<=range.startBeat){this.draft=null;this.render();this.open();return;}
   this.apply({enabled:true,...range},a.context).catch(this.onError);
  }
- render(clock=this.engine.session.positionAt?.()||{}){
+ render(clock=this.getClock()){
   let overlay=this.ruler.querySelector('.playlist-loop-region');if(!overlay){overlay=this.document.createElement('div');overlay.className='playlist-loop-region';overlay.setAttribute('role','region');this.ruler.append(overlay);}
   const bpm=number(clock.bpm)||number(this.getProject().bpm)||120;
   const range=this.draft||{startBeat:number(clock.loopStartSec)*bpm/60,endBeat:number(clock.loopEndSec)*bpm/60};
@@ -47,12 +47,12 @@ export class PlaylistLoopRegion {
  }
  async apply(range,context=this.context()){
   if(this.busy)throw new Error('Wait for the current loop change to finish.');this.assertContext(context);this.busy=true;this.draft=range.enabled&&Number.isFinite(range.startBeat)&&Number.isFinite(range.endBeat)?{startBeat:range.startBeat,endBeat:range.endBeat}:null;this.render();
-  try{const result=await this.engine.setLoopRegion(range);this.assertContext(context);this.draft=null;this.onChanged(result);this.render();return result;}
+  try{const result=await this.setRange(range);this.assertContext(context);this.draft=null;this.onChanged(result);this.render();return result;}
   finally{this.busy=false;this.draft=null;if(!this.active)this.render();}
  }
  open(){
   if(this.openDialog?.isConnected)return this.openDialog;
-  const context=this.context(),clock=this.engine.session.positionAt?.()||{},bpm=number(clock.bpm)||number(this.getProject().bpm)||120;
+  const context=this.context(),clock=this.getClock(),bpm=number(clock.bpm)||number(this.getProject().bpm)||120;
   const start=number(clock.loopStartSec)*bpm/60,currentEnd=number(clock.loopEndSec)*bpm/60,end=currentEnd>start?currentEnd:start+4;
   const d=this.openDialog=this.dialog('Playlist loop',`<form class="playlist-loop-form"><label>Start bar<input name="start" type="number" min="1" step=".0625" value="${esc(1+start/4)}" required></label><label>End bar (exclusive)<input name="end" type="number" min="1" step=".0625" value="${esc(1+end/4)}" required></label><p role="status" class="playlist-loop-status">Right-drag the playlist ruler to select a loop.</p><button class="primary" type="submit">Set loop</button><button type="button" class="loop-arrangement">Loop arrangement</button><button type="button" class="loop-disable">Disable loop</button></form>`);
   const run=async range=>{const controls=[...d.querySelectorAll('.playlist-loop-form input,.playlist-loop-form button')];controls.forEach(control=>control.disabled=true);d.querySelector('.playlist-loop-status').textContent='Saving the loop in Freestyle…';try{await this.apply(range,context);if(d.isConnected)d.close();}catch(error){if(d.isConnected){d.querySelector('.playlist-loop-status').textContent=error.message;controls.forEach(control=>control.disabled=false);}}};

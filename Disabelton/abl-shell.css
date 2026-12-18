@@ -430,3 +430,13 @@ header.abl-control-bar .abl-bar #abl-session-record{color:#8c2a20!important}
 /* Session: the keyboard cursor on a clip slot (filled or empty). */
 #abl-session-grid .abl-slot.abl-cursor{outline:1px solid #111;outline-offset:-1px}
 #abl-session-grid .abl-slot.empty.abl-cursor{background:var(--abl-select)!important}
+
+/* The native Live room is independent of saved-project imports. */
+.abl-transport .mirror-chip[hidden], .abl-transport button[hidden], #abl-live-mixer[hidden]{display:none!important}
+.abl-transport .mirror-chip{max-width:124px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#abl-live-mixer{position:fixed;top:48px;right:12px;z-index:2000;width:min(400px,92vw);max-height:80vh;overflow:auto;background:#ddd;color:#151515;border:1px solid #555;box-shadow:0 6px 24px #0004;padding:10px;font-size:13px}
+#abl-live-mixer button{float:right}
+#abl-live-mixer details{clear:both;margin-top:8px;padding:6px;background:#eee}
+#abl-live-mixer summary{cursor:pointer;font-weight:600}
+#abl-live-mixer label{display:flex;gap:10px;align-items:center;justify-content:space-between;min-height:24px;overflow-wrap:anywhere}
+#abl-live-mixer input:not([type=checkbox]){width:130px;flex-shrink:0}
