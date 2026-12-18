@@ -1,3 +1,4 @@
+import {createDawRoom} from './daw-room-client.js';
 // Standalone Freestyle host — the SAME contract the app code uses inside
 // Freestyle (window.__freestyleStudioHost, see docs/HOST_CONTRACT.md at the
 // repo root), implemented for a UI running on its own (python3 server.py) with the
@@ -190,6 +191,19 @@ function install() {
     });
   }
 
+  const dawRoom = createDawRoom({
+    apiFetch,
+    getProjectId: () => String(state.project?.id || ''),
+    deviceId: () => deviceId,
+    pageOrigin: () => location.origin,
+    freestyleOrigin: async () => {
+      if (state.status?.freestyleOrigin) return state.status.freestyleOrigin;
+      const status = await fetch('/api/status').then((r) => r.json()).catch(() => null);
+      return status?.freestyleOrigin || 'https://freestyle.audio';
+    },
+    log: (...args) => console.warn('[standalone-host]', ...args),
+  });
+
   async function openProject(projectId) {
     const id = String(projectId || '');
     if (!id) return false;
@@ -198,6 +212,7 @@ function install() {
     openMonitor(id).catch(() => null);
     const project = await apiJson('GET', `/api/v1/projects/${encodeURIComponent(id)}`).catch(() => null);
     if (!project) return false;
+    if (state.project?.id && state.project.id !== (project.id || id)) dawRoom.reset();
     state.project = { ...project, id: project.id || id };
     try { await fetch('/api/workspace', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: id, trackId: '' }) }); } catch { /* best effort */ }
     hideOverlay();
@@ -206,6 +221,7 @@ function install() {
   }
 
   const host = Object.freeze({
+    dawRoom,
     version: 1,
     mode: 'standalone',
     // patternArm / sceneLaunch: the public previewPattern arm_only + launchPatternPreviews (Freestyle #11, #14).
