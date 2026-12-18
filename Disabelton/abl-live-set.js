@@ -5,7 +5,8 @@ import {freestyleHost} from './freestyle-host-transport.js';
 import {bindNativeAudioDrop,pickNativeAudio} from './native-audio-drop.js';
 // Render the connected Set directly from the Live bridge. Never write a synthetic
 // project into the saved cloud timeline. The cloud editors survive disconnect.
-import {warpEditor,arrangementEditor,attachClipGesture,editClip,pianoRoll,sessionEnvelopes,liveId} from './abl-live-edits.js';
+import {warpEditor,arrangementEditor,attachClipGesture,editClip,pianoRoll,liveId} from './abl-live-edits.js';
+import {sessionEnvelopes} from './abl-live-envelope.js';
 import {liveTracks} from './abl-native-room.js';
 
 function el(tag,cls,text){
@@ -232,7 +233,7 @@ export function installLiveSet({getLive,layout,notice}){
   session.replaceChildren(...columns);
  }
  function devices(track,clip,state){
-  const cells=[],oldPiano=detail.querySelector('.als-piano'),oldPath=detail.querySelector('.als-envelope select')?.value;
+  const cells=[],oldPiano=detail.querySelector('.als-piano'),oldEnvelope=detail.querySelector('.als-envelope');
   const scroll=oldPiano?.dataset.clip===clip?.key&&oldPiano?{top:oldPiano.scrollTop,left:oldPiano.scrollLeft}:null;
   if(clip&&layout.detailKind()==='clip'){
    const box=el('div','als-device');box.append(el('strong','',clip.name));
@@ -258,7 +259,7 @@ export function installLiveSet({getLive,layout,notice}){
    }
    if(clip.session&&getLive().canEdit){
     const env=el('div','als-device als-envelope');env.append(el('strong','','Clip automation'));
-    sessionEnvelopes({box:env,clip,state,getLive,notice,oldPath});cells.push(env);
+    sessionEnvelopes({box:env,track,clip,state,getLive,notice,oldEnvelope});cells.splice(1,0,env);
    }
   }else for(const dev of track?.devices||[]){
    const box=el('div','als-device');box.append(el('strong','',dev.name));
@@ -281,7 +282,12 @@ export function installLiveSet({getLive,layout,notice}){
    box.append(el('strong','',track.name),picker,add,el('p','','Adding devices requires Live 12.3 or later.'));cells.push(box);
   }
   if(!cells.length)cells.push(el('span','als-none',track?track.name+' · No devices':'Select a track'));
+  const scrollTop=oldEnvelope?.scrollTop;
   detail.replaceChildren(...cells);
+  if(oldEnvelope?.dataset.clip===clip?.key&&clip?.session){
+   const current=detail.querySelector('.als-envelope');
+   if(current)current.scrollTop=scrollTop;
+  }
  }
  function render(){
   pending=false;const live=getLive(),state=live?.connected?live.state():{},model=projectLiveSet(state);
