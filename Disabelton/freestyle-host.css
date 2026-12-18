@@ -1,4 +1,3 @@
-/* Inside Freestyle: Share · Save · Chat · Mozart live in the Freestyle cluster
-   left of the cloud button (top-right of Live's menu bar, same spot in every
-   alternate view; <meta name="freestyle-chrome-anchor" content="#cloud">). */
+/* Inside Freestyle the host draws its session controls (call, chat, save,
+   share, Mozart) in a floating pill at the bottom right, over the view. */
 html.fs-embedded header.abl-control-bar .logic-titlebar .session-status { visibility: hidden; }

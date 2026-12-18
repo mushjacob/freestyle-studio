@@ -155,21 +155,7 @@
 .toolbar .monitor {order: 7; flex: 0 1 158px; height: 33px; margin-left: 2px; background: #33434d; border-color: #2c414b;}
 .toolbar .monitor span {color: #8197a4; font-family: "Vegetable FL UI", Arial, sans-serif; font-size: 7px; letter-spacing: 0;}
 .toolbar .brand-title {order: 8; color: #93a4ac; font-size: 9px; font-weight: 400; letter-spacing: .5px;}
-.toolbar .cloud-button {
-  order: 9;
-  flex-shrink: 0;
-  height: 29px;
-  min-height: 29px;
-  margin-left: 5px;
-  padding: 0 8px;
-  border: 1px solid #314956;
-  background: linear-gradient(#576c75, #3e5765);
-  box-shadow: inset 0 1px #8c9fa733;
-  color: #bbcbd0;
-  font-family: "Vegetable FL UI", Arial, sans-serif;
-  font-size: 10px;
-  letter-spacing: 0;
-}
+
 
 .toolbar .hint-display {
   order: 0;
@@ -315,7 +301,7 @@
   .toolbar .monitor {display: none;}
   .toolbar .transport-btn {width: 28px; flex-basis: 28px;}
   .toolbar .time-display {flex-basis: 112px; width: 112px; min-width: 112px; font-size: 27px;}
-  .toolbar .cloud-button {margin-left: auto; padding: 0 5px; font-size: 9px;}
+
   .toolbar .hint-display {flex-basis: 180px; width: 180px; min-width: 140px;}
   .toolbar .window-buttons button {width: 27px;}
   .toolbar .snap-label {gap: 2px; padding: 0 2px;}
@@ -339,7 +325,7 @@
 .toolbar .top-row > .monitor {order:6;}
 .toolbar .top-row > .toolbar-actions {order:7;}
 .toolbar .top-row > .brand-title {order:8;min-width:0;overflow:hidden;text-overflow:ellipsis;}
-.toolbar .top-row > #cloud {order:9;}
+
 .toolbar .toolbar-actions {display:flex;align-items:center;gap:2px;margin-left:2px;flex-shrink:0;}
 .toolbar .toolbar-actions > button,
 .toolbar .toolbar-pattern > button,
@@ -403,7 +389,7 @@
   .toolbar .toolbar-actions > #save {grid-column:4;}
   .toolbar .toolbar-actions > #export {grid-column:5;}
   .toolbar .top-row > .brand-title {grid-column:9;justify-self:end;margin:0 8px;}
-  .toolbar .top-row > #cloud {grid-column:10;margin:0;}
+
   .toolbar .second-row {
     display:grid;grid-template-columns:277px 48px 34px 86px 140px 132px minmax(0,1fr);
     column-gap:0;padding:3px 0;overflow-x:hidden;
@@ -422,7 +408,7 @@
 @media (max-width:1449px) {
   .toolbar .top-row {display:flex;}
   .toolbar .top-row > .toolbar-actions {margin-left:2px;}
-  .toolbar .top-row > #cloud {margin-left:auto;}
+
   .toolbar .top-row > .brand-title {display:none;}
   .toolbar .second-row {display:flex;}
   .toolbar .toolbar-pattern > #pattern-select {width:112px;flex-basis:112px;}
@@ -431,7 +417,7 @@
   .toolbar .top-row > .monitor {display:none;}
   .toolbar .top-row > .transport {margin-left:0;}
   .toolbar .toolbar-actions > button {width:28px;min-width:28px;}
-  .toolbar .top-row > #cloud {margin-left:3px;}
+
 }
 @media (max-width:800px) {
   .toolbar .top-row,.toolbar .second-row {gap:2px;}

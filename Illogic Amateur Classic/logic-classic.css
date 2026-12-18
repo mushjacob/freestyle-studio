@@ -29,10 +29,10 @@ header.logic-control-bar{background:var(--lc-bar)!important;border-bottom:1px so
 .logic-titlebar .hint-display span{font:500 13px var(--lg-font)!important;color:#555!important}
 .logic-titlebar .session-status{position:absolute;right:118px;top:calc(var(--logic-titlebar) + 6px);color:#5a5a5a!important;font:600 9px var(--lg-font)!important;letter-spacing:.4px}
 .logic-titlebar .session-status i{background:#7d7d7d!important}
-.logic-titlebar .cloud-button{position:absolute;right:10px;top:calc(var(--logic-titlebar) + 4px);height:20px!important;padding:0 9px!important;border:0!important;border-radius:6px!important;background:var(--lc-cluster)!important;box-shadow:none!important;color:#4a4a4a!important;font:500 12px var(--lg-font)!important;filter:none!important}
-.logic-titlebar .cloud-button:hover{background:var(--lc-cluster-hover)!important;filter:none!important}
-.logic-titlebar .cloud-button:active{background:#888!important}
-.logic-titlebar .cloud-button i{background:#7a7a7a!important}.logic-titlebar .cloud-button i.connected{background:#2fae45!important}
+
+
+
+
 .logic-bar-row{height:var(--logic-bar)!important;box-sizing:border-box;padding:26px 12px 0!important;gap:12px!important}
 .logic-bar-left,.logic-bar-right{gap:0!important}
 .logic-bar-sep{display:none!important}

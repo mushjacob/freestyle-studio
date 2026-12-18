@@ -20,9 +20,9 @@ header.abl-control-bar nav#main-menu button:focus-visible{outline:1px solid #2b6
 header.abl-control-bar .logic-titlebar{border-bottom-color:#858585}
 header.abl-control-bar .logic-titlebar .hint-display{min-width:0;overflow:hidden}
 header.abl-control-bar .logic-titlebar .hint-display strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-header.abl-control-bar .logic-titlebar .cloud-button{transition:background-color var(--abl-fast) var(--abl-ease)}
-header.abl-control-bar .logic-titlebar .cloud-button:hover{background:var(--abl-ctl-hover)!important}
-header.abl-control-bar .logic-titlebar .cloud-button:active{background:var(--abl-ctl-down)!important}
+
+
+
 
 /* ---------- Popup menus (main menus, submenus, context menus, device/preset menus) ---------- */
 #context-menu.context-menu,.context-menu{background:var(--abl-menu-bg)!important;border:1px solid var(--abl-menu-line)!important;border-radius:0!important;box-shadow:var(--abl-pop-shadow)!important;padding:3px 0!important;min-width:200px;color:#111;user-select:none;-webkit-user-select:none}

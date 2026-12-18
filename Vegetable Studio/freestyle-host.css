@@ -1,5 +1,3 @@
-/* Inside Freestyle: Share · Save · Chat · Mozart live in the Freestyle cluster
-   left of `#host-chrome-anchor` (top-right, same spot in every alternate view);
-   `.host-chrome-space` keeps that room free of the view's own buttons. */
-html.fs-embedded header.toolbar .top-row > .host-chrome-space { flex: 0 0 140px; width: 140px; }
+/* Inside Freestyle the host draws its session controls (call, chat, save,
+   share, Mozart) in a floating pill at the bottom right, over the view. */
 html.fs-embedded .toolbar .top-row > .brand-title { display: none; }

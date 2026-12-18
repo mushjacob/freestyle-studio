@@ -74,7 +74,7 @@
 .context-menu .context-submenu.menu-left{left:auto;right:calc(100% - 2px);}
 
 /* ───────────────────────── 3. Dialogs and floating tool windows ───────────────────────── */
-dialog.studio-dialog,dialog#cloud-panel.cloud-panel{
+dialog.studio-dialog{
  border:1px solid var(--win-edge);border-radius:4px;
  background:linear-gradient(#515f68,#48565e);
  box-shadow:inset 0 0 0 1px #8b9da624,0 1px 0 #0b141944,0 18px 44px #0b151b99,0 4px 10px #0b151b66;
@@ -82,12 +82,11 @@ dialog.studio-dialog,dialog#cloud-panel.cloud-panel{
 }
 /* `backwards`, not `both`: an animation that keeps filling after its end holds `transform:none` over the inline
    transform the window manager drags a dialog with, so a plug-in window only jumped to the pointer on release. */
-dialog.studio-dialog[open]:not(.mix-picker[data-picker-active="true"]),dialog#cloud-panel.cloud-panel[open]{animation:veg-dialog-in var(--t-med) var(--ease) backwards;}
-dialog.studio-dialog::backdrop,dialog#cloud-panel.cloud-panel::backdrop{background:radial-gradient(ellipse at 50% 40%,#101b2233,#0c161c8a);animation:veg-backdrop-in var(--t-med) ease-out both;}
+dialog.studio-dialog[open]:not(.mix-picker[data-picker-active="true"]){animation:veg-dialog-in var(--t-med) var(--ease) backwards;}
+dialog.studio-dialog::backdrop{background:radial-gradient(ellipse at 50% 40%,#101b2233,#0c161c8a);animation:veg-backdrop-in var(--t-med) ease-out both;}
 /* Title bar: gradient, engraved bottom edge, title on the left, window buttons on the right. */
 dialog.studio-dialog > header,
-dialog.studio-dialog.mixer-tools:not(.mix-picker[data-picker-active="true"]) > header,
-dialog#cloud-panel.cloud-panel > .cloud-title{
+dialog.studio-dialog.mixer-tools:not(.mix-picker[data-picker-active="true"]) > header{
  display:flex;align-items:center;height:27px;min-height:27px;padding:0 4px 0 9px;gap:7px;
  border-bottom:1px solid #202e36;border-radius:3px 3px 0 0;
  background:linear-gradient(var(--win-title-top),var(--win-title-bottom));
@@ -97,26 +96,22 @@ dialog#cloud-panel.cloud-panel > .cloud-title{
 }
 dialog.studio-dialog[data-modeless] > header{cursor:move;}
 dialog.studio-dialog > header > button,
-dialog.studio-dialog.mixer-tools:not(.mix-picker[data-picker-active="true"]) > header > .mix-close,
-dialog#cloud-panel.cloud-panel .cloud-title > #cloud-close{
+dialog.studio-dialog.mixer-tools:not(.mix-picker[data-picker-active="true"]) > header > .mix-close{
  flex:0 0 auto;margin-left:auto;width:22px;height:19px;min-height:19px;padding:0;
  border:1px solid transparent;border-radius:2px;background:transparent;box-shadow:none;
  color:#aebcc4;font:400 17px/16px Arial,sans-serif;text-shadow:none;
  transition:background-color var(--t-fast) var(--ease),color var(--t-fast) var(--ease),border-color var(--t-fast) var(--ease);
 }
 dialog.studio-dialog > header > button:hover,
-dialog.studio-dialog.mixer-tools:not(.mix-picker[data-picker-active="true"]) > header > .mix-close:hover,
-dialog#cloud-panel.cloud-panel .cloud-title > #cloud-close:hover{background:linear-gradient(#c7604f,#a8483b);border-color:#6d2c24;color:#fff;box-shadow:inset 0 1px #ffffff40;}
-dialog.studio-dialog > header > button:active,
-dialog#cloud-panel.cloud-panel .cloud-title > #cloud-close:active{background:#8f3c31;box-shadow:inset 0 1px 3px #0008;}
+dialog.studio-dialog.mixer-tools:not(.mix-picker[data-picker-active="true"]) > header > .mix-close:hover{background:linear-gradient(#c7604f,#a8483b);border-color:#6d2c24;color:#fff;box-shadow:inset 0 1px #ffffff40;}
+dialog.studio-dialog > header > button:active{background:#8f3c31;box-shadow:inset 0 1px 3px #0008;}
 dialog.studio-dialog .dialog-content{padding:11px 12px 12px;}
 dialog.studio-dialog .dialog-content p{margin:0 0 9px;color:#c3ced3;}
 dialog.studio-dialog .dialog-content p:last-child{margin-bottom:0;}
 dialog.studio-dialog .dialog-content label{color:#b4c1c8;}
 /* Buttons: raised bevel, lit hover, pressed inset. */
 dialog.studio-dialog .dialog-content button,
-dialog.studio-dialog.mixer-tools:not(.mix-picker[data-picker-active="true"]) > :not(header) button:not(.mix-led):not(.mix-slot-name):not(.mix-remove),
-dialog#cloud-panel.cloud-panel > :not(header):not(.cloud-title) button{
+dialog.studio-dialog.mixer-tools:not(.mix-picker[data-picker-active="true"]) > :not(header) button:not(.mix-led):not(.mix-slot-name):not(.mix-remove){
  border:1px solid #25353e;border-radius:3px;
  background:linear-gradient(#63727b,#4b5b64);
  box-shadow:inset 0 1px #b4c2c933,inset 0 -1px #2a3a4340,0 1px 1px #17232a66;
@@ -124,26 +119,21 @@ dialog#cloud-panel.cloud-panel > :not(header):not(.cloud-title) button{
  transition:background-color var(--t-fast) var(--ease),border-color var(--t-fast) var(--ease),color var(--t-fast) var(--ease),box-shadow var(--t-fast) var(--ease),filter var(--t-fast) var(--ease);
 }
 dialog.studio-dialog .dialog-content button:hover:not(:disabled),
-dialog.studio-dialog.mixer-tools:not(.mix-picker[data-picker-active="true"]) > :not(header) button:not(.mix-led):not(.mix-slot-name):not(.mix-remove):hover:not(:disabled),
-dialog#cloud-panel.cloud-panel > :not(header):not(.cloud-title) button:hover:not(:disabled){background:linear-gradient(#70818a,#566770);border-color:#1f2f38;color:#fff;}
+dialog.studio-dialog.mixer-tools:not(.mix-picker[data-picker-active="true"]) > :not(header) button:not(.mix-led):not(.mix-slot-name):not(.mix-remove):hover:not(:disabled){background:linear-gradient(#70818a,#566770);border-color:#1f2f38;color:#fff;}
 dialog.studio-dialog .dialog-content button:active:not(:disabled),
-dialog.studio-dialog.mixer-tools:not(.mix-picker[data-picker-active="true"]) > :not(header) button:not(.mix-led):not(.mix-slot-name):not(.mix-remove):active:not(:disabled),
-dialog#cloud-panel.cloud-panel > :not(header):not(.cloud-title) button:active:not(:disabled){background:linear-gradient(#45545c,#516169);box-shadow:inset 0 2px 3px #101b2199;}
+dialog.studio-dialog.mixer-tools:not(.mix-picker[data-picker-active="true"]) > :not(header) button:not(.mix-led):not(.mix-slot-name):not(.mix-remove):active:not(:disabled){background:linear-gradient(#45545c,#516169);box-shadow:inset 0 2px 3px #101b2199;}
 dialog.studio-dialog .dialog-content .primary,dialog.studio-dialog.mixer-tools .primary{background:linear-gradient(#93ab78,#6c8759);border-color:#3b5136;color:#f3f8ea;box-shadow:inset 0 1px #d8ecc24d,inset 0 -1px #3b513640,0 1px 1px #17232a66;}
 dialog.studio-dialog .dialog-content .primary:hover:not(:disabled),dialog.studio-dialog.mixer-tools .primary:hover:not(:disabled){background:linear-gradient(#a2bb86,#789463);border-color:#34492f;}
-dialog.studio-dialog .dialog-content button:disabled,dialog.studio-dialog.mixer-tools button:disabled,dialog#cloud-panel.cloud-panel button:disabled{opacity:.5;text-shadow:none;}
+dialog.studio-dialog .dialog-content button:disabled,dialog.studio-dialog.mixer-tools button:disabled{opacity:.5;text-shadow:none;}
 /* Fields: recessed wells. */
 dialog.studio-dialog .dialog-content :is(input:not([type=range]):not([type=checkbox]):not([type=radio]),select,textarea),
-dialog.studio-dialog.mixer-tools:not(.mix-picker[data-picker-active="true"]) :is(input:not([type=range]):not([type=checkbox]):not([type=radio]),select,textarea),
-dialog#cloud-panel.cloud-panel :is(input:not([type=range]):not([type=checkbox]):not([type=radio]),select,textarea){
+dialog.studio-dialog.mixer-tools:not(.mix-picker[data-picker-active="true"]) :is(input:not([type=range]):not([type=checkbox]):not([type=radio]),select,textarea){
  border:1px solid #223039;border-bottom-color:#5d6d7566;border-radius:3px;background:linear-gradient(#2a3c46,#30434d);
  box-shadow:inset 0 1px 2px #101b2180;color:#d0dade;
  transition:border-color var(--t-fast) var(--ease),box-shadow var(--t-fast) var(--ease),background-color var(--t-fast) var(--ease);
 }
-dialog.studio-dialog .dialog-content :is(input:not([type=range]):not([type=checkbox]):not([type=radio]),select,textarea):hover:not(:disabled),
-dialog#cloud-panel.cloud-panel :is(input:not([type=range]):not([type=checkbox]):not([type=radio]),select,textarea):hover:not(:disabled){border-color:#3a4d57;}
-dialog.studio-dialog .dialog-content :is(input:not([type=range]):not([type=checkbox]):not([type=radio]),select,textarea):focus,
-dialog#cloud-panel.cloud-panel :is(input:not([type=range]):not([type=checkbox]):not([type=radio]),select,textarea):focus{border-color:#9dbb78;box-shadow:inset 0 1px 2px #101b2180,0 0 0 2px #a8cb7e33;outline:none;}
+dialog.studio-dialog .dialog-content :is(input:not([type=range]):not([type=checkbox]):not([type=radio]),select,textarea):hover:not(:disabled){border-color:#3a4d57;}
+dialog.studio-dialog .dialog-content :is(input:not([type=range]):not([type=checkbox]):not([type=radio]),select,textarea):focus{border-color:#9dbb78;box-shadow:inset 0 1px 2px #101b2180,0 0 0 2px #a8cb7e33;outline:none;}
 dialog.studio-dialog :is(input[type=checkbox],input[type=radio]){accent-color:#a4c67c;width:14px;height:14px;vertical-align:-3px;margin:0 6px 0 0;}
 dialog.studio-dialog .dialog-content hr{border:0;border-top:1px solid #2b3a42;border-bottom:1px solid #6c7e8730;margin:9px 0;}
 /* Keyboard shortcut sheet: two tidy columns, key caps on the right. */
@@ -251,8 +241,8 @@ body > .status-bar{flex:0 0 auto;}
  header.toolbar{height:auto;}
  header.toolbar .top-row,header.toolbar .second-row{height:auto;min-height:40px;flex-wrap:wrap;row-gap:3px;overflow:visible;}
  header.toolbar .top-row > .brand-title{display:none;}
- header.toolbar .top-row > .cloud-button{margin-left:auto;}
- header.toolbar .top-row > .cloud-button > span{display:none;}
+
+
 }
 /* The Playlist always docks beside the Channel rack instead of sliding under it. */
 #desktop > .playlist-window{left:494px;}
