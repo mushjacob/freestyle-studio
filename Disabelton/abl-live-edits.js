@@ -112,6 +112,10 @@ async function convertNotes(input,decode){
  for(const chunk of chunks)for(let i=0;i<chunk.length;i+=8192)text+=String.fromCharCode(...chunk.subarray(i,i+8192));
  return 'z:'+btoa(text);
 }
+export function encodeNotes(rows){
+ const sorted=rows.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+ return sorted.length>48?convertNotes(sorted,false):sorted;
+}
 export async function readNotes(value){
  const rows=typeof value==='string'&&value.startsWith('z:')?await convertNotes(value,true):value;
  if(!Array.isArray(rows)||rows.length>50000||rows.some(row=>!Array.isArray(row)||row.length<5||!row.every(Number.isFinite)))throw new Error('Waiting for editable MIDI notes from Live.');
@@ -130,8 +134,7 @@ export async function pianoRoll({box,clip,getLive,notice,scroll}){
  const name=p=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'][p%12]+(Math.floor(p/12)-2);
  async function save(next){
   try{
-   const sorted=next.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
-   const payload=sorted.length>48?await convertNotes(sorted,false):sorted;
+   const payload=await encodeNotes(next);
    const live=getLive(),state=live.state();
    if(!box.isConnected||owner!==live.controller||!state[clip.key]||JSON.stringify(state[key])!==JSON.stringify(snapshot))return notice('The clip changed. Try the note edit again.');
    if(!live.sendOps([[key,payload]]))notice('Unable to edit these MIDI notes.');

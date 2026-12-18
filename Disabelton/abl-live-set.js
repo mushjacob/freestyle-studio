@@ -1,3 +1,4 @@
+import {liveMidiTake} from './abl-live-midi-take.js';
 import {watchNumber,reflectNumber} from './abl-number-edit.js';
 import {cacheUploadedWave,paintLiveWave} from './abl-live-wave.js';
 import {freestyleHost} from './freestyle-host-transport.js';
@@ -330,5 +331,14 @@ export function installLiveSet({getLive,layout,notice}){
   if(!live?.canEdit||!currentClip||currentClip.session)return notice('Select an Arrangement clip to split.');
   return editClip(getLive,currentClip.key,'split',live.positionAt()?.beat,live.state()[currentClip.key],notice);
  }
- return {refresh,tick,splitAtCursor};
+ const recording=el('div','als-midi-take');
+ const midi=liveMidiTake({getLive,notice,preview:take=>{
+  if(!take){recording.remove();return;}
+  const lane=arrangement.querySelector('.als-row[data-track="'+CSS.escape(take.track)+'"] .als-lane');
+  if(lane&&recording.parentNode!==lane)lane.append(recording);
+  recording.style.left=take.start*beatWidth+'px';
+  recording.style.width=Math.max(3,(take.end-take.start)*beatWidth)+'px';
+  recording.textContent='● MIDI · '+take.events.length;
+ }});
+ return {refresh,tick,splitAtCursor,...midi};
 }
