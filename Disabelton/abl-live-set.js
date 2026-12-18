@@ -1,3 +1,5 @@
+import {freestyleHost} from './freestyle-host-transport.js';
+import {bindNativeAudioDrop,pickNativeAudio} from './native-audio-drop.js';
 // Render the connected Set directly from the Live bridge. Never write a synthetic
 // project into the saved cloud timeline. The cloud editors survive disconnect.
 import {arrangementEditor,attachClipGesture,editClip,pianoRoll,sessionEnvelopes,liveId} from './abl-live-edits.js';
@@ -110,10 +112,17 @@ export function installLiveSet({getLive,layout,notice}){
   if(live.sendOps([[key,clip],[key+'/n',[]]]))select(track,{id,session:!!scene});
   else notice('Live could not add a MIDI clip.');
  }
+ function audioOptions(track,beatAt){
+  return {getLive,trackId:track.id,daw:'ableton',getHost:freestyleHost,beatAt,notice};
+ }
  function strip(track,state){
   const box=el('div','als-strip');box.style.setProperty('--track',track.color);
   const title=button('als-title',track.name,()=>select(track));title.dataset.trackId=track.id;
   box.append(title);
+  if(track.kind==='a'&&getLive().canEdit){
+   const add=button('als-chain','Add audio…',()=>pickNativeAudio(audioOptions(track,()=>getLive().positionAt()?.beat??0)));
+   add.title='Add an audio file to the Arrangement at the playhead';box.append(add);
+  }
   const controls=el('div','als-controls');box.append(controls);
   control(controls,state,track.mx+'/mute','M');control(controls,state,track.mx+'/solo','S');
   control(controls,state,track.mx+'/vol','Vol',0,1);control(controls,state,track.mx+'/pan','Pan',-1,1);
@@ -144,6 +153,10 @@ export function installLiveSet({getLive,layout,notice}){
   for(const track of tracks){
    const row=el('div','als-row'),lane=el('div','als-lane');row.dataset.track=track.id;
    lane.onclick=seek;
+   if(track.kind==='a')bindNativeAudioDrop(lane,audioOptions(track,event=>{
+    const at=Math.max(0,(event.clientX-lane.getBoundingClientRect().left)/beatWidth);
+    return event.altKey?at:Math.round(at*4)/4;
+   }));
    if(track.kind==='m'){
     lane.title='Double-click empty space to add a MIDI clip';
     lane.ondblclick=e=>{if(e.target===lane)createMidi(track,Math.max(0,Math.floor((e.clientX-lane.getBoundingClientRect().left)/beatWidth)));};

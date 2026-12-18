@@ -33,7 +33,18 @@ export class FileDropController{
   this.overlay=this.document.createElement('div');this.overlay.className='file-drop-overlay';this.overlay.hidden=true;this.overlay.setAttribute('role','status');this.overlay.setAttribute('aria-live','polite');this.overlay.setAttribute('aria-atomic','true');this.overlay.style.cssText='position:absolute;inset:12px;z-index:3000;pointer-events:none;display:flex;align-items:center;justify-content:center;gap:12px;padding:20px;background:#162129ee;color:#eef2f0;border:2px dashed #91af9d;border-radius:8px;text-align:center;';
   this.message=this.document.createElement('span');this.overlay.append(this.message);this.cancelButton=this.document.createElement('button');this.cancelButton.type='button';this.cancelButton.textContent='Cancel';this.cancelButton.style.pointerEvents='auto';this.cancelButton.onclick=()=>this.busy?this.cancel():this.dismiss();this.overlay.append(this.cancelButton);overlayHost.append(this.overlay);
   this.listeners={dragenter:event=>this.enter(event),dragover:event=>this.over(event),dragleave:event=>this.leave(event),drop:event=>{void this.drop(event);}};
-  for(const [name,listener]of Object.entries(this.listeners))element.addEventListener(name,listener,true);
+  // Native DAW lanes own their file drops. The cloud handler runs in the
+  // capture phase and would otherwise intercept them before the lane sees them.
+  for(const [name,listener] of Object.entries(this.listeners)){
+   this.listeners[name]=event=>{
+    if(event.target?.closest?.('[data-native-audio-drop]')){
+     if(this.dragging)this.clearDrag();
+     return;
+    }
+    listener(event);
+   };
+   element.addEventListener(name,this.listeners[name],true);
+  }
   this.keyListener=event=>{if(event.key==='Escape'&&(this.dragging||this.busy)&&!this.operation?.writeStarted){event.preventDefault();if(!this.cancel())this.clearDrag();}};this.document.addEventListener('keydown',this.keyListener,true);this.paint();
  }
  get busy(){return !!this.operation;}
