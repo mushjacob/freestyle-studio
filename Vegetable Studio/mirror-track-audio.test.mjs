@@ -13,20 +13,20 @@ test('the answer gets stereo Opus on the Opus fmtp line of audio sections only',
  const sdp=['v=0','m=audio 9 UDP/TLS/RTP/SAVPF 111 63','a=mid:0','a=rtpmap:111 opus/48000/2','a=fmtp:111 minptime=10;useinbandfec=1','a=rtpmap:63 red/48000/2','a=fmtp:63 111/111',
   'm=video 9 UDP/TLS/RTP/SAVPF 96','a=mid:1','a=rtpmap:96 VP8/90000','a=fmtp:96 x=1',''].join('\r\n');
  const out=stereoOpusSdp(sdp).split('\r\n');
- assert.equal(out[4],'a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1');
+ assert.equal(out[4],'a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxplaybackrate=48000;maxaveragebitrate=510000');
  assert.equal(out[6],'a=fmtp:63 111/111');assert.equal(out[10],'a=fmtp:96 x=1');assert.equal(out.length,sdp.split('\r\n').length);
  // Already stereo (or stereo=0): one `stereo=1`, one `sprop-stereo=1`.
  assert.equal(stereoOpusSdp(stereoOpusSdp(sdp)),stereoOpusSdp(sdp));
- assert.match(stereoOpusSdp('m=audio 9 X 111\na=rtpmap:111 opus/48000/2\na=fmtp:111 stereo=0;sprop-stereo=0;usedtx=1\n'),/a=fmtp:111 usedtx=1;stereo=1;sprop-stereo=1\n/);
+ assert.match(stereoOpusSdp('m=audio 9 X 111\na=rtpmap:111 opus/48000/2\na=fmtp:111 stereo=0;sprop-stereo=0;usedtx=1\n'),/a=fmtp:111 usedtx=1;stereo=1;sprop-stereo=1;maxplaybackrate=48000;maxaveragebitrate=510000\n/);
 });
 test('an Opus section without fmtp gets one; an SDP without Opus is untouched',()=>{
- assert.equal(stereoOpusSdp('m=audio 9 X 111\na=rtpmap:111 opus/48000/2\na=mid:0\n'),'m=audio 9 X 111\na=rtpmap:111 opus/48000/2\na=fmtp:111 stereo=1;sprop-stereo=1\na=mid:0\n');
+ assert.equal(stereoOpusSdp('m=audio 9 X 111\na=rtpmap:111 opus/48000/2\na=mid:0\n'),'m=audio 9 X 111\na=rtpmap:111 opus/48000/2\na=fmtp:111 stereo=1;sprop-stereo=1;maxplaybackrate=48000;maxaveragebitrate=510000\na=mid:0\n');
  const plain='v=0\r\nm=audio 9 X 0\r\na=rtpmap:0 PCMU/8000\r\nm=application 9 X webrtc-datachannel\r\n';
  assert.equal(stereoOpusSdp(plain),plain);assert.equal(stereoOpusSdp(''),'');assert.equal(stereoOpusSdp(null),null);
 });
 test('two audio sections are both set',()=>{
  const out=stereoOpusSdp('m=audio 9 X 111\na=rtpmap:111 opus/48000/2\na=fmtp:111 a=1\nm=audio 9 X 109\na=rtpmap:109 opus/48000/2\na=fmtp:109 b=2\n');
- assert.match(out,/a=fmtp:111 a=1;stereo=1;sprop-stereo=1\n/);assert.match(out,/a=fmtp:109 b=2;stereo=1;sprop-stereo=1\n/);
+ assert.match(out,/a=fmtp:111 a=1;stereo=1;sprop-stereo=1;maxplaybackrate=48000;maxaveragebitrate=510000\n/);assert.match(out,/a=fmtp:109 b=2;stereo=1;sprop-stereo=1;maxplaybackrate=48000;maxaveragebitrate=510000\n/);
 });
 
 // One poll: the sender report said `remoteWall` (streamer wall clock, ms) and arrived `age` ms before this poll.
@@ -223,4 +223,11 @@ test('recording cue replaces the WebRTC mix and ending the cue restores it unles
  cue(false);assert.equal(r.calls.at(-1),'track.muted false');
  cue(true);r.controller.setShown(false);cue(false);
  assert.equal(r.calls.at(-1),'track.muted true');
+});
+
+test('Default Studio receive limits replace every case and spacing variant, keeping unrelated parameters',()=>{
+ const sdp='m=audio 9 X 111\na=rtpmap:111 opus/48000/2\na=fmtp:111 maxplaybackrate=16000;maxaveragebitrate=64000;MAXPLAYBACKRATE = 8000;maxAverageBitRate = 128000;STEREO=0;sprop-STEREO = 0;sprop-maxcapturerate=44100;minptime=10\n';
+ const out=stereoOpusSdp(sdp);
+ assert.equal(out,'m=audio 9 X 111\na=rtpmap:111 opus/48000/2\na=fmtp:111 sprop-maxcapturerate=44100;minptime=10;stereo=1;sprop-stereo=1;maxplaybackrate=48000;maxaveragebitrate=510000\n');
+ assert.equal(stereoOpusSdp(out),out);
 });

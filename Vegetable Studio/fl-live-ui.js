@@ -12,8 +12,9 @@
  * Nothing is drawn or sent for a project that is not FL-shaped, and nothing is sent when the host's room cannot
  * carry ops: the person is told so instead.
  */
+import {paintFlWave} from './fl-live-wave.js';
 import {bindSlotMix,slotMixMarkup,slotMixState} from './mixer-slot-mix.js';
-import {createFlRoom,flEffectMixOps,flEffectSlots,flEffectAddOps,flEffectRemoveOps,flEffectEnableOps,flEffectNames,flAutomationClips,flAutomationCreateOps,flAutomationClipOps,flAutomationClipDeleteOps,flAutomationPointsOps,flRoomPpq,flRoomAudioClips} from './fl-room.js';
+import {createFlRoom,flEffectMixOps,flEffectSlots,flEffectAddOps,flEffectRemoveOps,flEffectEnableOps,flEffectNames,flAutomationClips,flAutomationCreateOps,flAutomationClipOps,flAutomationSliceOps,flAutomationClipDeleteOps,flAutomationPointsOps,flRoomPpq,flRoomAudioClips} from './fl-room.js';
 
 const SVG='http://www.w3.org/2000/svg';
 const clamp=(value,min,max)=>Math.min(max,Math.max(min,value));
@@ -50,7 +51,7 @@ export function addPoint(points,tick,value){
  next.splice(index,0,[at,Math.round(clamp(value,0,1)*10000)/10000,0,0]);return{points:next,index};
 }
 
-export function installFlLive({getProjectId=()=>null,getRoom,getRawProject,isFlProject,$,esc,menu,toast,fail,textDialog,uid,getBarWidth,getBeatsPerBar=()=>4,getSnapBeats=()=>0,getPlayheadBeat=()=>0,canEdit=()=>true,openEffectWindow=null,onRoomChange=()=>{},log=()=>{},document:doc=globalThis.document,later=(fn,ms)=>globalThis.setTimeout(fn,ms),confirmMs=6000,getPairedAudioKeys=null}={}){
+export function installFlLive({getHost=()=>null,getBpm=()=>120,getProjectId=()=>null,getRoom,getRawProject,isFlProject,$,esc,menu,toast,fail,textDialog,uid,getBarWidth,getBeatsPerBar=()=>4,getSnapBeats=()=>0,getPlayheadBeat=()=>0,canEdit=()=>true,openEffectWindow=null,onRoomChange=()=>{},log=()=>{},document:doc=globalThis.document,later=(fn,ms)=>globalThis.setTimeout(fn,ms),confirmMs=6000,getPairedAudioKeys=null}={}){
  const room=createFlRoom({getRoom,log});
  let membershipProject=null,active=false,dragging=false,repaintWanted=false,effectsRow=null,lastPress=null;
  const state=()=>active?room.state():{};
@@ -142,20 +143,28 @@ export function installFlLive({getProjectId=()=>null,getRoom,getRawProject,isFlP
  function paintAutomation(){
   const host=$('#track-lanes');if(!host)return;
   for(const old of host.querySelectorAll('.fl-automation-clip'))old.remove();
-  for(const old of host.querySelectorAll('.fl-take-clip'))old.remove();
-  if(!active||!room.joined)return;
+  const oldTakes=new Map(Array.from(host.querySelectorAll('.fl-take-clip'),el=>[el.dataset.flTake,el]));
+  if(!active||!room.joined){for(const el of oldTakes.values())el.remove();return;}
   const picture=state(),ppq=flRoomPpq(picture),perBar=getBeatsPerBar();
   // Audio clips FL Studio has that the project has no clip for (a take recorded in FL): shown where FL has them, as a
-  // named block. Nothing is drawn until the caller knows which of FL's clips the project's own clips are.
+  // read-only waveform when the media is available. Nothing is drawn until the caller knows which of FL's clips the project's own clips are.
   const paired=getPairedAudioKeys?.();
   if(paired)for(const clip of flRoomAudioClips(picture)){
    if(paired.has(clip.key))continue;const lane=host.querySelector(`.lane-grid[data-track="${clip.track-1}"]`);if(!lane)continue;
-   const el=doc.createElement('div');el.className=`clip fl-take-clip${clip.muted?' muted-item':''}`;el.dataset.flTake=clip.key;el.dataset.flChannel=String(clip.channel);
+   const source=picture[clip.key],ref=picture[`cs/${clip.channel}`]?.f;
+   const offset=Math.max(0,Number(source.ss)||0),end=Number(source.se)>offset?Number(source.se):offset+clip.length;
+   const tickSeconds=60/getBpm()/ppq;
+   const width=clip.length/ppq/perBar*(getBarWidth?.()||100),old=oldTakes.get(clip.key);
+   const signature=JSON.stringify([getProjectId(),ref,clip.start,clip.length,clip.channel,clip.name,clip.muted,offset,end,tickSeconds,width,ppq,perBar]);
+   if(old?.parentNode===lane&&old.dataset.waveSignature===signature){oldTakes.delete(clip.key);continue;}
+   const el=doc.createElement('div');el.dataset.waveSignature=signature;el.className=`clip fl-take-clip${clip.muted?' muted-item':''}`;el.dataset.flTake=clip.key;el.dataset.flChannel=String(clip.channel);
    el.style.left=`calc(${clip.start/ppq/perBar} * var(--bar))`;el.style.width=`calc(${clip.length/ppq/perBar} * var(--bar))`;
-   el.title=`${clip.name} · audio clip in FL Studio (recorded or added there). Freestyle has not stored it in the project yet, so it cannot be heard or edited here.`;
+   el.title=`${clip.name} · Live audio in FL Studio. Awaiting a saved Studio clip.`;
    const title=doc.createElement('div');title.className='clip-title fl-take-title';title.textContent=`≋ ${clip.name}`;el.append(title);
-   const note=doc.createElement('div');note.className='fl-take-note';note.textContent='in FL Studio only';el.append(note);lane.append(el);
+   const note=doc.createElement('div');note.className='fl-take-note';note.textContent='Live FL Studio clip';el.append(note);lane.append(el);
+   paintFlWave(el,note,getHost(),getProjectId(),ref,offset*tickSeconds,end*tickSeconds,width);
   }
+  for(const el of oldTakes.values())el.remove();
   for(const clip of flAutomationClips(picture)){
    const lane=host.querySelector(`.lane-grid[data-track="${clip.track-1}"]`);if(!lane)continue;
    const beats=automationClipBeats(clip,ppq),el=doc.createElement('div');
@@ -185,8 +194,23 @@ export function installFlLive({getProjectId=()=>null,getRoom,getRawProject,isFlP
     el.append(grip);
    }
    for(const type of ['click','mousedown','mouseup'])el.addEventListener(type,event=>event.stopPropagation());
+   const splitAt=x=>{
+    const rect=body.getBoundingClientRect(),at=clip.start+(x-rect.left)*clip.length/rect.width;
+    const key='s-au'+uid().replace(/[^A-Za-z0-9]/g,'').slice(0,20);
+    const current=clipByKey(clip.key);
+    if(!current||['channel','start','length','offset','muted'].some(field=>current[field]!==clip[field]))throw new Error('The automation clip changed. Select the split point again.');
+    const ops=flAutomationSliceOps(current,snap(at/ppq)*ppq,key);
+    if(state()[ops[1][0]]!=null)throw new Error('The second clip ID is already in use.');
+    send(ops);
+   };
    el.onpointerdown=event=>{
     if(event.target.closest?.('.fl-automation-point,.fl-automation-trim'))return;if(event.button!==0)return;if(!canEdit())return;
+    const tool=$('#playlist')?.dataset.playlistTool;
+    if(['slice','mute','erase'].includes(tool)){
+     event.preventDefault();event.stopPropagation();lastPress=null;
+     guarded(()=>tool==='slice'?splitAt(event.clientX):send(tool==='mute'?flAutomationClipOps(clip,{muted:!clip.muted}):flAutomationClipDeleteOps(clip)))();
+     return;
+    }
     // A second press in the same place adds a point there (a prevented pointerdown gives no dblclick event).
     {const r=body.getBoundingClientRect(),now=event.timeStamp,twice=lastPress&&lastPress.key===clip.key&&now-lastPress.time<450&&Math.abs(event.clientX-lastPress.x)<5&&Math.abs(event.clientY-lastPress.y)<5;lastPress={key:clip.key,time:now,x:event.clientX,y:event.clientY};
      if(twice&&event.clientY>=r.top){lastPress=null;event.preventDefault();event.stopPropagation();const made=addPoint(clip.points,clip.offset+(event.clientX-r.left)/r.width*clip.length,1-(event.clientY-r.top)/r.height);try{send(flAutomationPointsOps(clip.channel,made.points));}catch(error){fail(error);}return;}}
@@ -194,7 +218,7 @@ export function installFlLive({getProjectId=()=>null,getRoom,getRawProject,isFlP
     gesture(event,{move:e=>{if(Math.abs(e.clientX-startX)>2)moved=true;const startBeats=Math.max(0,snap(beats.start+(e.clientX-startX)/pxPerBeat()));start=Math.round(startBeats*ppq);el.style.left=`calc(${startBeats/perBar} * var(--bar))`;const over=laneAt(e.clientY);if(over){const next=Number(over.dataset.track)+1;if(next!==track){track=next;moved=true;}el.style.transform=`translateY(${over.getBoundingClientRect().top-lane.getBoundingClientRect().top}px)`;}},
      end:()=>{if(moved&&(start!==clip.start||track!==clip.track))send(flAutomationClipOps(clip,{start,playlistTrack:track}));}});
    };
-   el.oncontextmenu=event=>{if(event.target.closest?.('.fl-automation-point'))return;event.preventDefault();event.stopPropagation();const current=clipByKey(clip.key)||clip;menu(event,[[current.muted?'Unmute':'Mute','',guarded(()=>send(flAutomationClipOps(current,{muted:!current.muted})))],['Delete','',guarded(()=>{send(flAutomationClipDeleteOps(current));toast(`${current.name} removed from the Playlist.`);})]]);};
+   el.oncontextmenu=event=>{if(event.target.closest?.('.fl-automation-point'))return;event.preventDefault();event.stopPropagation();const current=clipByKey(clip.key)||clip;menu(event,[['Split here','',guarded(()=>splitAt(event.clientX))],[current.muted?'Unmute':'Mute','',guarded(()=>send(flAutomationClipOps(current,{muted:!current.muted})))],['Delete','',guarded(()=>{send(flAutomationClipDeleteOps(current));toast(`${current.name} removed from the Playlist.`);})]]);};
    lane.append(el);
   }
  }

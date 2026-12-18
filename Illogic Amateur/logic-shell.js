@@ -99,13 +99,23 @@ export function installLogicShell(api){
  const anchor=element=>{const rect=element.getBoundingClientRect();return{clientX:rect.left,clientY:rect.bottom+3};};
 
  // ── Panes: Inspector (I), Library (Y), Browser (F) / Loops (O), Automation (A)
+ const automationButton=doc.querySelector('#logic-left-tool');
+ if(automationButton&&!$('[data-logic-pane="automation"]')){
+  const button=doc.createElement('button');button.type='button';button.dataset.logicPane='automation';
+  button.title='Show or hide Automation (A)';button.setAttribute('aria-label','Automation');
+  button.insertAdjacentHTML('afterbegin',LOGIC_ICONS.automation);automationButton.before(button);
+  state.disposers.push(()=>button.remove());
+ }
  function paintPanes(){
   const body=doc.body;for(const pane of PANES)body.classList.toggle('logic-show-'+pane,!!state.panes[pane]);
   body.classList.toggle('logic-show-right-browser',!!(state.panes.browser||state.panes.loops));
-  for(const button of $$('[data-logic-pane]')){const pane=button.dataset.logicPane;if(!PANES.includes(pane))continue;const lit=!!state.panes[pane];button.classList.toggle('lit',lit);button.setAttribute('aria-pressed',String(lit));}
+  for(const button of $$('[data-logic-pane]')){const pane=button.dataset.logicPane;if(!PANES.includes(pane))continue;const lit=pane==='inspector'&&api.native?.active?api.native.inspecting:pane==='automation'&&api.native?.active?api.native.automating:!!state.panes[pane];button.classList.toggle('lit',lit);button.setAttribute('aria-pressed',String(lit));}
  }
  function selectBrowserTab(tab){const button=$(`.browser-tabs [data-browser="${tab}"]`);if(button&&!button.classList.contains('selected'))button.click();}
+ on(doc.defaultView,'logic-inspector-changed',paintPanes);
  function togglePane(pane,force){
+  if(pane==='inspector'&&api.native?.active)return api.native.inspect(force);
+  if(pane==='automation'&&api.native?.active)return api.native.toggleAutomation(force);
   const next=typeof force==='boolean'?force:!state.panes[pane];
   if(pane==='library'){state.panes.library=next;if(next){state.panes.browser=false;state.panes.loops=false;selectBrowserTab('plugins');}}
   else if(pane==='browser'||pane==='loops'){const other=pane==='browser'?'loops':'browser';state.panes[pane]=next;if(next){state.panes[other]=false;state.panes.library=false;selectBrowserTab(pane==='loops'?'favorites':'all');}}
@@ -427,8 +437,8 @@ export function installLogicShell(api){
  function toggleMixerPane(){const visible=api.windowVisible('mixer');return api.toggleMixer?api.toggleMixer(!visible):(visible?null:api.showWindow('mixer'));}
  const handlers={
   'toggle-cycle':safe(()=>toggleCycleNow()),record:safe(()=>api.record()),'tool-menu':()=>openToolMenu(),'pick-tool':action=>{closeToolMenu();pickTool(action.tool);},'quantize':()=>quantizeSelection(),'close-tool-menu':()=>closeToolMenu(),
-  'mute-track':safe(()=>{const row=state.selectedTrack;if(!Number.isInteger(row))return api.toast('Select a track to mute it (M).');return api.toggleTrackMute(row);}),
-  'solo-track':safe(()=>{const row=state.selectedTrack;if(!Number.isInteger(row))return api.toast('Select a track to solo it (S).');return api.toggleTrackSolo(row);}),
+  'mute-track':safe(()=>{if(api.native?.active)return api.native.toggle('mute');const row=state.selectedTrack;if(!Number.isInteger(row))return api.toast('Select a track to mute it (M).');return api.toggleTrackMute(row);}),
+  'solo-track':safe(()=>{if(api.native?.active)return api.native.toggle('solo');const row=state.selectedTrack;if(!Number.isInteger(row))return api.toast('Select a track to solo it (S).');return api.toggleTrackSolo(row);}),
   'zoom-to-fit':safe(()=>api.zoomToFit?.()),
   'toggle-plugin-windows':()=>{const windows=[...doc.querySelectorAll('dialog.logic-plugin-window')];if(!windows.length)return api.toast('No plug-in windows are open (V shows or hides them).');const hide=windows.some(item=>item.style.visibility!=='hidden');for(const item of windows)item.style.visibility=hide?'hidden':'';},
   'new-audio-track':safe(()=>newTrackOfKind('audio')),'new-instrument-track':safe(()=>newTrackOfKind('instrument')),
@@ -451,7 +461,7 @@ export function installLogicShell(api){
  const orderedRegions=()=>[...api.allClips()].sort((a,b)=>a.start-b.start||a.track-b.track);
  handlers['select-region']=action=>{const all=orderedRegions(),step=Number(action.args[0]);if(!all.length)return api.toast('There are no regions to select.');const ids=api.selectedIds(),row=state.selectedTrack,onTrack=Number.isInteger(row)?all.filter(clip=>clip.track===row):all,pool=onTrack.length?onTrack:all,indexes=pool.map((clip,index)=>ids.has(clip.id)?index:-1).filter(index=>index>=0),next=indexes.length?(step>0?Math.max(...indexes)+1:Math.min(...indexes)-1):(step>0?0:pool.length-1);if(next<0||next>=pool.length)return;api.selectRegions([pool[next].id]);};
  handlers['extend-region']=action=>{const all=orderedRegions(),step=Number(action.args[0]),ids=new Set(api.selectedIds()),indexes=all.map((clip,index)=>ids.has(clip.id)?index:-1).filter(index=>index>=0);if(!all.length)return;const next=indexes.length?(step>0?Math.max(...indexes)+1:Math.min(...indexes)-1):(step>0?0:all.length-1);if(next<0||next>=all.length)return;ids.add(all[next].id);api.selectRegions([...ids]);};
- handlers['select-track']=action=>{const rows=$$('#track-lanes .track-label[data-track]').filter(label=>!label.classList.contains('logic-track-empty')).map(label=>Number(label.dataset.track));if(!rows.length)return;const at=rows.indexOf(state.selectedTrack),next=rows[Math.max(0,Math.min(rows.length-1,(at<0?(Number(action.args[0])>0?-1:rows.length):at)+Number(action.args[0])))];selectTrack(next);$(`#track-lanes .track-label[data-track="${next}"]`)?.scrollIntoView?.({block:'nearest'});};
+ handlers['select-track']=action=>{if(api.native?.active)return api.native.moveSelection(Number(action.args[0]));const rows=$$('#track-lanes .track-label[data-track]').filter(label=>!label.classList.contains('logic-track-empty')).map(label=>Number(label.dataset.track));if(!rows.length)return;const at=rows.indexOf(state.selectedTrack),next=rows[Math.max(0,Math.min(rows.length-1,(at<0?(Number(action.args[0])>0?-1:rows.length):at)+Number(action.args[0])))];selectTrack(next);$(`#track-lanes .track-label[data-track="${next}"]`)?.scrollIntoView?.({block:'nearest'});};
  handlers['tool-step']=action=>{if(editorFocused()){const tools=LOGIC_PIANO_TOOLS.filter(item=>!item.unsupported),at=tools.findIndex(item=>item.id===($('#piano')?.dataset.pianoTool||'select')),next=tools[(at+Number(action.args[0])+tools.length)%tools.length];setEditorTool(next.id);return api.toast(`${next.label} selected`);}const tools=LOGIC_TOOLS.filter(item=>!item.unsupported),at=tools.findIndex(item=>item.tool===currentTool());setTool(tools[(at+Number(action.args[0])+tools.length)%tools.length].tool);};
  /** Every other table command is an application command (app.js logicKeyCommand). */
  const routed=new Proxy(handlers,{get:(target,name)=>target[name]||(typeof name==='string'&&api.command?safe(action=>api.command(name,action?.args||[])):undefined)});

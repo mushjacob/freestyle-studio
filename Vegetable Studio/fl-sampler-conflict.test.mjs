@@ -8,23 +8,24 @@ import {growPatternForNotes} from './pattern-length.js';
 import {movePianoGesture} from './piano-gesture.js';
 import {flSamplerNoteOps} from './fl-sampler-notes.js';
 
-function fixture({remove=false,extra=false}={}){
- function view(projected){
+function fixture({remove=false,extra=false,alreadyProjected=false}={}){
+ function view(fresh){
+  const projected=fresh||alreadyProjected;
   const sourceId=projected?'sample:synthetic#5':'b9b81121-0000-4300-8000-123456789012';
   const source={id:sourceId,kind:'sample',rackId:'fl:0',name:'Kick',rootPitch:60,dawRef:{daw:'fl',channel:0}};
   const hit={id:projected?'fl:0:s-1234abcd':'1234abcd',type:'sample',sourceId,tick:216,startTick:216,durationTick:48,
     pitch:62,note:62,velocity:.8,...(projected?{pan:42}: {})};
   const steps=[0,4,8,12];
-  if(projected&&extra)steps.push(14);
+  if(fresh&&extra)steps.push(14);
   const events=[...steps.map(i=>({id:'fl:0:step-'+i,type:'sample',sourceId,tick:i*24,startTick:i*24,velocity:.8})),hit];
   const dto={id:'p',name:'Pattern 1',ppq:96,bars:1,lengthTicks:384,pattern:{
    version:1,importSource:{format:'flp',patternId:1,shape:'fl-v2'},sources:[source],events}};
-  const raw={id:'room',patterns:[dto],placements:[],clips:[],lanes:[],dawView:{daw:'fl'},timelineRevision:projected?8:7};
+  const raw={id:'room',patterns:[dto],placements:[],clips:[],lanes:[],dawView:{daw:'fl'},timelineRevision:fresh?8:7};
   // CloudEngine's edit snapshot is a JSON clone, before opening the Piano.
   return JSON.parse(JSON.stringify(normalizeCloudProject(raw,{studioApi:true},{projectId:'room'})));
  }
  const base=view(false),fresh=view(true),next=syncProjectStepPiano(structuredClone(base));
- const notes=Object.values(next.patterns[0].notes)[0],index=notes.findIndex(n=>n.id==='1234abcd');
+ const notes=Object.values(next.patterns[0].notes)[0],index=notes.findIndex(n=>n.id===(alreadyProjected?'fl:0:s-1234abcd':'1234abcd'));
  if(remove)notes.splice(index,1);
  else {
   [notes[index]]=movePianoGesture([notes[index]],{deltaBeats:2,deltaPitch:-2});
@@ -121,4 +122,21 @@ test('one refused PATCH gets one conditional retry with a fresh timeline and a m
  assert.equal(history.length,1);
  assert.equal(history[0].from,fresh);
  assert.equal(engine.savedSeq,1);
+});
+
+test('a second pitched edit survives a room revision after the first move was projected',async()=>{
+ for(const remove of [true,false]){
+  const {base,next,fresh,retry}=fixture({alreadyProjected:true,extra:true,remove});
+  assert.equal(editTargetsUnchanged(base,next,fresh).ok,false);
+  const result=await retry();
+  assert.ok(result);
+  const before=serializeCloudPattern(result.base.patterns[0],result.base);
+  const after=serializeCloudPattern(result.next.patterns[0],result.next);
+  const key='pn/1/0/s-1234abcd',live={t:216,l:48,k:62,v:.8,pan:42};
+  assert.deepEqual(flSamplerNoteOps({ppq:96,[key]:live},before,after),[[key,remove?null:{...live,t:408,k:60}]]);
+  assert.deepEqual(after.pattern.events.filter(e=>e.durationTick==null).map(e=>e.tick),[0,96,192,288,336]);
+ }
+ const changed=fixture({alreadyProjected:true,extra:true,remove:true});
+ changed.fresh.patterns[0].cloudRaw.pattern.events.at(-1).velocity=.5;
+ assert.equal(await changed.retry(),null);
 });

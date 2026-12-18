@@ -110,7 +110,7 @@ export class CloudMonitor extends EventTarget {
     // a refusal still falls back to REST (editor-frame-stream.js).
     this.editorInputOverRest=false;
     this.audio=audio;this._volume=1;this.now=now;this.timerFactory=timerFactory;this.timerCancel=timerCancel;this.turnCredentials=null;this.session=null;this.dawBaseUrl='';
-    this.audibility=new CloudAudibility({audible:false,getVolume:()=>this.volume,setTimer:timerFactory,clearTimer:timerCancel,apply:state=>{if(this.audio){this.audio.muted=state.muted||hostPlaysAudio();this.audio.volume=state.volume;}}});
+    this.audibility=new CloudAudibility({audible:false,getVolume:()=>this.volume,setTimer:timerFactory,clearTimer:timerCancel,apply:state=>{if(this.audio){this.audio.muted=state.muted||hostPlaysAudio()||!!this.mirrorMuted;this.audio.volume=state.volume;}}});
     this.peer=null;
     // Fast-input grant of the current peer (release 2026-11-12). null = not stated by the server.
     this.peerGrant=null;this.peerGrantExpiresAt=null;this.controlForbidden=null;this.grantTimer=null;this.lastClock=null;
@@ -120,6 +120,10 @@ export class CloudMonitor extends EventTarget {
   }
   get state(){return this._state;}
   /** Local listening level only; saved mixer gain and rendered exports are unchanged. */
+  setMirrorMuted(on){
+    const next=!!on;if(next===this.mirrorMuted)return;
+    this.mirrorMuted=next;this.audibility.refresh();dispatch(this,'mirror-muted',{muted:next});
+  }
   get volume(){return this._volume;}
   get audibilityEpoch(){return this.audibility.epoch;}
   holdAudibility(){return this.audibility.hold();}

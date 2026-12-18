@@ -183,6 +183,9 @@ export class MixerStripView{
  }
  begin(row,input,display,{kind,pointerId=null,reset=false}={}){
   if(this.active||input.disabled||!input.isConnected)return false;
+  // A remote FL fader move updates this input without replacing the DOM.
+  // Compare against the last displayed value while retaining scope checks.
+  row=input._flDisplayedRow??row;
   try{
    const current=this.currentRow(row.key),bounds=levelBounds(current,this.getLevelBounds);if(!current||!same(input._mixerRenderScope,this.scope())||!this.enabled(current,'gain')||!same(gestureState(current,'gain'),gestureState(row,'gain'))||reset&&(this.pending||bounds.min>1||bounds.max<1))return false;
    this.suppressed.delete(input);this.gesture={row:clone(current),state:clone(gestureState(current,'gain')),scope:this.scope(),bounds,levelScale:this.levelScale,uiBounds:clone(input._mixerUIBounds),before:current.values.gain.value,domBefore:value(input),input,display,kind,pointerId,reset,keys:new Set()};this.syncTypeControls();this.onInteraction(true);if(!this.valid()){this.cancel();return false;}
@@ -222,6 +225,7 @@ export class MixerStripView{
  live(gesture,value,{restore=false}={}){if(!this.onLevelLive||!gesture||!finite(value))return;try{const sent=this.onLevelLive({row:clone(gesture.row),value,before:gesture.before,scope:clone(gesture.scope),restore});if(sent)gesture.liveSent=true;}catch(error){this.status(error);}}
  cancel(){const result=this.finish({cancel:true});for(const knob of this.panKnobs)knob.cancel();return result;}
  immediate(row,input,display){
+  row=input._flDisplayedRow??row;
   if(input.disabled||!input.isConnected){this.restoreControl(row,input,display);return;}try{const current=this.currentRow(row.key);if(!current||!same(input._mixerRenderScope,this.scope())||!this.enabled(current,'gain')||!same(rowState(current,'gain'),rowState(row,'gain'))){this.restoreControl(row,input,display);return;}
    const position=value(input),amount=this.validUI(input)?this.gain(input):null,bounds=levelBounds(current,this.getLevelBounds),before=current.values.gain.value;this.restoreControl(current,input,display);if(amount===null||amount<bounds.min||amount>bounds.max||amount===before||position===input._mixerDOMBefore)return;
    setLastTweaked({kind:'mixer',key:current.key,id:current.id,rowKind:current.kind,control:'gain',name:current.name||current.id});this.invoke(this.onLevel,{row:clone(current),before,value:amount,scope:this.scope(),bounds});
@@ -241,7 +245,7 @@ export class MixerStripView{
   for(const strip of strips){const row=rows.find(item=>item.key===strip.dataset.mixerRow);
    for(const control of ['mute','solo']){const button=strip.querySelector(`.strip-controls button.${control}`);if(button)this.paintToggle(button,row,control,scope);}
    const light=strip.querySelector('.strip-light'),mute=row.values?.mute;if(light){light.style.opacity=mute?.known?mute.value?'.3':'1':'.25';}
-   const input=strip.querySelector('.fader-track input'),display=strip.querySelector('.strip-db');if(input&&display&&this.gesture?.input!==input){input.disabled=!scope||!this.enabled(row,'gain');this.restoreControl(row,input,display);input._mixerDOMBefore=value(input);}
+   const input=strip.querySelector('.fader-track input'),display=strip.querySelector('.strip-db');if(input&&display&&this.gesture?.input!==input){if(row.kind==='flInsert'||row.fl?.insert===0)input._flDisplayedRow=row;input.disabled=!scope||!this.enabled(row,'gain');this.restoreControl(row,input,display);input._mixerDOMBefore=value(input);}
   }
   this.paintSoloSilence(rows);
   for(const knob of this.panKnobs)try{knob.sync();}catch{}

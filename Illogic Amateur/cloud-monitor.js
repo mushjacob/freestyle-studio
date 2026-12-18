@@ -126,8 +126,8 @@ export class CloudMonitor extends EventTarget {
     // is refused (project_control_forbidden / project_write_forbidden). Renew by re-offering
     // with the SAME client_id before expiry (the engine replaces the old peer).
     this.peerGrant=null;this.peerGrantExpiresAt=null;this.peerGrantReceivedAt=null;this.controlForbidden=null;this.grantTimer=null;this.clientId=null;this.clientIdProject=null;
-    this.audio=audio;this._volume=1;this.now=now;this.timerFactory=timerFactory;this.timerCancel=timerCancel;this.turnCredentials=null;this.session=null;this.dawBaseUrl='';
-    this.audibility=new CloudAudibility({audible:false,getVolume:()=>this.volume,setTimer:timerFactory,clearTimer:timerCancel,apply:state=>{if(this.audio){this.audio.muted=state.muted||hostPlaysAudio();this.audio.volume=state.volume;}}});
+    this.audio=audio;this._volume=1;this.mirrorMuted=false;this.now=now;this.timerFactory=timerFactory;this.timerCancel=timerCancel;this.turnCredentials=null;this.session=null;this.dawBaseUrl='';
+    this.audibility=new CloudAudibility({audible:false,getVolume:()=>this.volume,setTimer:timerFactory,clearTimer:timerCancel,apply:state=>{if(this.audio){this.audio.muted=state.muted||hostPlaysAudio()||this.mirrorMuted;this.audio.volume=state.volume;}}});
     this.peer=null;
     this._state='idle';this.active=false;this.lastError=null;
     this.generation=0;this.sequence=0;
@@ -136,6 +136,10 @@ export class CloudMonitor extends EventTarget {
   get state(){return this._state;}
   /** Local listening level only; saved mixer gain and rendered exports are unchanged. */
   get volume(){return this._volume;}
+  setMirrorMuted(on){
+    const next=!!on;if(next===this.mirrorMuted)return;
+    this.mirrorMuted=next;this.audibility.refresh();dispatch(this,'mirror-muted',{muted:next});
+  }
   get audibilityEpoch(){return this.audibility.epoch;}
   holdAudibility(){return this.audibility.hold();}
   restoreAudibility(epoch=this.audibilityEpoch){return this.audibility.open(epoch);}

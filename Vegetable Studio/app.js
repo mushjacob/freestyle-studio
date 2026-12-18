@@ -1,3 +1,6 @@
+import {micMonitorEnabled,toggleMicMonitor} from './mic-monitor.js';
+import {startBrowserTake,stopBrowserTake} from './browser-take.js';
+import {bindRoomRack} from './fl-rack-room.js';
 import './freestyle-standalone-host.js';
 import {buildHistoryRows,historyTitle,stepsToTarget} from './history-panel.js';
 import {syncProjectStepPiano,projectStepPiano,isStepPianoNote} from './step-piano.js';
@@ -170,11 +173,12 @@ import {normalizeClipWaveform,clipWaveformRequest} from './clip-waveform.js';
 import {startEmbeddedStudio} from './freestyle-embed.js';
 import {setFlInsertMix,applyFlInsertAnswer} from './fl-insert-mix.js';
 import {installFlLive} from './fl-live-ui.js';
+import {cacheFlWave} from './fl-live-wave.js';
 import {flSamplerNoteOps,flSamplerRefresh} from './fl-sampler-notes.js';
-import {flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync,flPlacementOffsetTicks,flPairedClipMoves,flAudioClipTrackOps,flMutedTracks,flTrackMuteOps,flSoloTracks,flTrackSoloOps,flTrackAudible,flTrackName,flTrackNameOps,flChannelSolo,flChannelSoloExclusiveOps,flSoloChannels,flInsertSolo,flInsertSoloOps,flInsertSoloExclusiveOps,flSoloInserts} from './fl-room.js';
+import {flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync,flSliceOps,flPlacementOffsetTicks,flPairedClipMoves,flAudioClipTrackOps,flMutedTracks,flTrackMuteOps,flSoloTracks,flTrackSoloOps,flTrackAudible,flTrackName,flTrackNameOps,flChannelSolo,flChannelSoloExclusiveOps,flSoloChannels,flInsertSolo,flInsertSoloOps,flInsertSoloExclusiveOps,flSoloInserts} from './fl-room.js';
 import {flAudioDropOps,flDropRollbackOps,flMediaExtension,sha256Hex,publishFlMedia,uploadFlPairedAudio} from './fl-audio-drop.js';
 import {installFlCursors} from './fl-cursors.js';
-import {flPatternNumber,flPatternLabel} from './fl-playlist-rows.js';
+import {flPatternNumber,flPatternLabel,flSliceRows} from './fl-playlist-rows.js';
 import {AutomationStore,paintAutomationTracks,createAutomationFromControl,automationHostClip,chooseAutomationHost,laneAutomationWindow,laneVolumeValue,lanePanValue,automationTargetKey,normalizeAutomationPoints,automationCurveSvg,clipDurationSec,laneAutomationClipId} from './automation-ui.js';
 import {automationPointsEditor} from './automation-points-edit.js';
 import {attachInlineAutomationEditor} from './automation-inline-edit.js';
@@ -204,7 +208,7 @@ let selectedAutomationKey=null,automationLoadScope='';
 // FL: plugin automation on a lane with no clip first places the lane's source pattern there (one Undo step with the envelope).
 const automationHosts=automationHostClips({session:{action:(...args)=>engine.session.action(...args)},readRaw:async()=>{const data=await engine.session.call('get_project',{project_id:engine.projectId});return data?.response??data;},refresh:()=>engine.refresh(),store:automationStore,history:()=>engine.patternHistory});
 const automationPointsEdit=automationPointsEditor({store:automationStore,history:()=>engine.patternHistory});
-const automationPlayheadBeat=()=>Number(engine.positionAt?.()?.beat??engine.beat)||0;
+const automationPlayheadBeat=()=>Number(mirrorUi?.positionAt()?.beat??engine.positionAt?.()?.beat??engine.beat)||0;
 // FL "Init song with this position": the control's saved envelope starts at the value it has at the playhead (one Undo step).
 function laneInitSong(laneId,kind){return laneId?initSongEnvelope(item=>String(item.laneId||String(item.clipId||'').replace(/^lane:/,''))===String(laneId)&&String(item.clipId||'').startsWith('lane:')&&(item.target?.kind||item.targetKind)===kind):undefined;}
 function initSongEnvelope(match){const envelope=automationStore.persisted().find(match);return{exists:!!envelope,setDefault:envelope?()=>{const host=automationHostClip(project,envelope.clipId,envelope);if(!host)return fail(new Error('This envelope is not placed on the Playlist.'));const bpm=Number(project?.bpm)||120;return initSongWithPosition({envelope,relativeSec:(automationPlayheadBeat()-host.clip.start)*60/bpm,store:automationStore,history:engine.patternHistory,onStatus:text=>toast(text),log:clientLog}).catch(fail);}:null};}
@@ -614,7 +618,7 @@ async function sliceAudioClip(clip,beat){
  const entry={projectId:engine.projectId,revision:null,controller:new AudioSliceController({getProject:()=>project,getScope:fileImportScope,flush:()=>engine.flush(),cloudCall:(name,args,options)=>engine.session.call(name,args,options),refresh:(payload,context)=>payload?adoptClipBatchReceipt(payload,context,{read:()=>engine.session.refresh()}):engine.session.refresh(),onChange:()=>{document.body.classList.toggle('audio-slice-pending',audioSliceBusy());mixerView?.render();if(!audioSliceBusy())historyEditSettled();}})};
  audioSlices.push(entry);while(audioSlices.length>32&&!audioSlices[0].controller.busy)audioSlices.shift();
  const audioOwner=engine.patternHistory?.beginOwnedAudioChange?.();
- try{const state=await entry.controller.split({clipId:clip.id,beat});if(state.confirmed||state.applied)historyNewStep('audio');if(!state.detached&&state.confirmed){playlistSelection.sync(project);playlistSelection.select([state.plan.clipId,state.plan.childId]);selectedClip=state.plan.clipId;paintPlaylistSelection();}toast(state.status==='noop'?'The cursor does not leave two audible audio pieces.':state.confirmed?(state.receipt?.engine_reload_required?'Audio slice saved. The live engine still needs to reload it.':'Audio sliced in Freestyle.'):state.error||'Audio slice acknowledged. Reload audio slice state to confirm its timing.');return state;}
+ try{const state=await entry.controller.split({clipId:clip.id,beat});if(state.confirmed||state.applied)historyNewStep('audio');if(!state.detached&&state.confirmed){flPublishSlice(state.plan);playlistSelection.sync(project);playlistSelection.select([state.plan.clipId,state.plan.childId]);selectedClip=state.plan.clipId;paintPlaylistSelection();}toast(state.status==='noop'?'The cursor does not leave two audible audio pieces.':state.confirmed?(state.receipt?.engine_reload_required?'Audio slice saved. The live engine still needs to reload it.':'Audio sliced in Freestyle.'):state.error||'Audio slice acknowledged. Reload audio slice state to confirm its timing.');return state;}
  finally{engine.patternHistory?.endOwnedAudioChange?.(audioOwner);const state=entry.controller.snapshot();if(!state.detached&&(state.applied||state.needsInspection)&&entry.revision===null)entry.revision=++audioRangeRevision;}
 }
 async function undoAudioSlice(){
@@ -623,7 +627,7 @@ async function undoAudioSlice(){
 }
 async function redoAudioSlice(){
  const entry=audioSliceHistoryEntry('redo');if(workspaceBusy()||rangeBusy()||sliceBusy())throw new Error('Wait for the current cloud operation.');const before=entry?.controller.snapshot();if(!before?.canRedo)throw new Error(before?.redoUnavailableReason||'Reload the unchanged acknowledged audio Undo before redoing. An uncertain request cannot be repeated.');
- const audioOwner=engine.patternHistory?.beginOwnedAudioChange?.();let state;try{state=await entry.controller.redo();}finally{engine.patternHistory?.endOwnedAudioChange?.(audioOwner);}if(!state.detached){entry.revision=++audioRangeRevision;if(state.confirmed){playlistSelection.sync(project);playlistSelection.select([state.plan.clipId,state.plan.childId]);selectedClip=state.plan.clipId;paintPlaylistSelection();}}toast(state.confirmed?(state.receipt?.engine_reload_required?'Redo: Slice clip (saved; the live engine is resyncing)':'Redo: Slice clip'):state.error||'Audio Redo acknowledged. Reload its state to confirm.');return state;
+ const audioOwner=engine.patternHistory?.beginOwnedAudioChange?.();let state;try{state=await entry.controller.redo();}finally{engine.patternHistory?.endOwnedAudioChange?.(audioOwner);}if(!state.detached){entry.revision=++audioRangeRevision;if(state.confirmed){flPublishSlice(state.plan);playlistSelection.sync(project);playlistSelection.select([state.plan.clipId,state.plan.childId]);selectedClip=state.plan.clipId;paintPlaylistSelection();}}toast(state.confirmed?(state.receipt?.engine_reload_required?'Redo: Slice clip (saved; the live engine is resyncing)':'Redo: Slice clip'):state.error||'Audio Redo acknowledged. Reload its state to confirm.');return state;
 }
 async function reloadAudioSlice(){
  const entry=audioSliceEntry();if(workspaceBusy()||rangeBusy()||sliceBusy())throw new Error('Wait for the current cloud operation.');if(!entry)throw new Error('There is no retained audio slice to inspect.');const state=await entry.controller.reload();toast(state.uncertain?'Audio state reloaded. The previous slice remains uncertain and will not be retried.':'Audio slice state reloaded. No edit was repeated.');return state;
@@ -994,12 +998,12 @@ function renderRack(){if(rackStepGesture.active){rackRenderDeferred=true;return;
  /* FL parity: every channel is listed in the rack, so an instrument added a moment ago is visible (and usable) before any pattern holds its notes. Rows in FL channel order keep their place. */const flOrdered=row=>Number.isSafeInteger(row.model?.fl?.channel);displayRows=[...displayRows.filter(row=>!laneOnly(row)||flOrdered(row)),...displayRows.filter(row=>laneOnly(row)&&!flOrdered(row))];
  /* FL's filter groups: All, Unsorted, Audio, Automation, then the project's own groups. */const groupRows=displayRows.map(rackGroupRow);syncChannelFilterOptions(groupRows);{const shown=new Set(filterRowsByGroup(groupRows,filter).map(row=>row.id));displayRows=displayRows.filter(row=>shown.has(row.id));}
  const focusedRow=rackFocusedRow();$('#rack-channels').innerHTML=displayRows.map(({id:rowId,channel:c,model})=>{if(!c&&model?.kind==='audio')return rackAudioRowMarkup(rowId,model,rowId===focusedRow);const takesSteps=!c&&rackRowTakesSteps(model),emptyTemplate=takesSteps?rackMissingStepTemplate({id:rowId,model}):null;if(!c)return `<div class="rack-channel rack-missing ${rowId===focusedRow?'selected':''}" data-channel="${esc(rowId)}" data-rack-row="${esc(rowId)}"><button class="channel-enable" disabled aria-label="Channel is unused in this pattern"></button><button class="small-knob pan" disabled></button><button class="small-knob volume" disabled></button><button class="channel-number" disabled title="${esc(rackMixerTarget(null,model)?.name?`Heard on ${rackMixerTarget(null,model).name}`:'No verified mixer output')}">${flInsertNumber(model)??rackMixerNumber(rackMixerTarget(null,model))}</button><button class="channel-name" title="Use this instrument in the current pattern">${esc(model?.name||'Project instrument')}</button><button type="button" class="channel-selected" data-row-id="${esc(rowId)}" aria-label="Select ${esc(model?.name||'project instrument')}" aria-pressed="false"></button>${takesSteps?`<div class="steps">${Array.from({length:16},(_,index)=>{const template=emptyTemplate,step=index+stepPage*16;return `<button class="step" data-step="${step}" ${template.source?'':'disabled'} aria-label="${esc(model.name||'Sample')} step ${step+1}" aria-pressed="false" title="${esc(template.reason||`${model.name||'Sample'} · step ${step+1}`)}"></button>`;}).join('')}</div>`:''}<button class="rack-use-score ${takesSteps?'rack-use-settings':'note-preview'}" title="Choose channel settings for this pattern">Use in this pattern</button></div>`;const steps=pattern().steps[c.id]||Array(Math.max(16,rackSteps)).fill(false),notes=pattern().notes[c.id]||[],index=project.channels.indexOf(c);return `<div class="rack-channel ${rowId===focusedRow?'selected':''}" data-channel="${esc(c.id)}" data-rack-row="${esc(rowId)}"><span class="channel-enable ${(flChannelStripValue(c,'mute')??c.mute)?'off':''} ${(flChannelRoomSolo(c)??flChannelStripValue(c,'solo')??c.solo)?'solo':''}" title="Mute ${esc(c.name)} · right-click to ${c.solo?'unsolo':'solo'}"></span><button class="small-knob pan" style="--rotation:${c.pan*130}deg" title="Pan: ${Math.round(c.pan*100)}%"></button><button class="small-knob volume" style="--rotation:${c.volume*250-125}deg" title="Volume: ${Math.round(c.volume*100)}%"></button><button class="channel-number" title="Open mixer">${flInsertNumber(model)??index+1}</button><button class="channel-name" title="${esc(model?.fl?.name||c.name)} · click to select and show/hide its plugin window">${esc(model?.fl?.name||c.name)}</button><button type="button" class="channel-selected" data-row-id="${esc(rowId)}" aria-label="Select ${esc(c.name)}" aria-pressed="false" title="Select channel; right-drag selects multiple channels"></button>${notes.some(note=>!isStepPianoNote(note))?`<div class="note-preview" role="button" tabindex="0" title="Open piano roll" aria-label="${esc(c.name)} piano roll preview">${patternPreviewSvg(pattern(),{sourceIds:[c.id],bpm:project.bpm,noteHeight:6})}</div>`:`<div class="steps">${steps.slice(stepPage*16,stepPage*16+16).map((s,i)=>`<button class="step ${s?'on':''}" data-step="${i+stepPage*16}" title="${esc(c.name)} · step ${i+stepPage*16+1}" aria-label="${esc(c.name)} step ${i+stepPage*16+1}" aria-pressed="${!!s}"></button>`).join('')}</div>`}</div>`;}).join('');
- $$('#rack .rack-channel').forEach(row=>{const id=row.dataset.channel,rowId=row.dataset.rackRow||id,c=project.channels.find(c=>c.id===id);if(row.classList.contains('rack-audio')){row.querySelector('.channel-name').onclick=()=>{selectedRackRow=rowId;try{rackSelector.selection.focus(rowId);}catch{}renderRack();};return;}if(!c){bindUnusedFlRackControls(row,rowId);row.querySelector('.channel-name').onclick=row.querySelector('.rack-use-score').onclick=()=>activateRackRow(rowId);row.querySelector('.channel-name').oncontextmenu=e=>{e.preventDefault();rackRowMenu(e,rowId);};row.querySelectorAll('.step:not(:disabled)').forEach(button=>{button.onpointerdown=event=>beginRackStep(event,button);button.onclick=event=>{if(event.detail!==0||rackStepGesture.active||!rackStepEditable())return;const steps=Array(Math.max(16,Math.ceil(patternLengthBeats(pattern())*4))).fill(false);steps[Number(button.dataset.step)]=true;commitRackSteps({stepsByChannel:new Map([[rowId,steps]])}).catch(fail);};button.oncontextmenu=event=>event.preventDefault();});return;}row.querySelector('.channel-enable').onclick=()=>{if(flChannelStripRow(c)){try{Promise.resolve(toggleFlChannelStrip(c,'mute')).then(()=>renderRack()).catch(fail);}catch(error){fail(error);}return;}edit(()=>c.mute=!c.mute);};row.querySelector('.channel-enable').oncontextmenu=e=>{e.preventDefault();e.stopPropagation();if(flTrackMuteLive()&&flChannelNumber(c)!==null){try{toggleFlChannelRoomSolo(c);}catch(error){fail(error);}return;}if(flChannelStripRow(c)?.controls?.solo?.enabled){try{Promise.resolve(toggleFlChannelStrip(c,'solo')).then(()=>renderRack()).catch(fail);}catch(error){fail(error);}return;}edit(()=>c.solo=!c.solo);};// The mixer track this channel is heard on (FL's insert box): its own instrument lane, its
+ $$('#rack .rack-channel').forEach(row=>{const id=row.dataset.channel,rowId=row.dataset.rackRow||id,c=project.channels.find(c=>c.id===id);if(row.classList.contains('rack-audio')){liveRackControls(row,rowId,null);row.querySelector('.channel-name').onclick=()=>{selectedRackRow=rowId;try{rackSelector.selection.focus(rowId);}catch{}renderRack();};return;}if(!c){bindUnusedFlRackControls(row,rowId);row.querySelector('.channel-name').onclick=row.querySelector('.rack-use-score').onclick=()=>activateRackRow(rowId);row.querySelector('.channel-name').oncontextmenu=e=>{e.preventDefault();rackRowMenu(e,rowId);};row.querySelectorAll('.step:not(:disabled)').forEach(button=>{button.onpointerdown=event=>beginRackStep(event,button);button.onclick=event=>{if(event.detail!==0||rackStepGesture.active||!rackStepEditable())return;const steps=Array(Math.max(16,Math.ceil(patternLengthBeats(pattern())*4))).fill(false);steps[Number(button.dataset.step)]=true;commitRackSteps({stepsByChannel:new Map([[rowId,steps]])}).catch(fail);};button.oncontextmenu=event=>event.preventDefault();});return;}row.querySelector('.channel-enable').onclick=()=>{if(flChannelStripRow(c)){try{Promise.resolve(toggleFlChannelStrip(c,'mute')).then(()=>renderRack()).catch(fail);}catch(error){fail(error);}return;}edit(()=>c.mute=!c.mute);};row.querySelector('.channel-enable').oncontextmenu=e=>{e.preventDefault();e.stopPropagation();if(flTrackMuteLive()&&flChannelNumber(c)!==null){try{toggleFlChannelRoomSolo(c);}catch(error){fail(error);}return;}if(flChannelStripRow(c)?.controls?.solo?.enabled){try{Promise.resolve(toggleFlChannelStrip(c,'solo')).then(()=>renderRack()).catch(fail);}catch(error){fail(error);}return;}edit(()=>c.solo=!c.solo);};// The mixer track this channel is heard on (FL's insert box): its own instrument lane, its
 // declared output lane, a non-Master bus, else the one lane that plays this pattern.
 const rowModel=rackDisplayRows().find(item=>item.channel?.id===c.id)?.model||null,mixerTarget=rackMixerTarget(c,rowModel),mixerButton=row.querySelector('.channel-number');// FL: the box shows the mixer track number; "-" is the Master (or no verified output).
 mixerButton.textContent=flInsertNumber(rowModel)??rackMixerNumber(mixerTarget);mixerButton.disabled=!mixerTarget;mixerButton.title=mixerTarget?`Open ${mixerTarget.name}`:'No verified mixer output';mixerButton.onclick=()=>{if(!mixerTarget)return;selectedMixerKey=mixerTarget.key;mixerChannel=mixerTarget.id;showWindow('mixer');renderMixer();};row.querySelector('.channel-name').onclick=event=>{selectedChannel=id;selectedRackRow=rowId;rackSelector.selection.focus(rowId);renderRack();renderPiano();if((event?.detail??0)<=1&&mirrorUi?.openPlugin(c))return;if((event?.detail??0)<=1&&!(c.type==='sample'&&c.audioFileId&&channelSettings?.open(id)))togglePluginWindow(id);};row.querySelector('.channel-name').ondblclick=()=>{if(!channelPlugin(c)&&!(c.type==='sample'&&c.audioFileId&&channelSettings?.open(id)))instrumentDialog(id);};row.querySelector('.channel-name').oncontextmenu=e=>{e.preventDefault();channelMenu(e,id);};{const preview=row.querySelector('.note-preview'),openPiano=()=>{selectedChannel=id;showWindow('piano');renderPiano();};preview?.addEventListener('click',openPiano);preview?.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();openPiano();}});}
  row.querySelectorAll('.step').forEach(b=>{b.onpointerdown=e=>beginRackStep(e,b);b.onclick=e=>{if(e.detail!==0||rackStepGesture.active||!rackStepEditable())return;const before=pattern().steps[id]||Array(Math.max(16,Math.ceil(patternLengthBeats(pattern())*4))).fill(false),next=useBothStepButtons?true:!before[Number(b.dataset.step)];if(!!before[Number(b.dataset.step)]===next)return;edit(()=>{const steps=before.slice();steps[Number(b.dataset.step)]=next;pattern().steps[id]=steps;});};b.oncontextmenu=e=>{e.preventDefault();if(rackStepGesture.active||!rackStepEditable()||!pattern().steps[id]?.[Number(b.dataset.step)])return;edit(()=>{const steps=pattern().steps[id].slice();steps[Number(b.dataset.step)]=false;pattern().steps[id]=steps;});};});
- bindRackControls(row,c);bindRackSampleDrag(row,c);});
+ if(!liveRackControls(row,rowId,c))bindRackControls(row,c);bindRackSampleDrag(row,c);});
  let pager=$('#rack-step-page');if(!pager){pager=document.createElement('select');pager.id='rack-step-page';pager.title='Step sequencer bar';pager.style.cssText='font-size:9px;padding:2px;height:21px';$('#rack-info').before(pager);}pager.innerHTML=Array.from({length:Math.max(1,Math.ceil(rackBars))},(_,i)=>`<option value="${i}" ${i===stepPage?'selected':''}>Bar ${i+1}</option>`).join('');pager.onchange=()=>{stepPage=+pager.value;renderRack();};
  $('#rack-info').textContent=`${rackSteps} STEPS　/　${rackBars} BAR${rackBars!==1?'S':''}`;{const stepsBox=$('#rack-steps');if(stepsBox){stepsBox.textContent=String(rackSteps);stepsBox.title=`Pattern length: ${rackSteps} steps (${rackBars} bar${rackBars!==1?'s':''})`;}}rackSelector?.sync();syncRackGraph();applyRackStepOverlay();paintRackChannelDecor();applyRackZipKeyboard();
 }
@@ -1020,10 +1024,41 @@ function flChannelStripRow(c){try{const ref=flSourceRef(c?.cloudSource),laneId=r
 function flChannelNumber(c){try{const channel=flSourceRef(c?.cloudSource)?.channel;return Number.isSafeInteger(channel)&&channel>=0?channel:null;}catch{return null;}}
 function flChannelRoomSolo(c){if(!flTrackMuteLive())return undefined;const channel=flChannelNumber(c);return channel===null?undefined:flChannelSolo(flLive.state(),channel)??undefined;}
 function toggleFlChannelRoomSolo(c){const channel=flChannelNumber(c),ops=flChannelSoloExclusiveOps(flLive.state(),channel);flLive.send(ops);clientLog('fl-channel-solo',{channel,ops:ops.map(op=>[op[0],op[1]])});renderRack();}
-/** The room's insert solos on the Mixer's FL insert rows (the saved project does not carry them). */
+// Mixer positions arrive from FL independently of a Studio mix refresh.
+// Keep one snapshot during a gesture. Its own preview packets must not
+// invalidate the pressed control or turn into another outgoing gesture.
+let flLevelsProject=null,flLevels={},flLevelFrame=null;
+function queueFlLevels(){
+ if(flLevelFrame!==null)return;
+ function update(){
+  flLevelFrame=null;
+  if(mixerView?.active){queueFlLevels();return;}
+  const active=flTrackMuteLive(),state=active?flLive.state():{},next={};
+  for(const key of Object.keys(state))if(/^mx\/\d+\/(?:vol|pan|mute)$/.test(key))next[key]=state[key];
+  const projectId=active?engine.projectId:null;
+  if(projectId===flLevelsProject&&Object.keys(next).length===Object.keys(flLevels).length&&Object.keys(next).every(key=>next[key]===flLevels[key]))return;
+  flLevels=next;flLevelsProject=projectId;mixerModelEpoch++;
+  if(mixerView&&!mixerView.syncControls())renderMixer();
+ }
+ flLevelFrame=requestAnimationFrame(update);
+}
+function overlayFlLevels(row){
+ if(flLevelsProject!==engine.projectId)return;
+ const insert=row.kind==='bus'&&row.id==='master'?0:row.kind==='flInsert'?row.fl?.insert:null;
+ if(!Number.isSafeInteger(insert))return;
+ for(const [control,field] of [['gain','vol'],['pan','pan'],['mute','mute']]){
+  const raw=flLevels['mx/'+insert+'/'+field],prior=row.values[control];
+  if(!prior||raw==null)continue;
+  let value;
+  if(control==='mute'){if(![true,false,1,0].includes(raw))continue;value=!!raw;}
+  else{if(!Number.isFinite(raw)||raw<(control==='gain'?0:-1)||raw>1)continue;value=control==='gain'?flFaderLevelScale.toGain(raw):raw;}
+  row.values[control]={...prior,value,known:true,origin:'runtime',runtime:{known:true,value,field:'room'},mismatch:null,readUnknown:false};
+ }
+}
+
 function overlayFlInsertSolo(model){
  if(!flTrackMuteLive())return;const state=flLive.state();
- for(const row of model.rows){if(row.kind!=='flInsert')continue;const insert=Number(row.id);if(!Number.isSafeInteger(insert)||insert<1)continue;
+ for(const row of model.rows){overlayFlLevels(row);if(row.kind!=='flInsert')continue;const insert=Number(row.id);if(!Number.isSafeInteger(insert)||insert<1)continue;
   const value=flInsertSolo(state,insert)===true;
   row.values.solo={value,known:true,origin:'persisted',unit:'boolean',persisted:{known:true,value,field:'room',reported:true},runtime:{known:false,value:null},mismatch:null,readUnknown:false};
   row.controls.solo={supported:true,enabled:true,target:{kind:'flInsert',insert},reason:null};}
@@ -1031,7 +1066,7 @@ function overlayFlInsertSolo(model){
 let flRoomSoloSeen='';
 /** The room changed: Playlist names, and the Rack and Mixer when a channel or insert solo did. */
 function flRoomSoloChanged(){
- syncPlaylistTrackNames();
+ queueFlLevels();queueRackControlSync();syncPlaylistTrackNames();
  let seen='';try{if(flTrackMuteLive()){const state=flLive.state();seen=JSON.stringify([flSoloChannels(state),flSoloInserts(state)]);}}catch{}
  if(seen===flRoomSoloSeen)return;flRoomSoloSeen=seen;
  mixerModelEpoch++;try{renderRack();}catch{}try{renderMixer();}catch{}
@@ -1041,7 +1076,34 @@ function toggleFlChannelStrip(c,control){const row=flChannelStripRow(c);if(!row?
 /** FL keeps a channel's volume, pan and mute live in every pattern. A rack row whose channel has no notes in this
  * pattern has no pattern source, so its three controls go straight to the FL channel's own lane (the same strip the
  * bound row uses). Other controls of the row stay as they were. */
+function liveRackControls(row,rowId,c){
+ if(!flTrackMuteLive())return false;
+ const owner=project,model=rackDisplayRows().find(item=>item.id===rowId)?.model;
+ const source=flChannelNumber(c),channel=source??model?.fl?.channel;
+ if(!Number.isSafeInteger(channel)||channel<0)return false;
+ const matches=model?.fl?.channel==null||model.fl.channel===channel;
+ const name=model?.fl?.name||c?.name||model?.name||'Channel';
+ const widget=bindRoomRack({row,channel,name,
+  read:()=>flTrackMuteLive()&&owner===project?flLive.state():null,
+  send:ops=>flLive.send(ops),
+  editable:widget=>matches&&flLive.room.canSend&&!mirrorUi?.controller?.viewer&&rackControlEditable(widget),
+  interaction:rackControlInteraction,report:fail,
+  options:(event,knob,get,set)=>menu(event,knobMenuItems({
+   reset:{run:()=>set(knob.reset)},
+   typeIn:{run:()=>textDialog(knob.label,knob.field==='pan'?'Pan (−100% to 100%)':'Volume (0% to 100%)',String(Math.round(get()*100)),v=>set(Number(v)/100))},
+   clipboard:valueClipboardItems(knob.field==='pan'?'pan':'gain',get,set,false)
+  }))});
+ if(!widget)return false;
+ rackControlWidgets.push(widget);
+ row.querySelector('.channel-enable').oncontextmenu=e=>{
+  e.preventDefault();e.stopPropagation();
+  if(owner!==project||!flTrackMuteLive()||!matches)return;
+  try{flLive.send(flChannelSoloExclusiveOps(flLive.state(),channel));}catch(error){fail(error);}
+ };
+ return true;
+}
 function bindUnusedFlRackControls(row,rowId){
+ if(liveRackControls(row,rowId,null))return;
  if(!flLive?.active||!restMixer?.isRestMode)return;
  const model=rackDisplayRows().find(item=>item.id===rowId)?.model,channel=model?.fl?.channel;if(!Number.isSafeInteger(channel))return;
  const strip=()=>{try{const laneId=flChannelStripLaneId(engine.session?.rawProject,channel);return laneId?currentMixerModel().rows.find(item=>item.kind==='lane'&&item.id===laneId)||null:null;}catch{return null;}};
@@ -1765,10 +1827,39 @@ const liveMixSweep=new LiveMixSweep({
   return restMixer.client.call(request.operationId,{path:request.path,body:request.body},{idempotencyKey:globalThis.crypto.randomUUID()}).then(result=>{mixRevision?.noteWrite?.(result,[change],{expected});return result;});},
  onSent:request=>clientLog('mixer-live-sweep',{control:request.control,kind:request.target.kind,id:request.target.id,value:request.value,operationId:request.operationId}),
  onError:(error,request)=>clientLog('mixer-live-sweep-failed',{control:request.control,kind:request.target.kind,id:request.target.id,operationId:request.operationId,status:error?.status??null,code:error?.code??null,error:String(error?.message||error).slice(0,160)})});
+// The room carries native fader position, but MixerStripView callbacks and
+// the saved PATCH use linear gain. Only forward explicit insert bindings.
+// Called by local gestures only. Room refreshes never emit another gesture.
+function previewFlInsert(row,control,value){
+ const binding=row?.controls?.[control]?.target;
+ // Master keeps its Studio masterGain persistence, with live preview on FL insert 0.
+ const master=control==='gain'&&row?.kind==='bus'&&row.id==='master'&&binding?.kind==='bus'&&binding.busId==='master';
+ const target=master?{kind:'flInsert',insert:0}:binding;
+ if(target?.kind!=='flInsert'||!Number.isSafeInteger(target.insert)||target.insert<0||target.insert>125||
+    !row.controls[control].enabled||(!master&&row.fl?.insert!==target.insert)||!flTrackMuteLive())return false;
+ const field=control==='gain'?'vol':control;
+ if(!['vol','pan','mute'].includes(field))return false;
+ const key='mx/'+target.insert+'/'+field,current=flLive.state()[key];
+ if(current==null)return false;
+ let native;
+ if(control==='mute'){
+  if(typeof value!=='boolean'||![true,false,0,1].includes(current))return false;
+  native=value?1:0;
+ }else{
+  if(!Number.isFinite(current)||!Number.isFinite(value))return false;
+  const position=control==='gain'?Math.min(1,flFaderLevelScale.toPosition(value)):value;
+  if(position< -1||position>1)return false;
+  native=Math.round(position*10000)/10000;
+ }
+ if(Number(current)===native)return true;
+ try{return flLive.send([[key,native]]);}
+ catch(error){clientLog('fl-insert-preview-unavailable',{key,code:error?.code});return false;}
+}
 function liveMixerControl({row,value,scope},control='gain'){
  if(control==='gain'&&liveMixerLevel({row,value,scope}))return true;
  if(!['gain','pan'].includes(control)||!restMixer?.isRestMode||JSON.stringify(scope)!==JSON.stringify(mixerScope())||!mixerControlEditable())return false;
  const actual=currentMixerModel().rows.find(item=>item.key===row?.key);if(!actual?.controls?.[control]?.enabled)return false;
+ if(previewFlInsert(actual,control,value))return true;
  const target={kind:actual.kind,id:actual.id},request=liveMixSweepRequest(engine.projectId,target,control,value);
  return !!request&&liveMixSweep.set(liveMixSweepKey(target,control),request)!==false;
 }
@@ -1819,7 +1910,8 @@ async function mixerControl({row,before,value,scope,wait=false,reset=false,confi
  const flTarget=actual.kind==='flInsert'?{kind:'flInsert',id:actual.id}:actual.controls?.[control]?.target?.kind==='flInsert'?{kind:'flInsert',id:String(actual.controls[control].target.insert)}:null;
  // An insert's solo is FL's own room key (`mx/<n>/solo`): there is no saved request for it.
  if(flTarget&&control==='solo'){if(!flTrackMuteLive())throw new Error('Solo on an FL Studio insert needs the live session.');flLive.send(flInsertSoloOps(Number(flTarget.id),value===true));clientLog('mixer-click',{control,flInsert:Number(flTarget.id),value,before,room:true});mixerChanged();return wait?Promise.resolve(null):undefined;}
- if(flTarget){const saved=mixerQueue.set(flTarget,control,value,{scope:mixerScope(),before:confirmed!==undefined?confirmed:actual.values[control].persisted?.reported?actual.values[control].value:undefined});clientLog('mixer-click',{control,flInsert:Number(flTarget.id),value,before});return wait?saved:undefined;}
+ if(flTarget){previewFlInsert(actual,control,value);const saved=mixerQueue.set(flTarget,control,value,{scope:mixerScope(),before:confirmed!==undefined?confirmed:actual.values[control].persisted?.reported?actual.values[control].value:undefined});clientLog('mixer-click',{control,flInsert:Number(flTarget.id),value,before});return wait?saved:undefined;}
+ if(actual.kind==='bus'&&actual.id==='master'&&control==='gain')previewFlInsert(actual,control,value);
  if(restMixer?.isRestMode){const cascade=mixerCascade([{target:{kind:actual.kind,id:actual.id},control,value}]);if(cascade)engine.patternHistory?.expectCascade?.(cascade.after);const live=sendLiveMixerFinal(actual,control,value);if(control!=='gain'&&control!=='pan')clientLog('mixer-click',{control,laneId:actual.id,kind:actual.kind,value,before,liveSent:live,liveStatus:engine.liveControl?.stats?.last?.status??null,queued:mixerQueue.entries.size,inFlight:restMixer.busy});const gestureBefore=before??actual.values[control].value,saved=mixerQueue.set({kind:actual.kind,id:actual.id},control,value,{scope:mixerScope(),before:confirmed!==undefined?confirmed:actual.values[control].value});retainMixerHistory(saved,{target:{kind:actual.kind,id:actual.id},rowKey:actual.key,control,before:gestureBefore,after:value,label:mixerStepLabel(reset?'Reset':MIXER_CONTROL_LABELS[control]||'Mixer',actual.name)});return wait?saved:undefined;}
  if(!sameMixerValue(actual.values[control].value,before))throw new Error('Reload the current mixer control before changing it.');
  mixerLastOperation=control==='pan'?'pan':actual.kind==='bus'&&actual.id==='master'?'master':'bus';
@@ -2157,7 +2249,7 @@ function renderEffects(){if(flLive?.renderEffects(currentMixerRow())){$('#mixer-
  $$('#effect-rack [data-plugin]').forEach(button=>button.onclick=()=>pluginDialog(c,plugins.find(plugin=>plugin.index===+button.dataset.plugin)).catch(fail));
  $$('#effect-rack [data-remove-missing]').forEach(button=>button.onclick=event=>{event?.preventDefault();event?.stopPropagation();return removeMissingEffect(c,row,scope,owner,button.dataset.removeMissing).catch(fail);});
  $$('#effect-rack [data-plugin-bypass]').forEach(button=>button.onclick=event=>{event?.preventDefault();event?.stopPropagation();return bypassEffectSlot(c,plugins.find(plugin=>plugin.index===+button.dataset.pluginBypass),row,scope,owner).catch(fail);});
- $$('#effect-rack [data-add-effect]').forEach(button=>button.onclick=event=>{const r=button.getBoundingClientRect();effectSlotPickMenu({clientX:event?.clientX||r.left,clientY:event?.clientY||r.bottom},c,row,scope,owner,[...button.parentElement.children].indexOf(button));});$('#cloud-more-fx').onclick=()=>openSelectedMixerTools(c).catch(fail);bindSlotMix($('#effect-rack'),{getPlugin:index=>normalizeLoadedPlugins((mixerFxStates.get(mixerFxKey(row))?.plugins??base?.plugins)).find(item=>item.index===index),getState:plugin=>slotMixState(plugin,{feature:slotMixSupported(shownLiveMix?.projectId===engine.projectId?shownLiveMix.mix:null),busy:!!mixerFxStates.get(mixerFxKey(row))?.busy||!!mixerFxStates.get(mixerFxKey(row))?.reading,ready:engine.ready,recovery:!!mixerFxStates.get(mixerFxKey(row))?.controller?.pluginMutation?.requiresInspection}),onLive:({plugin,value})=>slotMixLive(c,plugin,row,scope,owner,value),onCommit:({plugin,value})=>slotMixEffect(c,plugin,row,scope,owner,value),onError:fail});bindStereoTools($('#effect-rack'),{getRow:()=>currentMixerModel().rows.find(item=>item.key===row?.key),onChange:({row:actual,control,before,value})=>mixerControl({row:actual,before,value,scope:mixerScope()},control),onError:fail});}
+ $$('#effect-rack [data-add-effect]').forEach(button=>button.onclick=event=>{const r=button.getBoundingClientRect();effectSlotPickMenu({clientX:event?.clientX||r.left,clientY:event?.clientY||r.bottom},c,row,scope,owner,[...button.parentElement.children].indexOf(button));});if($('#cloud-more-fx'))$('#cloud-more-fx').onclick=()=>openSelectedMixerTools(c).catch(fail);bindSlotMix($('#effect-rack'),{getPlugin:index=>normalizeLoadedPlugins((mixerFxStates.get(mixerFxKey(row))?.plugins??base?.plugins)).find(item=>item.index===index),getState:plugin=>slotMixState(plugin,{feature:slotMixSupported(shownLiveMix?.projectId===engine.projectId?shownLiveMix.mix:null),busy:!!mixerFxStates.get(mixerFxKey(row))?.busy||!!mixerFxStates.get(mixerFxKey(row))?.reading,ready:engine.ready,recovery:!!mixerFxStates.get(mixerFxKey(row))?.controller?.pluginMutation?.requiresInspection}),onLive:({plugin,value})=>slotMixLive(c,plugin,row,scope,owner,value),onCommit:({plugin,value})=>slotMixEffect(c,plugin,row,scope,owner,value),onError:fail});bindStereoTools($('#effect-rack'),{getRow:()=>currentMixerModel().rows.find(item=>item.key===row?.key),onChange:({row:actual,control,before,value})=>mixerControl({row:actual,before,value,scope:mixerScope()},control),onError:fail});}
 
 function mixerChannelTarget(c){if(c?.patternSource){const model=currentMixerModel(),row=c.laneId?model.rows.find(row=>row.kind==='lane'&&row.id===c.laneId):model.rows.find(row=>row.kind==='bus'&&row.id===c.cloudSource?.busId);if(!row)throw new Error('Select an existing lane or bus in the Mixer to edit its effects.');return mixerRowChannel(row);}const target=c||mixerRowChannel(currentMixerRow());if(!target)throw new Error('Select a persisted mixer lane or bus first.');return target;}
 function scopedMixerOptions(c,{historyStep=false}={}){
@@ -2353,7 +2445,7 @@ function pianoKeyAudition(event,key,c){
   gesture.move(inside?pitch:null);
  };
  try{
-  gesture=new PianoKeyAuditionGesture({getScope,isCurrent:valid,acquireNote:(pitch,velocity)=>mirrorUi?.noteVoice(c,pitch,velocity)||engine.acquireInstrumentNote(c,pitch,velocity),onChange:paint,onError:error=>{if(pianoViewScope()===scope)toast(error.message);}});
+  gesture=new PianoKeyAuditionGesture({getScope,isCurrent:valid,acquireNote:(pitch,velocity)=>noteRecordTap((target,n,v)=>mirrorUi?.noteVoice(target,n,v)||engine.acquireInstrumentNote(target,n,v))(c,pitch,velocity),onChange:paint,onError:error=>{if(pianoViewScope()===scope)toast(error.message);}});
   activePianoCancel=cancelGesture;engine.interacting=true;viewport.addEventListener('scroll',scrolled);try{keys.setPointerCapture(event.pointerId);}catch{}
   keys.onpointermove=next=>{if(!matches(next))return;for(const item of next.getCoalescedEvents?.()||[])sample(item);sample(next);};keys.onpointerup=next=>finish(false,next);keys.onpointercancel=keys.onlostpointercapture=next=>finish(true,next);
   if(!gesture.start(+key.dataset.pitch)){finish(true);return false;}return true;
@@ -3399,12 +3491,23 @@ function currentPlayClockRead(){if(playClockRead&&(playClockRead.scope!==playbac
 function playClockReadFeedback(message){const reading=currentPlayClockRead();return reading?reading.error||reading.message:message;}
 function paintTransportBusy(){const reading=currentPlayClockRead(),busy=modeSwitchPending||!!stopRequest,starting=!!(reading||engine.playAttempt)&&!busy,button=$('#play');button.disabled=busy;button.classList.toggle('starting',starting);if(starting)button.classList.remove('playing');button.setAttribute('aria-busy',String(busy||starting));button.title=reading&&!busy?'Reading playback state · click Play again to cancel':starting?'Starting playback · click to cancel':busy?'Updating playback…':!engine.previewing&&transportClockUnknown()?unknownPlaybackTitle:playButtonTitle;button.setAttribute('aria-label',button.title);$('#mode').disabled=modeSwitchPending;$('#mode').setAttribute('aria-busy',String(modeSwitchPending));paintRecordingButton();}
 function selectPlaybackMode(next){++transportUiVersion;mode=next;if(next==='pattern'&&!mirrorUi?.controller?.connected)engine.armPatternPreview?.('pat-mode-entry');$('#mode').classList.toggle('song',mode==='song');toast(mode==='song'?'Song mode · Playlist arrangement':'Pattern mode · selected pattern');}
+function syncNativePlaybackMode(){
+ if(!flTrackMuteLive())return;
+ const value=flLive.state()['tp/loop'];
+ if(value!==0&&value!==1)return;
+ const next=value===1?'song':'pattern';
+ if(mode!==next){++transportUiVersion;mode=next;}
+ $('#mode').classList.toggle('song',mode==='song');
+}
 async function switchPlaybackMode(){
  if(modeSwitchPending)return false;if(engine.loading){toast('Wait for the project to finish loading.');return false;}
  const next=mode==='pattern'?'song':'pattern',scope=playbackUiScope(),version=transportUiVersion,recorder=engine.recorder,active=engine.playing||engine.session.playing||engine.previewing||engine.playAttempt||engine.recordingContext||recorder.recording||['connecting','stopping'].includes(recorder.state),readUnknown=!active&&engine.ready&&transportClockUnknown();
  const mirror=mirrorUi?.controller;
  if(mirror?.connected){
   if(mirror.recording||mirror.pos?.playing&&!mirror.transport('stop'))return false;
+  if(flTrackMuteLive()&&Object.hasOwn(flLive.state(),'tp/loop')){
+   try{flLive.send([['tp/loop',next==='song'?1:0]]);}catch(error){fail(error);return false;}
+  }
   selectPlaybackMode(next);return true;
  }
  // Selecting an idle mode is local UI state. It must precede an immediate Play.
@@ -3432,6 +3535,8 @@ async function finishRecordingForStop(){
  if(context||engine.recorder.recording){const capture=toggleRecord({transportStop:true}),saving=context?.stopPromise;await capture;if(saving)await saving;if(engine.recorder.recording||engine.recordingContext)throw new Error('Finish saving the microphone take before changing playback mode.');}
 }
 function stop(){
+ stopBrowserTake();
+ if(noteRec?.mirror)finishMirrorNotes();
  const mirror=mirrorUi?.controller;
  if(mirror?.connected){
   pianoScrubCancel?.();
@@ -3477,7 +3582,7 @@ let lastLoopBeats=null;
 
 function paintRecordingButton(){
  recording=!!engine.recorder.recording;const button=$('#record'),starting=engine.recordingContext?.state==='starting'||engine.recorder.state==='connecting',saving=engine.recordingContext?.state==='stopping'||engine.recorder.state==='stopping';
- button.classList.toggle('recording',recording||mirrorUi?.controller?.recorder?.state==='recording');button.disabled=saving||modeSwitchPending||!!stopRequest;button.setAttribute('aria-busy',String(starting||saving));button.title=saving?'Saving microphone take…':starting?'Cancel microphone connection':recording?'Stop and save microphone recording':'Record microphone';button.setAttribute('aria-label',button.title);
+ button.classList.toggle('recording',recording||!!noteRec||mirrorUi?.controller?.recorder?.state==='recording');button.disabled=saving||modeSwitchPending||!!stopRequest;button.setAttribute('aria-busy',String(starting||saving));button.title=noteRec?.mirror?'Stop MIDI recording':saving?'Saving microphone take…':starting?'Cancel microphone connection':recording?'Stop and save microphone recording':'Record microphone';button.setAttribute('aria-label',button.title);
 }
 // FL's recording filter (right-click Record): Audio and/or Notes. Notes are captured from the typing keyboard and Web MIDI, then merged into the selected pattern as one undo step.
 const RECORD_FILTER_KEY='vegetable:record-filter';let noteRec=null;
@@ -3542,7 +3647,12 @@ async function finishPunchTake(punch,result){
  try{const out=await trimTakeToPunch(restMixer.client,{projectId:engine.projectId,clip,range:punch,trackId:engine.session.trackId||null});if(out.trimmed){await engine.refresh();renderAll();}}
  catch(error){await engine.refresh().catch(()=>{});renderAll();toast(`${error.message} The take is saved at full length; check its lane.`);}
 }
-function recordFilterMenu(e){e.preventDefault();const filter=recordFilter();menu(e,[['Audio',filter.audio?'✓':'',()=>setRecordFilter({audio:!filter.audio})],['Notes',filter.notes?'✓':'',()=>setRecordFilter({notes:!filter.notes})],['Automation',filter.automation?'✓':'',()=>setRecordFilter({automation:!filter.automation})],null,['Countdown before recording',countdownOption().enabled?'✓':'',()=>setCountdownOption({enabled:!countdownOption().enabled})],...COUNTDOWN_BARS.map(bars=>[`Countdown: ${bars} ${bars===1?'bar':'bars'}`,countdownOption().bars===bars?'●':'',()=>setCountdownOption({bars,enabled:true})]),null,['Loop recording',loopRecordingOn()?'✓':'',()=>setLoopRecording(!loopRecordingOn())],['Punch',punchOn()?'✓':'',()=>setPunchOn(!punchOn())]]);}
+function recordFilterMenu(e){e.preventDefault();const filter=recordFilter();menu(e,[...(mirrorUi?.controller?.connected?[[noteRec?.mirror?'Stop MIDI recording':'Record MIDI notes only','',armMirrorNotes],
+ ['Monitor microphone (headphones only)',micMonitorEnabled()?'✓':'',()=>{
+  const wasEnabled=micMonitorEnabled();
+  if(toggleMicMonitor())toast('Microphone monitoring on during takes. Use headphones to prevent feedback.');
+  else if(wasEnabled)toast('Microphone monitoring off.');
+ }],null]:[]),['Audio',filter.audio?'✓':'',()=>setRecordFilter({audio:!filter.audio})],['Notes',filter.notes?'✓':'',()=>setRecordFilter({notes:!filter.notes})],['Automation',filter.automation?'✓':'',()=>setRecordFilter({automation:!filter.automation})],null,['Countdown before recording',countdownOption().enabled?'✓':'',()=>setCountdownOption({enabled:!countdownOption().enabled})],...COUNTDOWN_BARS.map(bars=>[`Countdown: ${bars} ${bars===1?'bar':'bars'}`,countdownOption().bars===bars?'●':'',()=>setCountdownOption({bars,enabled:true})]),null,['Loop recording',loopRecordingOn()?'✓':'',()=>setLoopRecording(!loopRecordingOn())],['Punch',punchOn()?'✓':'',()=>setPunchOn(!punchOn())]]);}
 // FL recording filter "Automation": knob and fader moves during playback (observed on the realtime control path that fader, rack knob, plugin knob and MIDI-learn moves all use) become automation points when recording stops.
 let automationRec=null;const pluginAutomationSpecs=new Map();
 function startAutomationRecording(){
@@ -3584,8 +3694,26 @@ async function commitAutomationTake({spec,samples},bpm){
 }
 const isInstrumentChannel=c=>!!c&&(c.type==='instrument'||!!c.instrumentType||c.cloudRaw?.kind==='plugin');
 /** Where the recorded pattern is right now, as (phase, raw engine beat), or null without a clock. */
+// The remote transport owns this take. Never sample the cloud engine
+// during a mirrored recording or request a microphone for a MIDI take.
+function armMirrorNotes(){
+ if(noteRec?.mirror)return finishMirrorNotes();
+ const mirror=mirrorUi?.controller,c=channel(),p=pattern();
+ if(!mirror?.canPlayNotes||!flLive?.room?.canSend)return toast('Connect to FL Studio as an editor to record MIDI.');
+ if(!engine.ready||engine.loading||mirror.recording||engine.recordingContext||engine.recorder.recording||noteRec||automationRec||workspaceBusy())return toast('Finish the current operation before recording MIDI.');
+ if(stepEdit)return toast('Turn off Step edit before recording MIDI.');
+ if(!p||!c||!mirrorUi.noteBinding(c))return toast('Select a linked FL channel and a pattern to record MIDI.');
+ if(startNoteRecording(mirror))toast(noteRec.anchored?'Recording MIDI into '+p.name+'.':'MIDI armed for '+p.name+'. Press Play to record.');
+}
+function finishMirrorNotes(){
+ const session=noteRec;if(!session?.mirror)return;
+ const take=takeNoteRecording();paintNoteRecording();
+ if(!take.notes.length)return toast('MIDI recording stopped. No notes captured.');
+ if(session.projectId!==engine.projectId)return toast('The project changed. MIDI was not written into the new project.');
+ commitRecordedNotes(take);
+}
 function noteRecordClock(session){
- const tick=engine.positionAt?.()||{},raw=Number(tick.beat);if(tick.clockAvailable===false||tick.beat==null||!Number.isFinite(raw))return null;
+ const tick=(session.mirror?session.mirror.positionAt():engine.positionAt?.())||{},raw=Number(tick.beat);if(tick.clockAvailable===false||tick.beat==null||!Number.isFinite(raw))return null;
  const p=project.patterns.find(item=>item.id===session.patternId),length=p?patternLengthBeats(p):0;
  const view=p?patternPlaybackAt(project,p.id,tick,{mode,previewPatternId:engine.previewPatternId,selectedClipId:selectedClip}):{active:false};
  return{tick,raw,length,phase:view.active?view.beat:null};
@@ -3607,20 +3735,39 @@ function noteRecordBeat(){
  }
  return session.lastBeat=Math.max(session.lastBeat,session.phaseStart+Math.max(0,clock.raw-session.rawStart));
 }
-function paintNoteRecording(){const button=$('#record');if(!button)return;if(noteRec||automationRec)button.classList.add('recording');else if(!engine.recorder.recording)button.classList.remove('recording');}
-function startNoteRecording(){
- const c=channel(),p=pattern();if(!p||!isInstrumentChannel(c))return false;
- const tick=engine.positionAt?.()||{},raw=Number(tick.beat);if(tick.clockAvailable===false||tick.beat==null||!Number.isFinite(raw)){toast('Freestyle has not supplied a playback position for note recording.');return false;}
+function paintNoteRecording(){const button=$('#record');if(!button)return;paintRecordingButton();if(noteRec||automationRec)button.classList.add('recording');else if(!engine.recorder.recording)button.classList.remove('recording');}
+function startNoteRecording(mirror=null){
+ const c=channel(),p=pattern();if(!p||(!mirror&&!isInstrumentChannel(c)))return false;
+ const tick=(mirror?mirror.positionAt():engine.positionAt?.())||{},raw=Number(tick.beat);if(tick.clockAvailable===false||tick.beat==null||!Number.isFinite(raw)){toast('Freestyle has not supplied a playback position for note recording.');return false;}
  // Pattern-space origin: the audible pattern phase (PAT mode, or the clip under the cursor in Song mode), else the engine beat wrapped at the pattern length.
  const length=patternLengthBeats(p),view=patternPlaybackAt(project,p.id,{...tick,playing:true},{mode,previewPatternId:engine.previewPatternId,selectedClipId:selectedClip}),phase=view.active?view.beat:((raw%length)+length)%length,recorder=new NoteRecorder();
  recorder.start({startBeat:phase,patternLengthBeats:length,loop:true});
- const session={recorder,patternId:p.id,channelId:c.id,rawStart:raw,phaseStart:phase,lastBeat:phase,lastPhase:phase,loops:0,length,anchored:!!tick.playing,sawPlaying:!!tick.playing,listener:null};noteRec=session;
+ const session={recorder,mirror,projectId:engine.projectId,patternId:p.id,channelId:c.id,rawStart:raw,phaseStart:phase,lastBeat:phase,lastPhase:phase,loops:0,length,anchored:!!tick.playing,sawPlaying:!!tick.playing,listener:null};noteRec=session;
+ if(mirror){
+  // WebRTC positions do not emit cloud session ticks. Poll the same
+  // interpolated playhead used by the UI between note edges.
+  session.timer=setInterval(()=>{
+   if(noteRec!==session)return;
+   const t=mirror.positionAt();
+   if(!t||mirrorUi?.controller!==mirror||!mirror.canPlayNotes||engine.projectId!==session.projectId)return finishMirrorNotes();
+   if(t.playing){session.sawPlaying=true;noteRecordBeat();}
+   else if(session.sawPlaying)finishMirrorNotes();
+  },30);
+  paintNoteRecording();return true;
+ }
  // Notes-only takes have no audio recorder to stop them: finish when playback stops.
  session.listener=()=>{if(noteRec!==session)return;const t=engine.positionAt?.()||{};if(t.playing){session.sawPlaying=true;noteRecordBeat();}else if(session.sawPlaying&&!engine.recorder.recording)commitRecordedNotes(takeNoteRecording());paintNoteRecording();};
  engine.session.addEventListener('tick',session.listener);paintNoteRecording();return true;
 }
 function takeNoteRecording(){
- const session=noteRec;if(!session)return null;noteRec=null;engine.session.removeEventListener('tick',session.listener);
+ const session=noteRec;if(!session)return null;
+ if(session.mirror){
+  clearInterval(session.timer);
+  if(session.mirror.positionAt()?.playing)noteRecordBeat();
+  noteRec=null;
+  return{patternId:session.patternId,channelId:session.channelId,notes:session.recorder.stop(session.lastBeat)};
+ }
+ noteRec=null;engine.session.removeEventListener('tick',session.listener);
  const tick=engine.positionAt?.()||{},raw=Number(tick.beat),end=tick.beat!=null&&Number.isFinite(raw)?session.phaseStart+Math.max(0,raw-session.rawStart):session.lastBeat;
  return{patternId:session.patternId,channelId:session.channelId,notes:session.recorder.stop(end)};
 }
@@ -3630,8 +3777,31 @@ function commitRecordedNotes(taken){
  const existing=p.notes[id]||[],added=taken.notes.map(n=>({id:uid(),...n})),ok=edit(()=>{p.notes[id]=[...existing,...added];growPatternForNotes(p,p.notes[id]);});
  if(ok!==false)toast(`Recorded ${countLabel(added.length,'note')} into ${p.name}.`);return ok!==false;
 }
-function noteRecordTap(startVoice){return(current,pitch,velocity)=>{const voice=startVoice(current,pitch,velocity),session=noteRec;if(!session||current?.id!==session.channelId)return voice;const beat=noteRecordBeat();if(beat===null||!session.recorder.noteOn(pitch,velocity,beat))return voice;let released=false;return{...voice,ready:voice.ready,release(){if(!released){released=true;if(noteRec===session)session.recorder.noteOff(pitch,noteRecordBeat());}return voice.release();}};};}
+function noteRecordTap(startVoice){return(current,pitch,velocity)=>{const voice=startVoice(current,pitch,velocity),session=noteRec;if(!session||current?.id!==session.channelId)return voice;if(session.mirror&&(!voice?.mirror||!session.mirror.positionAt()?.playing))return voice;const beat=noteRecordBeat();if(beat===null||!session.recorder.noteOn(pitch,velocity,beat))return voice;let released=false;return{...voice,ready:voice.ready,release(){if(!released){released=true;if(noteRec===session)session.recorder.noteOff(pitch,noteRecordBeat());}return voice.release();}};};}
 async function toggleRecord({transportStop=false,punchStop=null}={}){
+ if(stopBrowserTake())return;
+ if(noteRec?.mirror){finishMirrorNotes();return;}
+ const host=mirrorUi?.controller;
+ if(!transportStop&&!punchStop&&host?.connected&&!host.recording&&!engine.recordingContext&&!engine.recorder.recording){
+  if(!recordFilter().audio&&recordFilter().notes)return armMirrorNotes();
+  if(!host.canRecord&&host.shown&&!host.viewer&&recordFilter().audio&&flDropLive(0)){
+   return startBrowserTake({notice:toast,prepare(){
+    const projectId=engine.projectId;
+    function assertCurrent(){
+     if(projectId!==engine.projectId||host!==mirrorUi?.controller||!host.connected||!flDropLive(0))throw Error('FL session changed.');
+    }
+    return ()=>{
+     assertCurrent();
+     const beat=host.positionAt()?.beat;
+     if(!Number.isFinite(beat))throw Error('Wait for FL Studio’s playhead.');
+     const used=new Set(Object.keys(flLive.state()).filter(k=>k.startsWith('pl/')).map(k=>+k.split('/')[1]));
+     let row=0;while(used.has(row+1))row++;
+     if(!flDropLive(row))throw Error('No empty FL Playlist track.');
+     return file=>{assertCurrent();return flDropAudioFiles([file],{assertCurrent,beginWrite:assertCurrent},row,beat);};
+    };
+   }});
+  }
+ }
  // DAW mirror (section 8): Record while hearing a desktop member's FL records into their FL.
  if(!transportStop&&(modeSwitchPending||stopRequest))return toast('Wait for playback to stop before recording.');
  if(!transportStop&&!punchStop&&!engine.recordingContext&&!engine.recorder.recording&&mirrorUi?.toggleRecord())return;
@@ -4431,7 +4601,7 @@ function fileImportScope(){return {projectId:engine.projectId,trackId:engine.ses
 function playlistDropLaneLabel(lane,track){if(isFlShapedProject()&&Number.isInteger(track))return playlistTrackName(track);return lane?lane.name||`Track ${track+1}`:'New audio lane';}
 /** FL Studio's live room takes edits from this page: an audio drop on Playlist row `row` goes to FL Studio. */
 function flDropLive(row){try{return isFlShapedProject()&&Number.isInteger(row)&&row>=0&&row<500&&!!flLive?.active&&flLive.room.joined&&flLive.room.canSend&&typeof freestyleHost()?.apiFetch==='function';}catch{return false;}}
-async function audioFileSeconds(bytes){const Context=window.OfflineAudioContext||window.webkitOfflineAudioContext;if(!Context)throw new Error('This browser cannot read the audio file’s length.');let decoded;try{decoded=await new Context(1,1,44100).decodeAudioData(bytes);}catch{throw new Error('The browser could not read this audio file. Drop a WAV, AIFF, FLAC, MP3 or OGG file.');}if(!(decoded.duration>0))throw new Error('The audio file is empty.');return decoded.duration;}
+async function audioFileSeconds(bytes,projectId,sha256){const Context=window.OfflineAudioContext||window.webkitOfflineAudioContext;if(!Context)throw new Error('This browser cannot read the audio file’s length.');let decoded;try{decoded=await new Context(1,1,44100).decodeAudioData(bytes);}catch{throw new Error('The browser could not read this audio file. Drop a WAV, AIFF, FLAC, MP3 or OGG file.');}if(!(decoded.duration>0))throw new Error('The audio file is empty.');cacheFlWave(projectId,sha256,decoded);return decoded.duration;}
 /** Audio files dropped on an FL Studio Playlist track while the live room is connected (fl-audio-drop.js). Each file
  * is put in the session's media, published as a new channel with its clip on the track under the pointer (later files
  * on the tracks below, as FL does), and saved as the Studio clip paired with that Playlist clip: FL's track shows it,
@@ -4440,7 +4610,7 @@ async function flDropAudioFiles(files,context,row,beat){
  const host=freestyleHost(),apiFetch=(path,init)=>host.apiFetch(path,init),projectId=engine.projectId,results=[];let unfetchable=0;
  for(const file of files){if(!flMediaExtension(file.name))throw new Error(`FL Studio cannot take ${file.name}. Drop a WAV, AIFF, FLAC, MP3, OGG or M4A file.`);if(!(file.size>0)||file.size>25*1024*1024)throw new Error('Choose audio files of at most 25 MB.');if(row+results.length+files.length>500)throw new Error('FL Studio’s Playlist has 500 tracks.');}
  for(let index=0;index<files.length;index++){
-  const file=files[index],ext=flMediaExtension(file.name),bytes=await file.arrayBuffer(),sha256=await sha256Hex(bytes),seconds=await audioFileSeconds(bytes.slice(0));context.assertCurrent();
+  const file=files[index],ext=flMediaExtension(file.name),bytes=await file.arrayBuffer(),sha256=await sha256Hex(bytes),seconds=await audioFileSeconds(bytes.slice(0),projectId,sha256);context.assertCurrent();
   const media=await publishFlMedia({apiFetch,projectId,file,sha256,ext});context.assertCurrent();if(media.state!=='stored')unfetchable++;
   if(!flDropLive(row))throw new Error('FL Studio’s live room disconnected. Drop the file again.');
   context.beginWrite();
@@ -4557,7 +4727,7 @@ Object.assign(window.vegetableStudio,{rackSampleUpload,samplePlacement,patternLe
 // PROTOCOL_DAW_MIRROR.md: with a desktop member's FL Studio in the project's live room, this page hears it (WebRTC data
 // channel), follows its view, shows its plug-in windows, plays notes and records into it. Mozart otherwise.
 var flLive=null;
-try{flLive=installFlLive({getProjectId:()=>engine.projectId,getPairedAudioKeys:()=>flAudioTracked.synced&&flAudioTracked.projectId===engine.projectId?new Set([...[...flAudioTracked.map.values()].map(entry=>entry.key),...flServerPairedKeys()]):null,getRoom:()=>freestyleHost()?.dawRoom,getRawProject:()=>project?.cloud?.rawProject,isFlProject:()=>project?.cloud?.rawProject?.dawView?.daw==='fl',$,esc,menu,toast,fail,textDialog,uid,getBarWidth:()=>barWidth,getBeatsPerBar:()=>project?.beatsPerBar||4,getSnapBeats:()=>+$('#snap').value||0,getPlayheadBeat:()=>automationPlayheadBeat(),canEdit:()=>!!engine.ready,openEffectWindow:(track,slot)=>{if(!mirrorUi?.openEffect?.(track,slot))toast('The plug-in window opens when FL Studio is mirrored in this session.');},onRoomChange:()=>{syncPlaylistTrackLeds();try{flRoomSoloChanged();}catch{}try{flCursors?.sync();}catch{}if(flLive?.mixerTrack(currentMixerRow())!=null)renderEffects();},log:(name,data)=>{try{clientLog(String(name),data instanceof Error?{error:String(data.message)}:data||{});}catch{}}});flLive.sync();}catch(error){console.warn('[fl-live] unavailable:',error?.message||error);}
+try{flLive=installFlLive({getHost:freestyleHost,getBpm:()=>Number(project.bpm)||120,getProjectId:()=>engine.projectId,getPairedAudioKeys:()=>flAudioTracked.synced&&flAudioTracked.projectId===engine.projectId?new Set([...[...flAudioTracked.map.values()].map(entry=>entry.key),...flServerPairedKeys()]):null,getRoom:()=>freestyleHost()?.dawRoom,getRawProject:()=>project?.cloud?.rawProject,isFlProject:()=>project?.cloud?.rawProject?.dawView?.daw==='fl',$,esc,menu,toast,fail,textDialog,uid,getBarWidth:()=>barWidth,getBeatsPerBar:()=>project?.beatsPerBar||4,getSnapBeats:()=>+$('#snap').value||0,getPlayheadBeat:()=>automationPlayheadBeat(),canEdit:()=>!!engine.ready,openEffectWindow:(track,slot)=>{if(!mirrorUi?.openEffect?.(track,slot))toast('The plug-in window opens when FL Studio is mirrored in this session.');},onRoomChange:()=>{syncPlaylistTrackLeds();syncNativePlaybackMode();try{flRoomSoloChanged();}catch{}try{flCursors?.sync();}catch{}if(flLive?.mixerTrack(currentMixerRow())!=null)renderEffects();},log:(name,data)=>{try{clientLog(String(name),data instanceof Error?{error:String(data.message)}:data||{});}catch{}}});flLive.sync();}catch(error){console.warn('[fl-live] unavailable:',error?.message||error);}
 // Cursor dots: where this page points goes to the session's other members as an FL window position, and theirs are
 // drawn over the Playlist, Piano roll, Channel Rack and Mixer (fl-cursors.js).
 var flCursors=null;
@@ -4576,7 +4746,7 @@ let flAudioTracked={projectId:null,map:new Map()},flAudioTimer=null;const flAudi
 function flSavedAudioClips(){
  const raw=project?.cloud?.rawProject;if(!raw||!Array.isArray(raw.clips)||!Array.isArray(raw.lanes))return null;
  const lanes=new Map(raw.lanes.map(lane=>[lane.id,lane])),rows=new Map((project.audioClips||[]).map(clip=>[clip.cloudId,clip.track]));
- return raw.clips.map(clip=>{const channel=lanes.get(clip.laneId)?.dawRef?.channel,row=rows.get(clip.id);return{id:clip.id,channel,track:Number.isSafeInteger(row)?row+1:null,startMs:clip.startMs,durationSec:clip.durationSec,offsetSec:clip.audioOffsetSec??0,muted:clip.clipMuted===true};});
+ return flSliceRows(raw,raw.clips).map(clip=>{const channel=clip.dawRef?.channel??lanes.get(clip.laneId)?.dawRef?.channel,row=rows.get(clip.id);return{id:clip.id,channel,track:Number.isSafeInteger(row)?row+1:null,startMs:clip.startMs,durationSec:clip.durationSec,offsetSec:clip.audioOffsetSec??clip.effects?.timing?.audioOffsetSec??0,muted:clip.clipMuted===true};});
 }
 // The room keys of the clips Freestyle paired itself (`dawRef.key`), and the same keys as the room has them now.
 function flServerPairedKeys(){
@@ -4607,8 +4777,27 @@ function flMovePairedClips(results,moved){
   if(engine.session.projectFlClipRefs(moves)&&engine.project!==engine.session.project&&!engine.pending&&!engine.inFlight)engine.accept(engine.session.project);
  }catch(error){clientLog('fl-audio-clip-track-move-failed',{code:error?.code??null});toast(error?.message||'FL Studio’s live room did not take the move.');}
 }
+// A receipt creates a cloud child, but does not necessarily pair it with
+// FL. Send both windows together before ordinary trim reconciliation.
+function flPublishSlice(plan){
+ if(!flLive?.active||!flLive.room.joined||!flLive.room.canSend||engine.projectId!==project.cloud?.projectId)return;
+ const clips=project.cloud.rawProject?.clips;
+ if(!Array.isArray(clips))return;
+ const parent=clips.find(c=>c.id===plan.clipId),child=clips.find(c=>c.id===plan.childId);
+ if(!parent||!child||parent.laneId!==child.laneId)return;
+ const reference=parent.dawRef||(flAudioTracked.projectId===engine.projectId&&flAudioTracked.map.get(plan.clipId));
+ const key=reference?.key;
+ if(!key)return;
+ try{
+  const room=flLive.state();
+  if(room[key]?.a!==reference.channel)throw new Error('FL clip channel changed.');
+  const ops=flSliceOps(room,key,plan,child,project.bpm);
+  if(ops.length)flLive.send(ops);
+  flQueueAudioClips();
+ }catch(error){clientLog('fl-slice-failed',{error:String(error.message).slice(0,160)});toast('Slice saved in Freestyle. Check both halves in FL Studio.');}
+}
 function flSyncAudioClips(){
- flAudioTimer=null;if(!flLive?.active||!flLive.room.joined||!engine.projectId||project?.cloud?.projectId!==engine.projectId)return;if(engine.pending||engine.inFlight||engine.interacting||engine.applying||engine.loading){flQueueAudioClips();return;}
+ flAudioTimer=null;if(!flLive?.active||!flLive.room.joined||!engine.projectId||project?.cloud?.projectId!==engine.projectId)return;if(audioSliceBusy()||engine.pending||engine.inFlight||engine.interacting||engine.applying||engine.loading){flQueueAudioClips();return;}
  if(flFollowPairedClips())return; // the project was drawn again, which queues this once more
  const clips=flSavedAudioClips();if(!clips)return;if(flAudioTracked.projectId!==engine.projectId)flAudioTracked={projectId:engine.projectId,map:new Map()};
  const result=flAudioClipSync(flLive.state(),flAudioTracked.map,clips,{bpm:Number(project.bpm)||120}),firstSync=!flAudioTracked.synced,pairsBefore=flAudioTracked.map.size;flAudioTracked.map=result.tracked;flAudioTracked.synced=true;if(firstSync||pairsBefore!==result.tracked.size)try{flLive.paintAutomation();}catch{}

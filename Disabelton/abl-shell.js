@@ -203,7 +203,7 @@ export function installAblShell(api){
  // ── Position display (bars.beats.sixteenths, live during playback)
  const timeValue=$('#time-value'),position=$('#abl-position');
  function currentClockBeat(){let beat=null;try{beat=Number(api.clock?.()?.beat);}catch{}return Number.isFinite(beat)&&beat>=0?beat:null;}
- const heldStopBeat=()=>{if(state.heldStopBeat==null)return null;let active=false;try{active=!!api.transportActive?.();}catch{}return active?null:state.heldStopBeat;};
+ const heldStopBeat=()=>{if(state.heldStopBeat==null||api.getLive?.()?.connected)return null;let active=false;try{active=!!api.transportActive?.();}catch{}return active?null:state.heldStopBeat;};
  // QA r14: a running count-in wins over the held stop point (the warm path showed a stale 13.3.3 for the whole count-in).
  const countingIn=()=>/^-\d+\.\d+\.\d+$/.test(String(timeValue?.textContent||'').trim());
  function paintPosition(){if(position){const held=countingIn()?null:heldStopBeat();let next=held!=null?beatsToLive(held):livePosition(timeValue?.textContent);/* Owner bug 7: Live's Arrangement Position never goes blank. While the engine clock is unknown (project loading, a save in flight) the display keeps the last position (1. 1. 1 before the first one). */if(next==='-. -. -')next=/\d/.test(position.textContent)?position.textContent:'1. 1. 1';if(position.textContent!==next)position.textContent=next;}try{followStep();}catch{}paintSignature();paintLoopBoxes();paintDraw();
@@ -225,6 +225,9 @@ export function installAblShell(api){
   const px=beat/4*(Number(api.barWidth?.())||30);heldLine.style.transform=`translate3d(${px}px,0,0)`;heldLine.dataset.beat=String(beat);
  }
  function holdStop(){
+  // Native Live reports its own final tick after the stop reaches the host.
+  // Holding the pre-click estimate here also masks subsequent native seeks.
+  if(api.getLive?.()?.connected){releaseHold();return;}
   const beat=currentClockBeat();state.heldStopBeat=beat;clearTimeout(heldTimer);if(beat==null)return;
   let tries=0;const settle=()=>{paintPosition();paintHeldPlayhead();let active=false;try{active=!!api.transportActive?.();}catch{}if(active&&++tries<200)heldTimer=setTimeout(settle,50);};heldTimer=setTimeout(settle,0);
  }
@@ -261,8 +264,16 @@ export function installAblShell(api){
  // scroll or an edit gesture pauses following until the playhead is visible again, as Live does.
  const follow=$('#abl-follow');
  let followOn=true;try{followOn=globalThis.localStorage?.getItem('disabelton:abl:follow')!=='0';}catch{}
- function paintFollow(){if(!follow)return;follow.setAttribute('aria-pressed',String(followOn));follow.classList.toggle('lit',followOn);}
- function toggleFollow(force){followOn=typeof force==='boolean'?force:!followOn;try{globalThis.localStorage?.setItem('disabelton:abl:follow',followOn?'1':'0');}catch{}paintFollow();followPaused=false;toast(followOn?'Follow on':'Follow off');}
+ function follows(){const live=api.getLive?.();return live?.connected?!!live.state()['al/view']?.follow:followOn;}
+ function paintFollow(){if(!follow)return;const on=follows();follow.setAttribute('aria-pressed',String(on));follow.classList.toggle('lit',on);}
+ function toggleFollow(force){
+  const live=api.getLive?.();
+  if(live?.connected){
+   const view=live.state()['al/view'],next=typeof force==='boolean'?force:!view?.follow;
+   if(!view||!live.canEdit||!live.sendOps([['al/view',{...view,follow:next}]]))toast('Unable to change Follow in Live.');
+   return;
+  }
+  followOn=typeof force==='boolean'?force:!followOn;try{globalThis.localStorage?.setItem('disabelton:abl:follow',followOn?'1':'0');}catch{}paintFollow();followPaused=false;toast(followOn?'Follow on':'Follow off');}
  let followPaused=false,followFrame=null,followScrolling=false;
  function followStep(){
   followFrame=null;let active=false;try{active=!!api.transportActive?.();}catch{}
@@ -734,7 +745,7 @@ export function installAblShell(api){
      mapped onto the existing actions. */
   Playback:()=>{let active=false;try{active=!!api.transportActive?.();}catch{}const cycle=findItem(pick('Navigate'),'Cycle'),metronome=findItem(pick('Record'),'Metronome Click'),noSetting='Freestyle has no setting for this.';
    return compact([{label:active?'Stop':'Play',shortcut:'Space',run:()=>$(active?'#stop':'#play')?.click()},{label:'Continue Playback',shortcut:'⇧Space',run:safe(()=>commands['continue-play']?.())},{label:'Play From Insert Marker',shortcut:'⌥Space',run:()=>commands['play-from-marker']()},{label:'Return Play Position to 1.1.1',shortcut:'',run:safe(()=>api.goToStart?.()),title:'Also the Home key'},{label:'Move Insert Marker To Playhead',shortcut:'⇧⌘Space',run:()=>commands['marker-to-playhead']()},
-    sub('Options',[{label:'Follow',shortcut:'⌥⇧F',checked:followOn,run:()=>toggleFollow()},off('Start Transport With Record','',noSetting),off('Start Transport With Tap Tempo','',noSetting),off('Link Start Stop Sync','','Link is not available on Freestyle.')]),null,
+    sub('Options',[{label:'Follow',shortcut:'⌥⇧F',checked:follows(),run:()=>toggleFollow()},off('Start Transport With Record','',noSetting),off('Start Transport With Tap Tempo','',noSetting),off('Link Start Stop Sync','','Link is not available on Freestyle.')]),null,
     {label:'Record to Arrangement',shortcut:'F9',run:()=>$('#record')?.click()},off('Arm Recording to Arrangement','⇧F9','Press F9 to record: Freestyle has no separate arrangement-record arm.'),off('Record to Session','⇧⌘F9','Freestyle has no Session clip slots to record into.'),null,
     metronome?relabel(metronome,'Metronome','O'):{label:'Metronome',shortcut:'O',run:()=>$('#metronome')?.click()},off('Hear Metronome Only While Recording','',noSetting),null,
     off('Back to Arrangement','F10','There is no Session playback to override the Arrangement.'),
@@ -833,7 +844,7 @@ export function installAblShell(api){
   'loop-selection':safe(()=>{const clips=selectedClips();if(!clips.length)return toast('Loop Selection: select clips first (⌘L).');return api.setLocators(Math.min(...clips.map(clip=>clip.start)),Math.max(...clips.map(clip=>clip.start+clip.length)));}),
   'export-audio':safe(()=>api.bounce()),
   'group-tracks':()=>toast('Group Tracks: Freestyle has no track groups.'),'consolidate':()=>toast('Consolidate: Freestyle has no consolidate (render-in-place) operation.'),
-  split:safe(action=>action?.scope==='clip'?toast('Split notes: use the Clip View tools.'):!selectedClips().length&&Number.isInteger(state.selectedTrack)&&ops?splitSelectedTrack(state.selectedTrack):logic?.splitAtPlayhead?.()),
+  split:safe(action=>api.splitNative?.()?true:action?.scope==='clip'?toast('Split notes: use the Clip View tools.'):!selectedClips().length&&Number.isInteger(state.selectedTrack)&&ops?splitSelectedTrack(state.selectedTrack):logic?.splitAtPlayhead?.()),
   /* Live track Cut / Copy / Paste (track header focus, or the track menu): Studio Pro's Cut track / Copy track / Paste. */
   'track-cut':safe(row=>{const track=Number.isInteger(row)?row:state.selectedTrack;if(!Number.isInteger(track)||!ops)return toast('Cut: select a track first.');const gate=ops.cutAvailability(track);if(!gate.enabled)return toast(gate.reason);return ops.cutTrack(track).then(clip=>{toast(`Cut track “${clip.name}”. Paste (⌘V) puts it back below the selected track.`);return clip;});}),
   'track-copy':safe(row=>{const track=Number.isInteger(row)?row:state.selectedTrack;if(!Number.isInteger(track)||!ops)return toast('Copy: select a track first.');const gate=ops.copyAvailability(track);if(!gate.enabled)return toast(gate.reason);const clip=ops.copyTrack(track);toast(`Copied track “${clip.name}”.`);return clip;}),
@@ -994,6 +1005,6 @@ export function installAblShell(api){
  }
 
  paintPosition();decorateArrangement();
- return{state,layout,commands,trackOps:ops,mainActivator:api.mainActivator||null,openColorPicker,closeColorPicker,openSaveVersion,splitSelectedTrack,handlers,insertMarker:()=>api.insertMarkerBeat?.()??null,selectTrack,openClip,clipMenu,trackMenu,trackMenuItems,emptyLaneMenu,renderSession:renderSessionNow,openHelp,setGrid,
+ return{state,layout,commands,paintFollow,trackOps:ops,mainActivator:api.mainActivator||null,openColorPicker,closeColorPicker,openSaveVersion,splitSelectedTrack,handlers,insertMarker:()=>api.insertMarkerBeat?.()??null,selectTrack,openClip,clipMenu,trackMenu,trackMenuItems,emptyLaneMenu,renderSession:renderSessionNow,openHelp,setGrid,
   destroy(){for(const dispose of disposers.splice(0))try{dispose();}catch{}}};
 }

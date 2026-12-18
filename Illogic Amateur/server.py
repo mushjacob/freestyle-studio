@@ -561,7 +561,7 @@ class FreestyleClient:
 
     def _status(self):
         connected = bool(self.environment_token or self.data.get("access_token"))
-        return {"connected": connected, "provider": "Freestyle", "authRequired": not connected,
+        return {"connected": connected, "provider": "Freestyle", "authRequired": not connected, "freestyleOrigin": BASE,
                 "scopes": self.data.get("scope", "").split(), "toolsCount": len(self.live_tools or self.documented_tools),
                 "requiresPro": True, "authUrl": "/api/auth/start",
                 "studioApi": {"available": (self.root / "docs/studio-api-operations.json").exists(),
