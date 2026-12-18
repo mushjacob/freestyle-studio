@@ -1,3 +1,4 @@
+import {paintLogicWave} from './logic-live-wave.js';
 import {freestyleHost} from './freestyle-host-transport.js';
 import {bindNativeAudioDrop} from './native-audio-drop.js';
 import {nativePiano} from './logic-native-piano.js';
@@ -305,6 +306,7 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
    };
   };
   row.grid.append(el);row.regions.set(key,{value,el});
+  if(value.k==='a')paintLogicWave(el,value,ppq,freestyleHost());
  }
  function update(){
   frame=0;

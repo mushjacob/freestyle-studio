@@ -219,7 +219,9 @@ body.logic-native .logic-titlebar .mirror-chip{max-width:clamp(96px,14vw,270px)!
 #logic-native-lanes .logic-track-pan{touch-action:none}
 #logic-native-lanes .logic-live-region{position:absolute;top:1px;bottom:1px;border-radius:4px;min-width:2px;overflow:hidden;background:#469c37;color:white;cursor:grab;box-shadow:inset 0 0 0 1px #ffffff24;user-select:none;touch-action:none}
 #logic-native-lanes .logic-live-region[data-kind=p]{background:#c47a1b}
-#logic-native-lanes .logic-live-region[data-kind=a]{background:#058a7e}
+#logic-native-lanes .logic-live-region[data-kind=a]{background:#009b71}
+#logic-native-lanes .logic-live-region[data-kind=a] strong{background:#b8f6df;color:#123e32}
+#logic-native-lanes .logic-live-region[data-kind=a]:not(:hover) [data-trim]{opacity:0}
 #logic-native-lanes .logic-live-region.is-muted{opacity:.5}
 #logic-native-lanes .logic-live-region strong{display:block;padding:2px 4px;font:500 12px var(--lg-font);white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #logic-native-lanes .logic-live-region canvas{display:block;width:100%;height:calc(100% - 19px);pointer-events:none}
