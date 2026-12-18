@@ -1,5 +1,8 @@
+import {installDawCursors} from './live-daw-cursors.js';
 /** Common Live/Logic binding. MirrorController owns transport, ICE negotiation,
  * clock smoothing, stream fallback, note releases and output mute handover. */
+import {installDesktopCall} from './desktop-call.js';
+import {desktopDawKind} from './daw-mirror.js';
 import {MirrorController,mirrorChipText,mirrorChipTitle} from './mirror-controller.js';
 
 export function installLiveDaw({host,monitor,viewId,roomDaw,getProjectId,onPosition=()=>{},onNotice=()=>{},
@@ -17,6 +20,9 @@ export function installLiveDaw({host,monitor,viewId,roomDaw,getProjectId,onPosit
   chip.setAttribute('aria-live','polite');chip.onclick=()=>prime();
   anchor.parentNode.insertBefore(chip,anchor);
  }
+ const call=room&&installDesktopCall({room,anchor,doc,desktop:desktopDawKind,toast:onNotice});
+ const cursors=installDawCursors({doc,room,roomDaw,active:current});
+ off.push(()=>cursors?.dispose());
  function current(){
   if(!controller||disposed||!project||!shown)return false;
   const id=host?.getProjectId?.();
@@ -32,6 +38,8 @@ export function installLiveDaw({host,monitor,viewId,roomDaw,getProjectId,onPosit
   onChange(current()?status:{state:'none'});
  }
  function reset(){
+  cursors?.clear();
+  call?.leave();
   const previous=controller;controller=null;project='';
   offOps?.();offOps=null;previous?.stop();paint();
  }
@@ -72,7 +80,7 @@ export function installLiveDaw({host,monitor,viewId,roomDaw,getProjectId,onPosit
   if(host?.on)try{off.push(host.on(event,cb));}catch{}
  }
  subscribe('view',id=>{
-  shown=id===viewId;controller?.setShown(shown);
+  shown=id===viewId;if(!shown)cursors?.clear();if(!shown)call?.leave();controller?.setShown(shown);
   if(shown){syncProject();if(current())onOps([],{reset:true});}paint();
  });
  subscribe('audio:muted',event=>{

@@ -61,7 +61,20 @@ export function createAblLayout({document:doc=globalThis.document}={}){
   let changed=false;for(const [key,value]of Object.entries(patch))if(state[key]!==value){state[key]=value;changed=true;store.set(key,value);}
   paint();if(changed)emit(reason);return changed;
  }
+ let cloudDetailHeight=null;
  const api={
+  // Fit native devices into the lower fifth of the workspace on first attach.
+  // Keep the cloud workspace's preferred height and allow manual resizing.
+  setLiveSet(active){
+   if(active&&cloudDetailHeight===null){
+    cloudDetailHeight=state.detailHeight;
+    const height=$('#desktop')?.clientHeight;
+    if(height)state.detailHeight=Math.min(state.detailHeight,Math.max(DETAIL_MIN,Math.round(height*.22)));
+   }else if(!active&&cloudDetailHeight!==null){
+    state.detailHeight=cloudDetailHeight;cloudDetailHeight=null;
+   }
+   paint();
+  },
   /** Show the Detail View with the Clip View or Device View in front. */
   showDetail(kind){if(!KINDS.includes(kind))throw new TypeError(`Detail kind must be 'clip' or 'device' (got ${kind}).`);update({detailVisible:true,detailKind:kind},'detail');return kind;},
   /** ⇧Tab: swap Clip View / Device View (opens the Detail View when hidden). */
@@ -90,7 +103,7 @@ export function createAblLayout({document:doc=globalThis.document}={}){
   splitter.addEventListener('pointerdown',event=>{
    if(event.button!==0)return;event.preventDefault();const startY=event.clientY,startHeight=state.detailHeight;splitter.setPointerCapture?.(event.pointerId);doc.body.classList.add('abl-resizing-detail');
    const move=next=>{const value=clampNumber(startHeight+(startY-next.clientY),DETAIL_MIN,maxDetailHeight(),startHeight);state.detailHeight=Math.round(value);paint();};
-   const end=cancel=>{splitter.removeEventListener('pointermove',move);splitter.removeEventListener('pointerup',up);splitter.removeEventListener('pointercancel',abort);doc.removeEventListener('keydown',key,true);doc.body.classList.remove('abl-resizing-detail');if(cancel){state.detailHeight=startHeight;paint();return;}store.set('detailHeight',state.detailHeight);emit('detail-height');};
+   const end=cancel=>{splitter.removeEventListener('pointermove',move);splitter.removeEventListener('pointerup',up);splitter.removeEventListener('pointercancel',abort);doc.removeEventListener('keydown',key,true);doc.body.classList.remove('abl-resizing-detail');if(cancel){state.detailHeight=startHeight;paint();return;}if(cloudDetailHeight===null)store.set('detailHeight',state.detailHeight);emit('detail-height');};
    const up=()=>end(false),abort=()=>end(true),key=next=>{if(next.key==='Escape'){next.preventDefault();next.stopPropagation();end(true);}};
    splitter.addEventListener('pointermove',move);splitter.addEventListener('pointerup',up);splitter.addEventListener('pointercancel',abort);doc.addEventListener('keydown',key,true);
   });

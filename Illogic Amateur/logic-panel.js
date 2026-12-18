@@ -1,3 +1,5 @@
+import {freestyleHost} from './freestyle-host-transport.js';
+import {bindNativeAudioDrop,pickNativeAudio} from './native-audio-drop.js';
 // LogicSDKSidecar identifies tracks by room key. Never infer a destination from a
 // cloud lane number, display name, or the order in which tracks arrived.
 export function logicTracks(state){
@@ -75,7 +77,9 @@ export function logicPanel({getLive,anchor,notice}){
  const expanded=new Set();
  let bound=null,picture=null,editable=false,editing=false;
  function show(open){
+  const changed=panel.hidden===open;
   panel.hidden=!open;toggle.setAttribute('aria-expanded',String(open));
+  if(changed)window.dispatchEvent(new Event('logic-inspector-changed'));
   if(open)refresh();
  }
  toggle.onclick=()=>show(panel.hidden);close.onclick=()=>show(false);
@@ -105,8 +109,8 @@ export function logicPanel({getLive,anchor,notice}){
    }
    return true;
   }
-  for(const {name,mix,regions,effects} of tracks){
-   const strip=make(content,'article');
+  for(const {id,name,mix,regions,effects} of tracks){
+   const strip=make(content,'article');strip.setAttribute('data-track-id',id);
    make(strip,'strong',name);
    const controls=make(strip,'div');
    for(const {key,field,value} of mix){
@@ -119,6 +123,12 @@ export function logicPanel({getLive,anchor,notice}){
      input.type='range';input.min=field==='pan'?'-1':'0';input.max='1';input.step='.001';input.value=value;
      input.oninput=()=>send(key,Number(input.value));
     }
+   }
+   if(state['lg/tk/'+id]?.k==='audio'){
+    const options={getLive,trackId:id,daw:'logic',getHost:freestyleHost,beatAt:()=>getLive().positionAt()?.beat??0,notice};
+    bindNativeAudioDrop(strip,options);
+    const add=make(controls,'button','Add audio at playhead');
+    add.disabled=!editable;add.onclick=()=>pickNativeAudio(options);
    }
    for(const fx of effects){
     const state=fx.value.legacy?fx.value:fx.value.state;
@@ -193,5 +203,8 @@ export function logicPanel({getLive,anchor,notice}){
   }
   content.scrollTop=scroll;content.scrollLeft=left;
  }
- return {refresh};
+ return {refresh,get open(){return !panel.hidden;},close(){show(false);},focus(id){
+  show(true);const target=Array.from(content.children).find(strip=>strip.dataset.trackId===id);
+  if(target)content.scrollTop=target.offsetTop-content.offsetTop;
+ }};
 }

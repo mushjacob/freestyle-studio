@@ -65,7 +65,7 @@ test('monitor is restored at the existing volume when mirror audio ends',()=>{
 
 test('inspector sends native control keys and clears the controls on disconnect',t=>{
  class Node extends EventTarget{
-  children=[];attrs={};
+  children=[];attrs={};dataset={};
   append(node){this.children.push(node);}
   before(node){this.sibling=node;}
   replaceChildren(){this.children=[];}
