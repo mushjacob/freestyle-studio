@@ -1,3 +1,4 @@
+import {watchNumber,reflectNumber} from './abl-number-edit.js';
 import {cacheUploadedWave,paintLiveWave} from './abl-live-wave.js';
 import {freestyleHost} from './freestyle-host-transport.js';
 import {bindNativeAudioDrop,pickNativeAudio} from './native-audio-drop.js';
@@ -99,7 +100,7 @@ export function installLiveSet({getLive,layout,notice}){
    node=button('als-switch',label,()=>write(key,getLive().state()[key]?0:1));parent.append(node);
   }else{
    const box=el('label','als-field',label);node=el('input','als-input');
-   if(min===null){node.type='number';node.step='any';}
+   if(min===null){node.type='number';node.step='any';watchNumber(node,refresh);}
    else{node.type='range';node.min=min;node.max=max;node.step='.001';}
    node[node.type==='range'?'oninput':'onchange']=()=>{if(Number.isFinite(node.valueAsNumber))write(key,node.valueAsNumber);};
    box.append(node);parent.append(box);
@@ -305,7 +306,7 @@ export function installLiveSet({getLive,layout,notice}){
   for(const {node,key,initial,label} of fields){
    const value=state[key]??initial;node.disabled=!live.canEdit;node.title=label+' · '+value;
    if(node.tagName==='BUTTON')node.setAttribute('aria-pressed',String(!!value));
-   else if(document.activeElement!==node||node.type==='range')node.value=value;
+   else reflectNumber(node,value);
   }
   tick(live.positionAt());
  }
