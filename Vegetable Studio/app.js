@@ -4905,7 +4905,23 @@ try{
  mirrorUi=installMirrorUi({isFlRoomLive:flRoomActive,onFollowChange:queueFlSelection,host:freestyleHost(),monitor:engine.monitor,getProject:()=>project,getProjectId:()=>{/* the host's project too: a project that failed to load (e.g. an empty FL project) can still be heard */let hosted='';try{hosted=String(freestyleHost()?.getProjectId?.()||'');}catch{}return engine.projectId||project?.cloud?.projectId||hosted;},
   anchor:$('.second-row .session-status'),dialog,decorate:(d,options)=>decoratePluginWindow(d,options),toast,playlistElement:$('#arrangement-scroll'),recordButton:$('#record'),
   setStatus:text=>{$('#status-message').textContent=text;$('#hint').textContent=text;},
-  onPosition:pos=>{lastTickKey='';if(pos?.restoreCursor&&pos.ppq>0){rulerScrubBeat=null;editCursorBeat=Math.max(0,pos.tick/pos.ppq);}if(pos?.playing)startTransportFrames();else{if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;updateTick(mirrorUi?.positionAt(performance.now())||engine.positionAt());}},
+  onPosition:pos=>{
+   lastTickKey='';
+   // When FL stops, the counter and the solid Playlist marker both use the
+   // edit cursor. Adopt the native stop/seek tick, including on first join.
+   // A ruler drag owns that cursor until release. Don't seek back to FL here.
+   if(pos?.restoreCursor)rulerScrubBeat=null;
+   if((pos?.restoreCursor||(!pos?.playing&&rulerScrubBeat===null&&mirrorUi?.drivesPlayhead))&&
+      Number.isFinite(pos?.tick)&&Number.isFinite(pos.ppq)&&pos.ppq>0){
+    editCursorBeat=Math.max(0,pos.tick/pos.ppq);
+   }
+   if(pos?.playing)startTransportFrames();
+   else{
+    if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);
+    playheadFrame=null;
+    updateTick(mirrorUi?.positionAt(performance.now())||engine.positionAt());
+   }
+  },
   applyFollow:plan=>{
    if(engine.loading||engine.interacting||windows.dragging||workspaceBusy())return;
    // A mirror layout can predate a newer selection on the room channel.
