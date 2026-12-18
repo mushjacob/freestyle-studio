@@ -1,3 +1,4 @@
+import {startBrowserTake,stopBrowserTake} from './browser-take.js';
 import {bindRoomRack} from './fl-rack-room.js';
 import './freestyle-standalone-host.js';
 import {buildHistoryRows,historyTitle,stepsToTarget} from './history-panel.js';
@@ -3498,6 +3499,7 @@ async function finishRecordingForStop(){
  if(context||engine.recorder.recording){const capture=toggleRecord({transportStop:true}),saving=context?.stopPromise;await capture;if(saving)await saving;if(engine.recorder.recording||engine.recordingContext)throw new Error('Finish saving the microphone take before changing playback mode.');}
 }
 function stop(){
+ stopBrowserTake();
  if(noteRec?.mirror)finishMirrorNotes();
  const mirror=mirrorUi?.controller;
  if(mirror?.connected){
@@ -3736,6 +3738,29 @@ function commitRecordedNotes(taken){
 }
 function noteRecordTap(startVoice){return(current,pitch,velocity)=>{const voice=startVoice(current,pitch,velocity),session=noteRec;if(!session||current?.id!==session.channelId)return voice;if(session.mirror&&(!voice?.mirror||!session.mirror.positionAt()?.playing))return voice;const beat=noteRecordBeat();if(beat===null||!session.recorder.noteOn(pitch,velocity,beat))return voice;let released=false;return{...voice,ready:voice.ready,release(){if(!released){released=true;if(noteRec===session)session.recorder.noteOff(pitch,noteRecordBeat());}return voice.release();}};};}
 async function toggleRecord({transportStop=false,punchStop=null}={}){
+ if(stopBrowserTake())return;
+ if(noteRec?.mirror){finishMirrorNotes();return;}
+ const host=mirrorUi?.controller;
+ if(!transportStop&&!punchStop&&host?.connected&&!host.recording&&!engine.recordingContext&&!engine.recorder.recording){
+  if(!recordFilter().audio&&recordFilter().notes)return armMirrorNotes();
+  if(!host.canRecord&&host.shown&&!host.viewer&&recordFilter().audio&&flDropLive(0)){
+   return startBrowserTake({notice:toast,prepare(){
+    const projectId=engine.projectId;
+    function assertCurrent(){
+     if(projectId!==engine.projectId||host!==mirrorUi?.controller||!host.connected||!flDropLive(0))throw Error('FL session changed.');
+    }
+    return ()=>{
+     assertCurrent();
+     const beat=host.positionAt()?.beat;
+     if(!Number.isFinite(beat))throw Error('Wait for FL Studio’s playhead.');
+     const used=new Set(Object.keys(flLive.state()).filter(k=>k.startsWith('pl/')).map(k=>+k.split('/')[1]));
+     let row=0;while(used.has(row+1))row++;
+     if(!flDropLive(row))throw Error('No empty FL Playlist track.');
+     return file=>{assertCurrent();return flDropAudioFiles([file],{assertCurrent,beginWrite:assertCurrent},row,beat);};
+    };
+   }});
+  }
+ }
  // DAW mirror (section 8): Record while hearing a desktop member's FL records into their FL.
  if(!transportStop&&(modeSwitchPending||stopRequest))return toast('Wait for playback to stop before recording.');
  if(!transportStop&&!punchStop&&!engine.recordingContext&&!engine.recorder.recording&&mirrorUi?.toggleRecord())return;
