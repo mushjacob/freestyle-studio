@@ -284,3 +284,5 @@ body:not(.logic-native) .native-roll,body.logic-native #piano :is(.logic-piano-b
 #logic-native-mixer .output-strip .native-strip-name{background:#9055a9}
 #logic-native-mixer button:disabled:not(.native-strip-name){opacity:.5;cursor:default}
 body.logic-native #rack>.logic-step-header,body.logic-native #playlist>.logic-local-bar :is(#new-track,.logic-local-menus,.logic-drag,#logic-left-tool,#logic-cmd-tool){display:none!important}
+#rack #logic-native-steps .native-step-line span button{float:right;min-width:20px!important;margin-right:3px;background:#464646!important;color:white;font:11px var(--lg-font)!important;line-height:20px!important}
+#rack #logic-native-steps .native-step-line span button[aria-pressed=true]{background:#f7c14e!important;color:#202020}

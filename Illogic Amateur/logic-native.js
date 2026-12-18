@@ -68,8 +68,15 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
   const patterns=tracks.flatMap(t=>t.regions.filter(r=>r.value.k==='p'&&Array.isArray(r.value.steps)));
   const pattern=patterns.find(r=>r.key===selectedPattern)||patterns[0];
   const children=tracks.filter(t=>t.parent===pattern?.value.tr&&t.parent);
-  const names=JSON.stringify([editable,...children.map(t=>t.name)]);
-  if(pending&&pending.base!==pattern?.value)pending=null;
+  const names=JSON.stringify([editable,...children.map(t=>[t.id,t.name,valueOf(t.id,'mute'),valueOf(t.id,'solo')])]);
+  // Ignore an intermediate echo of our own clicks while a newer grid is
+  // still in flight. Any other desktop grid takes precedence.
+  function projected(key,value){
+   if(pending&&pending.key===key&&pending.echoes.has(JSON.stringify(value?.steps)))return {...value,steps:pending.steps};
+   pending=null;
+   return value;
+  }
+  const displayed=projected(pattern?.key,pattern?.value);
   if(previousPattern===pattern?.value&&previousNames===names)return;
   previousPattern=pattern?.value;previousNames=names;
   const scroll=steps.scrollTop;steps.replaceChildren();
@@ -77,23 +84,41 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
   heading.textContent=pattern?.value.n||(!pattern?'Select a pattern region in Logic Pro.':'Pattern');
   steps.append(heading);if(!pattern)return;
   const {key,value}=pattern;
-  value.steps.slice(0,128).forEach((bits,i)=>{
+  displayed.steps.slice(0,128).forEach((bits,i)=>{
    if(typeof bits!=='string'||!/^[01]{1,128}$/.test(bits))return;
    const row=document.createElement('div'),name=value.stepNames?.[i]||children[i]?.name?.split(' - ')[0]||'Row '+(i+1);
    row.className='native-step-line';
    const hue=/kick|bass/i.test(name)?317:/hat|ride|crash/i.test(name)?178:/snare|rim|clap/i.test(name)?35:231;
    row.style.setProperty('--row-hue',hue);
    const label=document.createElement('span');label.textContent=name;row.append(label);
+   // A sequencer assignment can be in a different order to the drum stack.
+   // Expose child channel controls only for an unambiguous SDK label.
+   const assignment=typeof value.stepNames?.[i]==='string'?value.stepNames[i].trim():'';
+   const matched=assignment&&children.filter(t=>t.name===assignment||t.name.split(' - ')[0]===assignment);
+   if(matched?.length===1){
+    const id=matched[0].id;
+    for(const field of ['mute','solo']){
+     const current=valueOf(id,field);
+     if(typeof current!=='boolean')continue;
+     const button=document.createElement('button');button.type='button';button.disabled=!editable;
+     button.textContent=field==='mute'?'M':'S';
+     button.setAttribute('aria-label',field+' '+name);button.setAttribute('aria-pressed',String(current));
+     button.onclick=()=>write(id,field,!valueOf(id,field));label.append(button);
+    }
+   }
    [...bits].forEach((bit,j)=>{
     const cell=document.createElement('button');cell.type='button';
     cell.setAttribute('aria-label',name+' step '+(j+1));cell.setAttribute('aria-pressed',String(bit==='1'));
     cell.disabled=!editable;
     cell.onclick=()=>{
      const current=getLive().state()[key];
-     if(current!==value){refresh();return;}
-     const next=toggleLogicStep(pending?.base===current?pending.value:current,i,j);
+     if(current?.k!=='p'||current.tr!==value.tr){refresh();return;}
+     const base=projected(key,current),next=toggleLogicStep(base,i,j);
      if(!next||!send(key,next))return;
-     const edit=pending={base:current,value:next};
+     const echoes=pending?.echoes||new Set();
+     echoes.add(JSON.stringify(base.steps));
+     if(echoes.size>64)echoes.delete(echoes.values().next().value);
+     const edit=pending={key,echoes,steps:next.steps};
      cell.setAttribute('aria-pressed',String(next.steps[i][j]==='1'));
      setTimeout(()=>{if(pending===edit){pending=null;previousPattern=null;snapshot=null;refresh();}},1500);
     };
