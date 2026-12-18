@@ -275,39 +275,3 @@ export async function pianoRoll({box,clip,getLive,notice,scroll}){
  box.scrollTop=scroll?.top??Math.max(0,(127-focus)*pitchHeight-box.clientHeight*.55);
  box.scrollLeft=scroll?.left??Math.max(0,(clip.sm-start)*beatWidth);
 }
-
-// Session envelopes are arrays of native Live values with four Bézier
-// coefficients per point. The bridge does not expose Arrangement envelopes.
-export function sessionEnvelopes({box,clip,state,getLive,notice,oldPath}){
- const owner=getLive().controller;
- const prefix=clip.key+'/e/',paths=new Set(['vol','pan']);
- for(const key of Object.keys(state))if(key.startsWith(prefix))paths.add(key.slice(prefix.length));
- const chooser=document.createElement('select'),points=document.createElement('div');
- chooser.setAttribute('aria-label','Clip automation');box.append(chooser,points);
- for(const path of paths){
-  const option=document.createElement('option');option.value=path;option.textContent=path==='vol'?'Volume':path==='pan'?'Pan':path;chooser.append(option);
- }
- if(paths.has(oldPath))chooser.value=oldPath;
- chooser.onchange=()=>{
-  const key=prefix+chooser.value,rows=state[key]||[];
-  points.replaceChildren();if(!Array.isArray(rows))return;
-  function commit(next){
-   if(!box.isConnected||owner!==getLive().controller||!getLive().state()[clip.key])return;
-   if(JSON.stringify(getLive().state()[key]||[])!==JSON.stringify(rows))return notice('The envelope changed. Select it again.');
-   if(!getLive().sendOps([[key,next.sort((a,b)=>a[0]-b[0])]]))notice('Unable to edit this envelope.');
-  }
-  for(const [idx,row] of rows.entries()){
-   const field=document.createElement('div');field.className='als-edit';
-   for(const col of [0,1]){
-    const input=document.createElement('input');input.type='number';input.step='any';input.value=row[col];
-    input.setAttribute('aria-label',col?'Value':'Beat');
-    input.onchange=()=>{if(Number.isFinite(input.valueAsNumber))commit(rows.map((r,i)=>i===idx?r.map((v,c)=>c===col?input.valueAsNumber:v):r));};
-    field.append(input);
-   }
-   const remove=document.createElement('button');remove.textContent='−';remove.title='Delete point';remove.onclick=()=>commit(rows.filter((_,i)=>i!==idx));field.append(remove);points.append(field);
-  }
-  const add=document.createElement('button');add.textContent='+ Point';add.onclick=()=>commit([...rows,[rows.length?rows.at(-1)[0]+1:0,rows.at(-1)?.[1]??(chooser.value==='vol' ? .85 : 0),0,0,1,1]]);
-  points.append(add);
- };
- chooser.onchange();
-}
