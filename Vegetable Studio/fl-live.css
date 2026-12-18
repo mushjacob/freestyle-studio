@@ -13,10 +13,11 @@
 /* A loaded FL effect slot reads as loaded: the plug-in's name in the bright text colour, upright (empty slots stay dim italic). */
 #effect-rack .effect-slot-loaded .cloud-plugin-slot[data-fl-slot] .effect-slot-name{color:#d6dde1;font-style:normal}
 #effect-rack .effect-slot-loaded.bypassed .cloud-plugin-slot[data-fl-slot] .effect-slot-name{color:#8d989d}
-/* An audio clip FL Studio has and the project does not (a take recorded in FL): a plain named block, not editable. */
+/* An audio clip FL Studio has and the project does not (a take recorded in FL): read-only until paired. */
 #playlist .fl-take-clip{position:absolute;top:1px;height:calc(var(--lane) - 3px);background:repeating-linear-gradient(135deg,#4a5560,#4a5560 6px,#434d57 6px,#434d57 12px);border:1px dashed #8fa0ad;border-radius:2px;overflow:hidden;z-index:2;box-sizing:border-box;cursor:default}
 #playlist .fl-take-clip .fl-take-title{color:#e3e9ed;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #playlist .fl-take-clip .fl-take-note{position:absolute;left:4px;bottom:3px;font-size:9px;color:#b9c4cb;white-space:nowrap}
+#playlist .fl-take-clip .fl-take-wave{position:absolute;left:0;top:14px;width:100%;height:calc(100% - 14px);pointer-events:none}
 #playlist .fl-take-clip.muted-item{opacity:.5}
 /* Trim grips of an automation clip: the two ends of its title strip, clear of the envelope's points. */
 #playlist .fl-automation-clip .fl-automation-trim{position:absolute;top:0;height:14px;width:7px;z-index:6;cursor:ew-resize;touch-action:none}
