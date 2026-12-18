@@ -179,3 +179,25 @@ dialog.studio-dialog button.primary{background:#3d6fd8!important;border-color:#3
 .logic-lcd-cell.logic-lcd-time{width:124px;min-width:124px;box-sizing:border-box}
 #lcd-time{width:12ch;text-align:center}
 .logic-lcd-sig{min-width:44px;box-sizing:border-box}
+
+.logic-titlebar button:is(.logic-tracks-toggle,.mirror-chip){font:500 11px var(--lg-font)!important;padding:2px 7px!important;height:20px!important;border-radius:5px;white-space:nowrap}
+.logic-titlebar button:is(.logic-tracks-toggle,.mirror-chip)[hidden],#logic-live-panel[hidden]{display:none!important}
+.logic-titlebar .logic-tracks-toggle[aria-expanded=true],.logic-titlebar .mirror-chip[data-state=connected]{background:#1766ad!important;color:white!important}
+#logic-live-panel{position:fixed;top:calc(var(--logic-titlebar) + var(--logic-bar));right:12px;width:min(460px,95vw);z-index:10010;color:#eee;background:#262626;border:1px solid #141414;border-radius:8px;box-shadow:0 12px 28px #0006;font:12px var(--lg-font)}
+#logic-live-panel>div:first-child{padding:10px 14px;line-height:24px;background:#393939;border-radius:8px 8px 0 0}
+#logic-live-panel>div:first-child button{float:right}
+#logic-live-panel>div:last-child{overflow:auto;max-height:65vh}
+#logic-live-panel article,#logic-live-panel p{padding:10px 14px;border-top:1px solid #131313}
+#logic-live-panel article>div,#logic-live-panel label,#logic-live-panel fieldset>div{display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap}
+#logic-live-panel label{text-transform:capitalize}
+#logic-live-panel input{width:auto;appearance:auto;accent-color:#409af6}
+#logic-live-panel input[type=range]{width:82px}
+#logic-live-panel fieldset{border:0;margin:6px 0 0;padding:0;width:max-content}
+#logic-live-panel fieldset>div{gap:2px;flex-wrap:nowrap;margin-top:2px}
+#logic-live-panel fieldset span{width:22px;text-align:center}
+#logic-live-panel fieldset button{height:21px;width:21px;min-width:0;padding:0;border-radius:3px;border:0;background:#53203e}
+#logic-live-panel fieldset button[aria-pressed=true]{background:#e2269e}
+#logic-live-panel details{margin-top:8px}
+#logic-live-panel summary{cursor:pointer}
+#logic-live-panel details label{display:grid;grid-template-columns:1fr minmax(64px,25%) 3em}
+#logic-live-panel input:is([type=text],[type=number]){width:74px;font:inherit;color:inherit;background:#171717;padding:3px;border:1px solid #505050;border-radius:4px}
