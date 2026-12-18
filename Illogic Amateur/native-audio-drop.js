@@ -172,3 +172,16 @@ export function bindNativeAudioDrop(lane,options){
  };
  for(const name of ['dragenter','dragover','drop'])lane.addEventListener(name,receive);
 }
+
+export function prepareRecordedAudio(live,trackId,notice){
+ const options={getLive:()=>live,getHost:freestyleHostForTake,trackId,daw:'logic',beatAt:()=>live.positionAt()?.beat};
+ const owner=live.controller;
+ return ()=>{
+  if(!live.connected||owner!==live.controller)throw Error('Desktop session changed.');
+  const check=capture(options);
+  const {beat}=check();
+  if(!Number.isFinite(beat))throw Error('Wait for the desktop playhead.');
+  return file=>insert(file,check,notice);
+ };
+}
+import {freestyleHost as freestyleHostForTake} from './freestyle-host-transport.js';

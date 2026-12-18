@@ -371,6 +371,7 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
   toggleMidiTake(){return toggleLogicTake(getLive(),selected,rows.get(selected)?.grid,notice);},
   stopMidiTake(){stopLogicTake();},
   get active(){return !!session;},
+  get recordingTrack(){return selected;},
   get inspecting(){return inspector.open;},
   inspect(force){
    if(force??!inspector.open)openInspector(selected);
