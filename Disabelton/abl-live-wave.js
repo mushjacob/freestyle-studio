@@ -60,7 +60,7 @@ async function download(host,project,sha){
 
 // The markers of unwarped clips are seconds. Warped clips use beats and
 // Live's [beat, sampleTime] pairs, including the final tempo marker.
-function sourceWindow(clip,tempo){
+export function sourceWindow(clip,tempo){
  const {mk,sm,ls,le}=clip;
  const looping=clip.l&&le>ls;
  if(!Number.isFinite(sm))return;

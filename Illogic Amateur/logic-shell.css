@@ -251,7 +251,15 @@ body.logic-native #logic-native-mixer{display:flex;align-items:stretch;min-heigh
 #logic-native-mixer :is(button,.native-source){font:11px var(--lg-font);min-height:18px;line-height:18px;padding:0 4px;border-radius:4px;border:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:90px}
 #logic-native-mixer .native-strip-name{background:none;font-weight:600}
 #logic-native-mixer :is(.native-inserts,.native-source){display:block;width:100%;color:#eee;background:#165cb0;text-align:center}
-#logic-native-mixer .native-inserts{background:#454545}
+#logic-native-mixer .native-insert-list{width:100%;max-height:74px;min-height:18px;overflow-y:auto;flex-shrink:0}
+#logic-native-mixer .native-slot{display:flex;gap:1px;margin-bottom:1px}
+#logic-native-mixer .native-slot .native-power{flex:none;color:#ddd;background:#454545}
+#logic-native-mixer .native-slot .native-power[aria-pressed=true],#logic-native-mixer .native-power[aria-pressed=true]+.native-inserts{background:#165cb0;color:#fff}
+#logic-native-mixer .native-inserts{background:#454545;min-width:0}
+#logic-native-mixer .output-strip [hidden]{display:none}
+#logic-live-panel details summary{cursor:pointer;padding:5px 3px;background:#343434;margin-top:4px}
+#logic-live-panel details label{justify-content:space-between;text-transform:none}
+#logic-live-panel details input[type=text]{width:110px;background:#171717;color:#eee;border:1px solid #555;border-radius:3px;padding:3px}
 #logic-native-mixer .logic-knob{touch-action:none;flex:0 0 20px}
 #logic-native-mixer output{background:#151515;width:100%;border-radius:3px;text-align:center;font-variant-numeric:tabular-nums;padding:2px}
 #logic-native-mixer input[type=range]{flex:1;appearance:auto;writing-mode:vertical-lr;direction:rtl;accent-color:#c8c8c8;min-height:64px;width:24px}

@@ -1,3 +1,4 @@
+import {sourceWindow} from './abl-live-wave.js';
 // Match the beat and sample units used by Freestyle's Live Remote Script.
 const round=x=>Math.round(x*10000)/10000;
 const MIN=.0005;
@@ -22,6 +23,80 @@ export function trimmed(clip,start,end,tempo){
   result.le=round(result.ls+(end-start)*unit);
  }
  return result;
+}
+
+// Keep source seconds fixed when changing the beat scale. Native markers are
+// [beat, sampleTime], with a final pair giving the slope beyond the last anchor.
+function warped(clip,duration,tempo,off){
+ const session=clip.s==null;
+ if(clip.k!=='a'||!clip.f||!(tempo>0)||clip.ln)return;
+ const view=sourceWindow({...clip,session},tempo);
+ if(!view)return;
+ const fields=session?['ls','le','sm','em']:['ls','le','sm'];
+ const next={...clip};
+ if(off){
+  if(!clip.w||clip.l)return;
+  for(const field of fields)next[field]=round(view.seconds(clip[field]));
+  if(next.ls<0||next.le<=next.ls)return;
+  if(!session)next.e=round(clip.s+(next.le-next.ls)*tempo/60);
+  next.w=0;delete next.mk;delete next.wm;
+ }else{
+  const span=session||!clip.w?clip.le-clip.ls:clip.e-clip.s;
+  if(!(Number.isFinite(duration)&&duration>=.01&&span>0))return;
+  const ratio=duration/span;
+  next.w=1;
+  if(clip.w){
+   next.mk=clip.mk.map(([b,t])=>[Number((b*ratio).toFixed(6)),t]);
+  }else{
+   if(clip.l||ratio<.1||ratio>20)return;
+   next.wm=0;
+   next.mk=[[0,0],[1,Number((1/ratio).toFixed(6))]];
+  }
+  for(const field of fields)next[field]=round(clip[field]*ratio);
+  if(!session)next.e=round(clip.s+duration);
+ }
+ if(fields.some(k=>!Number.isFinite(next[k]))||next.le<=next.ls||!sourceWindow({...next,session},tempo))return;
+ return next;
+}
+
+function warpClip(getLive,key,expected,notice,duration,off=false){
+ const live=getLive(),state=live.state(),clip=state[key];
+ if(!live.canEdit||!clip||JSON.stringify(clip)!==JSON.stringify(expected))return notice('The clip changed. Select it again.');
+ const next=warped(clip,duration,state.tempo||live.positionAt()?.bpm,off);
+ if(!next)return notice('Cannot map the source timing. Check the clip markers and stretch length.');
+ if(clip.s!=null){
+  const prefix=key.slice(0,key.lastIndexOf('/')+1);
+  for(const [field,other] of Object.entries(state)){
+   if(field===key||!field.startsWith(prefix)||field.slice(prefix.length).includes('/')||other?.ln)continue;
+   if(next.s<other?.e-MIN&&next.e>other?.s+MIN)return notice('Stretch into empty space to avoid overwriting the next clip.');
+  }
+ }
+ if(!live.sendOps([[key,next]]))notice('Live did not accept the Warp edit.');
+}
+
+export function warpEditor({box,clip,getLive,notice}){
+ const live=getLive(),owner=live.controller,state=live.state(),expected=state[clip.key];
+ const tempo=state.tempo||live.positionAt()?.bpm;
+ const duration=round(clip.session?(clip.le-clip.ls)*(clip.w?1:tempo/60):clip.e-clip.s);
+ const submit=(length,off=false)=>{
+  if(box.isConnected&&owner===getLive().controller)warpClip(getLive,clip.key,expected,notice,length,off);
+ };
+ const heading=document.createElement('strong');heading.textContent='Audio timing';
+ const toggle=document.createElement('button');toggle.type='button';toggle.className='als-switch';
+ toggle.textContent='Warp';toggle.setAttribute('aria-pressed',String(!!clip.w));
+ toggle.disabled=!!clip.l;toggle.title=clip.l?'Looped audio requires Warp':clip.w?'Restore original speed':'Enable Warp at the current length';
+ toggle.onclick=()=>submit(duration,!!clip.w);
+ const field=document.createElement('label'),input=document.createElement('input');
+ field.className='als-edit';field.textContent=(clip.session&&clip.l?'Loop':'Length')+' (beats)';
+ input.type='number';input.min='.01';input.step='any';input.value=duration;input.setAttribute('aria-label','Stretch length in beats');
+ input.onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();submit(input.valueAsNumber);}};
+ field.append(input);
+ box.append(heading,toggle,field);
+ for(const [label,value] of [['½',.5],['2×',2],['Stretch',null]]){
+  const button=document.createElement('button');button.type='button';button.textContent=label;
+  button.className='als-add-effect';button.onclick=()=>submit(value?round(duration*value):input.valueAsNumber);
+  box.append(button);
+ }
 }
 
 export function editClip(getLive,key,action,beat,expected,notice){
@@ -57,13 +132,14 @@ export function editClip(getLive,key,action,beat,expected,notice){
 
 export function attachClipGesture({block,clip,getLive,beatWidth,notice,select}){
  for(const side of ['left','right']){
-  const edge=document.createElement('span');edge.className='als-edge als-'+side;edge.dataset.trim=side;edge.title='Trim '+side;block.append(edge);
+  const edge=document.createElement('span');edge.className='als-edge als-'+side;edge.dataset.trim=side;edge.title='Trim '+side+(side==='right'&&clip.k==='a'?' · Shift-drag to stretch':'');block.append(edge);
  }
  let moved=false;
  block.onclick=e=>{e.stopPropagation();if(!moved)select();moved=false;};
  block.onpointerdown=e=>{
   moved=false;if(e.button!==0||!getLive().canEdit||clip.ln)return;
   const live=getLive(),source=live.controller,captured=live.state()[clip.key],start=e.clientX,action=e.target.dataset.trim||'move';
+  const stretch=action==='right'&&clip.k==='a'&&e.shiftKey;
   const origin=action==='right'?clip.e:clip.s;
   let beat=origin;
   block.setPointerCapture(e.pointerId);e.stopPropagation();
@@ -79,7 +155,10 @@ export function attachClipGesture({block,clip,getLive,beatWidth,notice,select}){
   const end=event=>{
    block.onpointermove=block.onpointerup=block.onpointercancel=block.onlostpointercapture=null;
    block.classList.remove('als-preview');block.style.left=clip.s*beatWidth+'px';block.style.width=(clip.e-clip.s)*beatWidth+'px';
-   if(moved&&event.type==='pointerup'&&source===getLive().controller)editClip(getLive,clip.key,action,beat,captured,notice);
+   if(moved&&event.type==='pointerup'&&source===getLive().controller){
+    if(stretch)warpClip(getLive,clip.key,captured,notice,beat-clip.s);
+    else editClip(getLive,clip.key,action,beat,captured,notice);
+   }
   };
   block.onpointerup=block.onpointercancel=block.onlostpointercapture=end;
  };

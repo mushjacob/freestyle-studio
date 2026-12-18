@@ -79,7 +79,13 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
  const folds=new Map(),rows=new Map();
  const piano=nativePiano({getLive,send,notice});
  let showMidi=null;
- const mixer=nativeMixer({write,send,setPan,select,openInspector,endDrag,beginDrag:el=>{drag=el;}});
+ const mixer=nativeMixer({write,send,setPan,select,openInspector,
+  openEffect:(id,key)=>inspector.focus(id,key),
+  bypass:(fx,change)=>{
+   const current=getLive()?.state()[fx.key];
+   if(current!==fx.value){notice('The insert changed. Check its current settings.');return;}
+   send(fx.key,change);
+  },endDrag,beginDrag:el=>{drag=el;}});
  const steps=document.createElement('div');steps.id='logic-native-steps';
  document.querySelector('#rack-channels').before(steps);
  let selectedPattern=null,previousPattern=null,previousNames='',pending=null;
