@@ -440,3 +440,47 @@ header.abl-control-bar .abl-bar #abl-session-record{color:#8c2a20!important}
 #abl-live-mixer summary{cursor:pointer;font-weight:600}
 #abl-live-mixer label{display:flex;gap:10px;align-items:center;justify-content:space-between;min-height:24px;overflow-wrap:anywhere}
 #abl-live-mixer input:not([type=checkbox]){width:130px;flex-shrink:0}
+
+/* The live Set replaces the contents of the existing Arrangement, Session,
+   mixer and detail panes, retaining their splitters and keyboard shortcuts. */
+#desktop .als-surface{display:none}
+#desktop.als-connected>#playlist>:not(.als-surface),
+#desktop.als-connected>#abl-session>:not(.als-surface),
+#desktop.als-connected>#abl-arr-mixer>:not(.als-surface),
+#desktop.als-connected>#abl-detail>:not(.als-surface):not(.abl-detail-splitter){display:none!important}
+#desktop.als-connected .als-surface{display:flex;position:absolute;inset:0;overflow:auto;background:#a5a5a5;color:#141414;font:12px var(--abl-font);box-sizing:border-box;align-items:stretch}
+#desktop.als-connected .als-surface *{box-sizing:border-box}
+#desktop.als-connected .als-surface button{appearance:none;border:0;box-shadow:none;background:transparent;color:#111;font:inherit;text-align:left;padding:0 5px;border-radius:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+#desktop.als-connected .als-surface button:hover{filter:brightness(1.09)}
+#desktop.als-connected .als-surface button:focus-visible{outline:2px solid #111;outline-offset:-2px}
+#desktop.als-connected .als-arrangement{display:block}
+.als-grid{position:relative;min-width:100%;min-height:100%;background:repeating-linear-gradient(90deg,#909090 0 1px,transparent 1px var(--bar))}
+.als-ruler{height:29px;display:flex;position:sticky;top:0;background:#a5a5a5;z-index:4;cursor:crosshair;border-bottom:2px solid #747474}
+.als-ruler span{flex:0 0 var(--bar);padding:5px;border-left:1px solid #787878}
+.als-row{display:flex;min-height:83px;border-bottom:2px solid #737373}
+.als-lane{position:relative;flex:1;background-color:#bcbcbc;background-image:linear-gradient(90deg,#888 1px,transparent 1px),linear-gradient(90deg,#aaa 1px,transparent 1px);background-size:var(--bar) 100%,calc(var(--bar)/4) 100%}
+.als-selected>.als-lane{background-color:#cecece}
+.als-strip{background:#aaa;min-width:160px;border-left:2px solid #555;display:flex;flex-direction:column;gap:3px}
+.als-row>.als-strip{position:sticky;right:0;flex:0 0 230px;z-index:3}
+#desktop.als-connected .als-surface .als-title{background:var(--track);font-weight:600;height:22px;flex:none;width:100%}
+.als-controls{display:flex;align-items:center;flex-wrap:wrap;gap:3px;padding:2px 5px}
+#desktop.als-connected .als-surface .als-switch{height:18px;border:1px solid #525252;background:#d1d1d1;text-align:center}
+#desktop.als-connected .als-surface .als-switch[aria-pressed=true]{background:#f5b642}
+.als-field{display:flex;gap:3px;align-items:center;font-size:11px;justify-content:space-between;min-width:0}
+#desktop.als-connected .als-surface .als-input{width:58px;min-width:0;height:18px;padding:0;accent-color:#212121;border:1px solid #777;background:#d6d6d6;color:#101010;font:11px var(--abl-font)}
+#desktop.als-connected .als-surface .als-chain{font-size:11px;opacity:.84}
+#desktop.als-connected .als-surface .als-clip{position:absolute;top:1px;bottom:1px;height:auto;display:flex;flex-direction:column;align-items:flex-start;padding:1px 4px;overflow:hidden;border:1px solid #4b4b4b;box-shadow:inset 0 16px #ffffff52}
+#desktop.als-connected .als-surface .als-clip.als-selected{outline:2px solid #222;outline-offset:-2px}
+.als-caption{margin:auto 0;font-size:11px;opacity:.8}
+.als-note{position:absolute;height:3px;background:#141414}
+.als-cursor{position:absolute;top:0;bottom:0;left:0;width:1px;background:#111;pointer-events:none;z-index:2}
+.als-column{flex:0 0 164px;border-right:2px solid #737373;display:flex;flex-direction:column;min-height:max-content}
+.als-slot{display:flex;flex:0 0 24px;align-items:center;height:24px;overflow:hidden;border-bottom:1px solid #747474}
+.als-column .als-strip{margin-top:auto;min-height:124px;border-top:2px solid #777}
+.als-session .als-controls,.als-mixer .als-controls{row-gap:8px}
+.als-slot-name{flex:1}
+.als-detail{gap:6px;padding:6px}
+.als-device{flex:0 0 240px;background:#bebebe;border:1px solid #555;border-radius:6px;overflow:auto;padding:0 6px 6px}
+.als-device strong{display:block;position:sticky;top:0;background:#c6eff3;border-bottom:1px solid #777;margin:0 -6px 6px;padding:3px 6px;z-index:1}
+.als-device .als-field{margin:3px 0}
+.als-none{margin:auto;color:#393939}

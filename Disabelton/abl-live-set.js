@@ -1,0 +1,210 @@
+// Render the connected Set directly from the Live bridge. Never write a synthetic
+// project into the saved cloud timeline. The cloud editors survive disconnect.
+import {liveTracks} from './abl-native-room.js';
+
+function el(tag,cls,text){
+ const node=document.createElement(tag);node.className=cls;
+ if(text!=null)node.textContent=String(text);
+ return node;
+}
+const order=(a,b)=>a.o<b.o?-1:a.o>b.o?1:0;
+const color=(n,defaultColor)=>Number.isInteger(n)&&n>=0&&n<=0xffffff?'#'+n.toString(16).padStart(6,'0'):defaultColor;
+const palette=['#8ce697','#77ccd2','#ffb67e','#eb98be','#a69ce1','#e5d46e'];
+
+export function projectLiveSet(state){
+ const tracks=liveTracks(state).map((t,i)=>({...t,mx:'al/mx/'+t.id,clips:[],devices:[],
+  color:color(state['al/mx/'+t.id+'/color'],t.kind==='M'?'#cfed32':palette[i%palette.length])}));
+ const byId=new Map(tracks.map(t=>[t.id,t])),scenes=[],parameters=new Map();
+ let end=64;
+ for(const [key,value] of Object.entries(state)){
+  if(!key.startsWith('al/')||value==null)continue;
+  const [,type,id,part,name]=key.split('/');
+  if(type==='s'&&!part)scenes.push({id,o:value.o,name:state[key+'/name']});
+  if(type==='d'&&part==='p'&&name&&Number.isFinite(value)){
+   if(!parameters.has(id))parameters.set(id,new Map());
+   parameters.get(id).set(name,value);
+  }
+  if(type==='d'&&!part){
+   const track=byId.get(value.in);
+   if(track)track.devices.push({id,key,o:value.o,name:state[key+'/name']||value.n||value.c,cls:value.c});
+  }
+  if((type==='a'||type==='c')&&part&&!name){
+   const track=byId.get(id);if(!track)continue;
+   if(type==='a'){
+    if(!Number.isFinite(value.s)||!Number.isFinite(value.e)||value.e<=value.s)continue;
+    end=Math.max(end,value.e);
+   }
+   track.clips.push({...value,key,id:part,session:type==='c',name:state[key+'/name']||value.fn||track.name,
+    color:color(state[key+'/color'],track.color),notes:state[key+'/n']});
+  }
+ }
+ for(const track of tracks){
+  track.devices.sort(order);
+  for(const dev of track.devices){
+   const snap=state[dev.key+'/pv'];
+   dev.params=new Map(snap?.[0]===dev.cls?Object.entries(snap[1]||{}):[]);
+   for(const [param,value] of parameters.get(dev.id)||[])dev.params.set(param,value);
+  }
+ }
+ return {tracks,scenes:scenes.sort(order),end};
+}
+
+export function installLiveSet({getLive,layout,notice}){
+ const root=document.getElementById('desktop');
+ if(!root)return {refresh(){},tick(){}};
+ function mount(id,name){
+  const host=document.getElementById(id),node=el('div','als-surface '+name);
+  host.append(node);return node;
+ }
+ const arrangement=mount('playlist','als-arrangement'),session=mount('abl-session','als-session'),
+  detail=mount('abl-detail','als-detail'),mixer=mount('abl-arr-mixer','als-mixer');
+ let pending=false,source=null,shape='',playhead=null,beatWidth=22,fields=[],selected=null,localClip=null;
+ function write(key,value){
+  const live=getLive();
+  if(live?.controller===source&&live?.sendOps([[key,value]]))return true;
+  notice('Live could not apply the change.');refresh();return false;
+ }
+ function button(cls,label,action){
+  const node=el('button',cls,label);node.type='button';node.title=String(label);
+  node.onclick=action;return node;
+ }
+ function select(track,clip=null){
+  const live=getLive(),view=live.state()['al/view']||{};
+  selected=track.id;localClip=clip;
+  const patch={...view,main:layout.currentView()==='session'?'Session':'Arranger',track:track.id,
+   clip:clip?(clip.session?[track.id,clip.id]:clip.id):null,device:clip?null:track.devices[0]?.id||null,
+   slot:clip?.session?[track.id,clip.id]:null,detail:true,clipPanel:!!clip,devicePanel:!clip};
+  if(clip?.session)patch.scene=clip.id;
+  if(live.canEdit)write('al/view',patch);
+  layout.showDetail(clip?'clip':'device');refresh();
+ }
+ function control(parent,state,key,label,min,max,initial=state[key]){
+  if(!Number.isFinite(initial))return;
+  let node;
+  if(min===undefined){
+   node=button('als-switch',label,()=>write(key,getLive().state()[key]?0:1));parent.append(node);
+  }else{
+   const box=el('label','als-field',label);node=el('input','als-input');
+   if(min===null){node.type='number';node.step='any';}
+   else{node.type='range';node.min=min;node.max=max;node.step='.001';}
+   node[node.type==='range'?'oninput':'onchange']=()=>{if(Number.isFinite(node.valueAsNumber))write(key,node.valueAsNumber);};
+   box.append(node);parent.append(box);
+  }
+  node.setAttribute('aria-label',label);node.dataset.liveKey=key;
+  fields.push({node,key,initial,label});
+ }
+ function strip(track,state){
+  const box=el('div','als-strip');box.style.setProperty('--track',track.color);
+  const title=button('als-title',track.name,()=>select(track));title.dataset.trackId=track.id;
+  box.append(title);
+  const controls=el('div','als-controls');box.append(controls);
+  control(controls,state,track.mx+'/mute','M');control(controls,state,track.mx+'/solo','S');
+  control(controls,state,track.mx+'/vol','Vol',0,1);control(controls,state,track.mx+'/pan','Pan',-1,1);
+  if(track.devices.length)box.append(button('als-chain',track.devices.map(d=>d.name).join(' › '),()=>select(track)));
+  return box;
+ }
+ function tick(t){
+  if(!playhead||!Number.isFinite(t?.beat))return;
+  const x=t.beat*beatWidth;playhead.style.transform='translateX('+x+'px)';
+  if(t.playing&&getLive()?.state()['al/view']?.follow&&layout.currentView()==='arrangement'){
+   const width=arrangement.clientWidth-230;
+   if(width>0&&(x<arrangement.scrollLeft||x>arrangement.scrollLeft+width))arrangement.scrollLeft=Math.max(0,x-width*.22);
+  }
+ }
+ function timeline({tracks,end},state){
+  const bar=4*(state['al/sig']?.[0]||4)/(state['al/sig']?.[1]||4);
+  const bars=Math.min(8192,Math.ceil(end/bar)+4),grid=el('div','als-grid');
+  grid.style.width=(bars*bar*beatWidth+230)+'px';grid.style.setProperty('--bar',bar*beatWidth+'px');
+  const ruler=el('div','als-ruler');
+  for(let i=0;i<bars;i++)ruler.append(el('span','',i+1));
+  const seek=e=>{if(getLive()?.canEdit)getLive().transport('seek',Math.max(0,(e.clientX-e.currentTarget.getBoundingClientRect().left)/beatWidth));};
+  ruler.onclick=seek;grid.append(ruler);
+  for(const track of tracks){
+   const row=el('div','als-row'),lane=el('div','als-lane');row.dataset.track=track.id;
+   lane.onclick=seek;row.append(lane,strip(track,state));grid.append(row);
+   for(const clip of track.clips){
+    if(clip.session)continue;
+    const block=button('als-clip',clip.name,e=>{e.stopPropagation();select(track,clip);});
+    block.style.left=clip.s*beatWidth+'px';block.style.width=(clip.e-clip.s)*beatWidth+'px';block.style.backgroundColor=clip.color;
+    block.dataset.clip=clip.id;block.title=clip.name+' · '+(clip.e-clip.s)+' beats';
+    if(Array.isArray(clip.notes)&&clip.notes.length){
+     const notes=clip.notes.slice(0,2000),pitches=notes.map(n=>n[0]),lo=Math.min(...pitches),hi=Math.max(...pitches);
+     for(const [pitch,start,len] of notes){
+      const note=el('i','als-note');note.style.left=(start-(clip.sm||0))*beatWidth+'px';note.style.width=Math.max(1,len*beatWidth)+'px';
+      note.style.bottom=(5+35*(pitch-lo)/Math.max(1,hi-lo))+'px';block.append(note);
+     }
+    }else block.append(el('span','als-caption',clip.k==='a'?(clip.w?'Audio · Warp':'Audio'):'MIDI'));
+    lane.append(block);
+   }
+  }
+  playhead=el('div','als-cursor');grid.append(playhead);arrangement.replaceChildren(grid);
+ }
+ function slots({tracks,scenes},state){
+  const columns=[];
+  for(const track of tracks){
+   const column=el('div','als-column'),clips=new Map(track.clips.filter(c=>c.session).map(c=>[c.id,c]));
+   const head=button('als-title',track.name,()=>select(track));head.style.backgroundColor=track.color;column.append(head);
+   for(const scene of scenes){
+    const slot=el('div','als-slot'),clip=clips.get(scene.id);
+    if(clip){
+     slot.style.backgroundColor=clip.color;
+     const launch=button('als-launch',state['al/play/'+track.id]===scene.id?'■':'▶',()=>{
+      const key='al/play/'+track.id;write(key,getLive().state()[key]===scene.id?-1:scene.id);
+     });
+     launch.disabled=!getLive().canEdit;launch.title='Launch or stop '+clip.name;
+     slot.append(launch,button('als-slot-name',clip.name,()=>select(track,clip)));
+    }else if(track.kind==='M')slot.textContent=scene.name||String(column.children.length);
+    column.append(slot);
+   }
+   column.append(strip(track,state));columns.push(column);
+  }
+  session.replaceChildren(...columns);
+ }
+ function devices(track,clip,state){
+  const cells=[];
+  if(clip&&layout.detailKind()==='clip'){
+   const box=el('div','als-device');box.append(el('strong','',clip.name));
+   control(box,state,clip.key+'/mute','Mute');control(box,state,clip.key+'/gain','Gain',0,1);
+   if(!clip.session)box.append(el('span','', 'Start beat '+(clip.s+1)+' · '+(clip.e-clip.s)+' beats'));
+   cells.push(box);
+  }else for(const dev of track?.devices||[]){
+   const box=el('div','als-device');box.append(el('strong','',dev.name));
+   for(const [param,value] of dev.params)control(box,state,dev.key+'/p/'+param,param,null,null,value);
+   cells.push(box);
+  }
+  if(!cells.length)cells.push(el('span','als-none',track?track.name+' · No devices':'Select a track'));
+  detail.replaceChildren(...cells);
+ }
+ function render(){
+  pending=false;const live=getLive(),state=live?.connected?live.state():{},model=projectLiveSet(state);
+  const on=!!model.tracks.length;
+  root.classList.toggle('als-connected',on);
+  if(!on){if(source)for(const node of [arrangement,session,mixer,detail])node.replaceChildren();
+   source=null;shape='';fields=[];playhead=null;selected=null;localClip=null;return;}
+  if(source!==live.controller){source=live.controller;shape='';selected=null;localClip=null;}
+  const view=state['al/view'],id=live.canEdit?view?.track||selected:selected||view?.track;
+  const track=model.tracks.find(t=>t.id===id)||model.tracks[0];
+  const ref=live.canEdit?view?.clip:localClip?.session?[track.id,localClip.id]:localClip?.id;
+  const clip=track.clips.find(c=>c.session?Array.isArray(ref)&&ref[0]===track.id&&ref[1]===c.id:c.id===ref);
+  const signature=JSON.stringify([model,track.id,clip?.key,layout.detailKind(),layout.currentView(),state['al/sig'],live.canEdit,
+   model.tracks.map(t=>[state['al/play/'+t.id],t.devices.map(d=>[...d.params.keys()])])]);
+  if(shape!==signature){
+   shape=signature;fields=[];
+   const scroll=[arrangement,session,mixer,detail].map(n=>[n.scrollLeft,n.scrollTop]);
+   timeline(model,state);slots(model,state);devices(track,clip,state);
+   mixer.replaceChildren(...model.tracks.map(t=>strip(t,state)));
+   for(const [i,node] of [arrangement,session,mixer,detail].entries()){node.scrollLeft=scroll[i][0];node.scrollTop=scroll[i][1];}
+   for(const row of arrangement.querySelectorAll('.als-row'))row.classList.toggle('als-selected',row.dataset.track===track.id);
+   for(const block of arrangement.querySelectorAll('.als-clip'))block.classList.toggle('als-selected',block.dataset.clip===clip?.id);
+  }
+  for(const {node,key,initial,label} of fields){
+   const value=state[key]??initial;node.disabled=!live.canEdit;node.title=label+' · '+value;
+   if(node.tagName==='BUTTON')node.setAttribute('aria-pressed',String(!!value));
+   else if(document.activeElement!==node||node.type==='range')node.value=value;
+  }
+  tick(live.positionAt());
+ }
+ function refresh(){if(!pending){pending=true;requestAnimationFrame(render);}}
+ layout.onChange(refresh);
+ return {refresh,tick};
+}

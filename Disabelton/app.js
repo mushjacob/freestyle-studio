@@ -169,9 +169,10 @@ document.documentElement.style.setProperty('--playlist-gutter',`${PLAYLIST_GUTTE
 const colors=['#8fab99','#ae929b','#9aaac1','#b2a783','#98b2b1','#a798bc','#b39a85'];
 import {installLiveDaw} from './live-daw.js';
 import {installLiveMixer} from './abl-native-room.js';
+import {installLiveSet} from './abl-live-set.js';
 import {ablLayout} from './abl-layout.js';
 const engine=new CloudEngine();
-let liveDaw=null;
+let liveDaw=null,liveSet=null;
 // Automation envelopes live inside clips ; the Playlist shows them as FL automation clips.
 const automationStore=new AutomationStore({call:(name,args,options)=>engine.session.call(name,args,options),studio:{call:(...args)=>restMixer.client.call(...args)},getProjectId:()=>engine.ready?project?.cloud?.projectId||project?.id||null:null});
 let selectedAutomationKey=null,automationLoadScope='',logicAutomation=null;const logicPluginParams=new Map();
@@ -3538,6 +3539,7 @@ function stop(){
 }
 let playheadFrame=null,lastTimeText='';
 function updateTick(t){
+ if(t?.mirror)liveSet?.tick(t);
  renderMetronome();updateSongPlayingFeedback(t);
  const dragging=windows.dragging,unknown=transportClockUnknown(t);
  const button=$('#play');if(engine.playAttempt||button.classList.contains('starting'))paintTransportBusy();if(button.classList.contains('playing')!==!!t.playing){button.classList.toggle('playing',!!t.playing);button.textContent=t.playing?'Ⅱ':'▶';}
@@ -4380,9 +4382,11 @@ engine.onProject=next=>{if(windows.dragging){queuedProject=next;return;}applyPro
 engine.onProjectPreview=(next,areas=['playlist'])=>{if(windows.dragging){queuedProject=next;return;}if((next.cloud?.projectId||next.id)!==(project?.cloud?.projectId||project?.id)){applyProjectUi(next);return;}activePlaylistCancel?.();if(areas.includes('rack'))activeRackCancel?.();if(areas.includes('piano'))activePianoCancel?.();const selection=[...playlistSelection.ids];project=next;if(!project.channels.length)project.channels=[{id:'empty',name:'Add a cloud channel',type:'cloud',volume:1,pan:0,effects:{}}];if(!project.patterns.length)project.patterns=[{id:'empty',name:'New pattern',bars:1,steps:{},notes:{}}];if(!project.channels.find(c=>c.id===selectedChannel))selectedChannel=project.channels[0].id;playlistSelection.sync(project);playlistSelection.select(selection);if(areas.includes('patterns'))renderPatterns();if(areas.includes('rack'))renderRack();if(areas.includes('piano'))renderPiano();if(areas.includes('mixer'))renderMixer();renderPlaylist();};
 const liveHost=ablWaveformHost();
 const liveMixer=installLiveMixer({layout:ablLayout,anchor:$('#play'),tempo:$('#tempo'),notice:toast,getLive:()=>liveDaw});
+liveSet=installLiveSet({layout:ablLayout,notice:toast,getLive:()=>liveDaw});
+function refreshLiveSet(){liveMixer.refresh();liveSet.refresh();}
 liveDaw=installLiveDaw({host:liveHost,monitor:engine.monitor,viewId:'disabelton',roomDaw:'ableton',
  getProjectId:()=>engine.projectId||liveHost?.getProjectId?.(),anchor:$('#play'),onNotice:toast,
- onOps:liveMixer.refresh,onChange:liveMixer.refresh,onPosition:()=>{
+ onOps:refreshLiveSet,onChange:refreshLiveSet,onPosition:()=>{
   if(!project)return;const tick=liveDaw?.positionAt();if(!tick){engine.onTick(engine.positionAt());return;}
   if(!tick.playing)editCursorBeat=tick.beat;
   paintPlayback(tick);
