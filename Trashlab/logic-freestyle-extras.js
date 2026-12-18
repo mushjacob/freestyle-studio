@@ -13,7 +13,7 @@ import {openCollaboratorsDialog} from './logic-collaborators.js';
 import {AssistantJobTracker,assistantResultJob,openAssistantJobsDialog,runUndoLastAssistantAction} from './logic-assistant.js';
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
-export const STUDIO_API_REQUIRED='Needs a Freestyle Studio API (OAuth) project. Reload the project from Freestyle ▸ Freestyle Cloud Engine….';
+export const STUDIO_API_REQUIRED='Needs a Freestyle Studio API (OAuth) project. Reopen the project in Freestyle.';
 
 /**
  * deps: studioClient() → StudioApiClient|null; projectId() → id|null (ready, not loading);

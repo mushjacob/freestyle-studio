@@ -51,8 +51,6 @@ html body.audacity-mode .au-wide{width:86px;height:52px;padding:4px 2px 5px;bord
 html body.audacity-mode .au-wide:hover{background:var(--a3-btn-hover);border:0}
 html body.audacity-mode .au-wide:active{background:var(--a3-btn-down);box-shadow:none}
 html body.audacity-mode .au-wide span{font-size:13px;line-height:16px;white-space:nowrap}
-html body.audacity-mode #au-cloud{margin-left:8px;position:relative}
-html body.audacity-mode #au-cloud::before{content:"";position:absolute;left:-13px;top:50%;width:5px;height:calc(100% - 4px);max-height:44px;transform:translateY(-50%);opacity:.75;background:radial-gradient(circle at 1.5px 1.5px,#8f8f8f 1px,transparent 1.2px) 0 0/5px 5px}
 /* Meters: two 29px rows, white bar with the dB scale inside and the level knob riding on it. */
 html body.audacity-mode .au-meters{gap:3px;min-width:260px;max-width:420px}
 html body.audacity-mode .au-meters>div{position:relative;height:29px;gap:3px}

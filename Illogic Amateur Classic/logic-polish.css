@@ -8,9 +8,9 @@ header.logic-control-bar{background:linear-gradient(#353535,#2c2c2c 60%,#282828)
 .logic-control-bar .logic-bar-row button:active:not(:disabled){background:#1f1f1f!important;transform:translateY(.5px) scale(.97);box-shadow:inset 0 1px 3px #000a!important}
 .logic-control-bar .logic-bar-row button.lit,.logic-control-bar .logic-bar-row button[aria-pressed="true"]{background:linear-gradient(#585858,#494949)!important;box-shadow:inset 0 1px 0 #ffffff24,0 0 0 .5px #000a,0 1px 1px #0006!important}
 .logic-control-bar .logic-bar-row button:focus-visible{outline:2px solid #3d8bf7a6!important;outline-offset:1px}
-.logic-titlebar .cloud-button{background:linear-gradient(#444,#383838)!important;border-color:#1c1c1c!important;box-shadow:inset 0 1px 0 #ffffff14,0 1px 1px #0005!important;transition:filter .1s ease}
-.logic-titlebar .cloud-button:hover{filter:brightness(1.15)}
-.logic-titlebar .cloud-button:active{filter:brightness(.85)}
+
+
+
 /* Transport cluster: a recessed well with raised keys */
 .logic-transport{background:linear-gradient(#1d1d1d,#262626)!important;box-shadow:inset 0 1px 2px #000c,inset 0 0 0 1px #111,0 1px 0 #ffffff12!important}
 .logic-control-bar .logic-transport .transport-btn:hover:not(:disabled){background:linear-gradient(#484848,#3a3a3a)!important;box-shadow:inset 0 1px 0 #ffffff1a,0 1px 1px #0008!important}
