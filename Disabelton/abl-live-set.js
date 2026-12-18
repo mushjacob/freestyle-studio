@@ -38,7 +38,9 @@ export function projectLiveSet(state){
     color:color(state[key+'/color'],track.color),notes:state[key+'/n']});
   }
  }
+ const returns=tracks.filter(t=>t.kind==='r').map(t=>t.id);
  for(const track of tracks){
+  track.returns=returns;
   track.devices.sort(order);
   for(const dev of track.devices){
    const snap=state[dev.key+'/pv'];
@@ -57,8 +59,11 @@ export function installLiveSet({getLive,layout,notice}){
   host.append(node);return node;
  }
  const arrangement=mount('playlist','als-arrangement'),session=mount('abl-session','als-session'),
-  detail=mount('abl-detail','als-detail'),mixer=mount('abl-arr-mixer','als-mixer');
- let pending=false,source=null,shape='',playhead=null,beatWidth=22,fields=[],selected=null,localClip=null;
+  detail=mount('abl-detail','als-detail'),
+  // The cloud strip renderer replaces every child on update. Keep this pane
+  // beside its host and share the same layout dimensions.
+  mixer=mount('desktop','als-mixer');
+ let pending=false,source=null,follow=false,shape='',playhead=null,beatWidth=22,fields=[],selected=null,localClip=null;
  function write(key,value){
   const live=getLive();
   if(live?.controller===source&&live?.sendOps([[key,value]]))return true;
@@ -100,13 +105,14 @@ export function installLiveSet({getLive,layout,notice}){
   const controls=el('div','als-controls');box.append(controls);
   control(controls,state,track.mx+'/mute','M');control(controls,state,track.mx+'/solo','S');
   control(controls,state,track.mx+'/vol','Vol',0,1);control(controls,state,track.mx+'/pan','Pan',-1,1);
+  for(const [i,id] of track.returns.entries())control(controls,state,track.mx+'/send/'+id,'Send '+String.fromCharCode(65+i),0,1);
   if(track.devices.length)box.append(button('als-chain',track.devices.map(d=>d.name).join(' › '),()=>select(track)));
   return box;
  }
  function tick(t){
   if(!playhead||!Number.isFinite(t?.beat))return;
   const x=t.beat*beatWidth;playhead.style.transform='translateX('+x+'px)';
-  if(t.playing&&getLive()?.state()['al/view']?.follow&&layout.currentView()==='arrangement'){
+  if(t.playing&&follow&&layout.currentView()==='arrangement'){
    const width=arrangement.clientWidth-230;
    if(width>0&&(x<arrangement.scrollLeft||x>arrangement.scrollLeft+width))arrangement.scrollLeft=Math.max(0,x-width*.22);
   }
@@ -183,10 +189,12 @@ export function installLiveSet({getLive,layout,notice}){
    source=null;shape='';fields=[];playhead=null;selected=null;localClip=null;return;}
   if(source!==live.controller){source=live.controller;shape='';selected=null;localClip=null;}
   const view=state['al/view'],id=live.canEdit?view?.track||selected:selected||view?.track;
+  follow=!!view?.follow;
   const track=model.tracks.find(t=>t.id===id)||model.tracks[0];
   const ref=live.canEdit?view?.clip:localClip?.session?[track.id,localClip.id]:localClip?.id;
   const clip=track.clips.find(c=>c.session?Array.isArray(ref)&&ref[0]===track.id&&ref[1]===c.id:c.id===ref);
   const signature=JSON.stringify([model,track.id,clip?.key,layout.detailKind(),layout.currentView(),state['al/sig'],live.canEdit,
+   Object.keys(state).filter(k=>k.startsWith('al/mx/')),
    model.tracks.map(t=>[state['al/play/'+t.id],t.devices.map(d=>[...d.params.keys()])])]);
   if(shape!==signature){
    shape=signature;fields=[];
