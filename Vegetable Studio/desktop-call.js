@@ -14,7 +14,11 @@ export function desktopCall({room,eligible,display,remove,notify,createPeer=opti
   if(peers.get(p.id)!==p||!session)return;
   try{room.sendSignal(p.id,{call:{v:1,s:session,...(p.remote?{r:p.remote}:{}),t,...data}});}catch{ /* room closed during teardown */ }
  }
- function media(p){send(p,'media',{mic:tracks.has('audio'),camera:tracks.has('video')});}
+ function live(kind){
+  const track=tracks.get(kind);
+  return !!track&&track.readyState!=='ended'&&!track.muted&&track.enabled!==false;
+ }
+ function media(p){send(p,'media',{mic:live('audio'),camera:live('video')});}
  function drop(p){
   peers.delete(p.id);p.pc?.close();remove(p.id);
  }
@@ -139,12 +143,19 @@ export function desktopCall({room,eligible,display,remove,notify,createPeer=opti
   const token={};requests.set(kind,token);notify();
   let release=kind==='audio'?duplex():null;
   try{
-   const result=await capture({[kind]:true});
+   const result=await capture({[kind]:true},()=>requests.get(kind)===token);
    if(requests.get(kind)!==token){result.getTracks().forEach(t=>t.stop());return;}
    const [track]=result.getTracks();
-   if(!track)throw Error('No track');
+   if(!track||track.readyState==='ended')throw Error('No active track');
    outgoing??=stream();tracks.set(kind,track);outgoing.addTrack?.(track);
    if(kind==='audio'){releaseMic=release;release=null;setCallMicrophone(track);}
+   // An interrupted input is still owned by the user. Show its actual state
+   // and let the OS resume it; never silently reacquire a switched-off device.
+   track.onmute=track.onunmute=()=>{
+    if(tracks.get(kind)!==track)return;
+    for(const p of peers.values())if(p.pc)media(p);
+    notify();
+   };
    track.onended=()=>{if(tracks.get(kind)===track)disable(kind);};
    for(const p of peers.values())if(p.pc){attach(p,track);media(p);}
   }catch{
@@ -158,7 +169,7 @@ export function desktopCall({room,eligible,display,remove,notify,createPeer=opti
   session=null;requests.clear();for(const kind of tracks.keys())disable(kind);notify();
  }
  return {join(){if(!session){session=sessionId();sync();notify();}},leave,sync,receive,toggle,
-  get active(){return !!session;},enabled:k=>tracks.has(k),pending:k=>requests.has(k)};
+  get active(){return !!session;},get session(){return session;},enabled:k=>tracks.has(k),live,pending:k=>requests.has(k)};
 }
 
 export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=()=>null}){
@@ -185,23 +196,47 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
   if(!cards.has(id)){
    const tile=make('div',tiles,'flex:none;max-width:240px');
    const video=make('video',tile,'width:230px;max-height:162px;display:block;border-radius:8px');
-   video.autoplay=true;video.playsInline=true;
+   video.autoplay=true;video.playsInline=true;video.muted=true;
+   const audio=make('audio',tile);audio.autoplay=true;
    const label=make('div',tile,'overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:5px 0');
-   const play=button(tile,'Play call audio',()=>video.play().then(()=>play.hidden=true).catch(()=>toast('Allow playback for this site.')));
-   play.hidden=true;video.onplaying=()=>play.hidden=true;
-   cards.set(id,{tile,video,label,play});
+   const resume=()=>{
+    const source=audio.srcObject;
+    if(!source||!audio.paused)return;
+    audio.play().catch(()=>{if(audio.srcObject===source&&audio.paused)play.hidden=false;});
+   };
+   const play=button(tile,'Play call audio',resume);
+   play.hidden=true;audio.onplaying=()=>play.hidden=true;
+   audio.onpause=()=>{if(audio.srcObject)play.hidden=false;};
+   cards.set(id,{tile,video,audio,label,play,resume});
   }
   const card=cards.get(id);
   if(media)card.media=media;
   card.label.textContent=(name||'Desktop')+(card.media?.mic===false?' · muted':'');
   card.video.style.display=card.media?.camera===false?'none':'block';
-  if(stream&&card.video.srcObject!==stream){
-   card.video.srcObject=stream;card.video.play().catch(()=>card.play.hidden=false);
+  // A video element can pause when hidden or when audio arrives after
+  // video. Keep a dedicated audio sink alive across camera changes.
+  if(stream){
+   for(const track of stream.getTracks()){
+    const sink=track.kind==='audio'?card.audio:card.video;
+    if(sink.srcObject?.getTracks()[0]===track)continue;
+    const old=sink.srcObject?.getTracks()[0];
+    if(old&&sink===card.audio)old.onunmute=null;
+    sink.srcObject=new MediaStream([track]);
+    if(sink===card.audio){
+     track.onunmute=()=>{if(cards.get(id)===card&&sink.srcObject?.getTracks()[0]===track)card.resume();};
+     card.resume();
+    }
+   }
   }
+  if(card.video.srcObject&&card.media?.camera!==false&&card.video.paused)card.video.play().catch(()=>{});
+  if(media?.mic)card.resume();
   paint();
  }
  function remove(id){
   const card=cards.get(id);if(!card)return;
+  card.audio.onpause=null;card.audio.onplaying=null;
+  const track=card.audio.srcObject?.getTracks()[0];if(track)track.onunmute=null;
+  card.audio.pause();card.audio.srcObject=null;
   card.video.srcObject=null;card.tile.remove();cards.delete(id);paint();
  }
  function paint(message){
@@ -212,17 +247,32 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
   status.textContent=cards.size?'':'Connecting to desktop…';
   for(const [kind,b] of Object.entries(buttons)){
    const label=kind==='audio'?'Mic':'Camera';
-   b.textContent=label+(call.pending(kind)?'…':call.enabled(kind)?' on':' off');
+   b.textContent=label+(call.pending(kind)?'…':call.enabled(kind)?call.live(kind)?' on':' interrupted':' off');
    b.setAttribute('aria-pressed',String(call.enabled(kind)));
-   b.style.background=call.enabled(kind)?'#116553':'#424a50';
+   b.style.background=call.live(kind)?'#116553':call.enabled(kind)?'#925318':'#424a50';
   }
  }
- let preview;
- const capture=async options=>{
-  // Never open competing permission prompts for the same device.
-  if(preview)await preview.catch(()=>{});
-  if(!call.active||!call.pending(Object.keys(options)[0]))throw Error('Cancelled');
-  return doc.defaultView.navigator.mediaDevices.getUserMedia(options);
+ // Serialize hardware opens, including the initial permissions request.
+ // Each queued operation checks the original toggle token after waiting.
+ let preview,opening;
+ function open(operation){
+  const result=opening?opening.then(operation,operation):operation();
+  opening=result;
+  const clear=()=>{if(opening===result)opening=null;};
+  result.then(clear,clear);
+  return result;
+ }
+ const capture=(options,current)=>{
+  const kind=Object.keys(options)[0];
+  const request=preview;
+  if(request?.options[kind]&&request.project===activeProject()&&request.session===call.session){
+   // An explicit toggle during the prompt can use that very track.
+   return new Promise((resolve,reject)=>request.waiters.push({kind,current,resolve,reject}));
+  }
+  return open(async()=>{
+   if(!current())throw Error('Cancelled');
+   return doc.defaultView.navigator.mediaDevices.getUserMedia(options);
+  });
  };
  const call=desktopCall({room,eligible,display,remove,notify:paint,capture});
  let prompted=null,stopped=false;
@@ -230,21 +280,33 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
  // Request browser permissions once per visible group project. No microphone
  // or camera data leaves the browser until the corresponding control is on.
  async function permissions(project){
+  const session=call.session;
   const nav=doc.defaultView?.navigator;
   if(!nav?.mediaDevices?.getUserMedia)return;
   async function needs(name){
    try{return (await nav.permissions.query({name})).state==='prompt';}catch{return true;}
   }
   const [audio,video]=await Promise.all([needs('microphone'),needs('camera')]);
-  if(stopped||activeProject()!==project||!call.active||!eligible().length||doc.hidden)return;
+  if(stopped||activeProject()!==project||call.session!==session||!call.active||!eligible().length||doc.hidden)return;
   if(!audio&&!video||['audio','video'].some(k=>call.pending(k)||call.enabled(k)))return;
+  const request=preview={options:{audio,video},project,session,waiters:[]};
   const release=audio?duplex():null;
   try{
-   preview=nav.mediaDevices.getUserMedia({audio,video});
-   for(const t of (await preview).getTracks())t.stop();
-  }catch{
-   if(!stopped&&activeProject()===project&&call.active)toast('Use Mic or Camera to allow each device separately.');
-  }finally{preview=null;release?.();}
+   const devices=await open(async()=>{
+    if(stopped||activeProject()!==project||call.session!==session||!call.active||!eligible().length||doc.hidden)throw Error('Cancelled');
+    return nav.mediaDevices.getUserMedia(request.options);
+   });
+   const available=new Set(devices.getTracks());
+   for(const waiter of request.waiters){
+    const track=[...available].find(t=>t.kind===waiter.kind);
+    if(!waiter.current()||!track){waiter.reject(Error('Cancelled'));continue;}
+    available.delete(track);waiter.resolve({getTracks:()=>[track]});
+   }
+   for(const t of available)t.stop();
+  }catch(error){
+   for(const waiter of request.waiters)waiter.reject(error);
+   if(!stopped&&activeProject()===project&&call.session===session&&call.active)toast('Use Mic or Camera to allow each device separately.');
+  }finally{if(preview===request)preview=null;release?.();}
  }
  const refresh=()=>{
   const project=activeProject();
@@ -257,7 +319,10 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
  const off=[room.onSignal(call.receive),room.onPresence(refresh),room.onState?.(s=>s?.joined===false?call.leave():refresh())];
  const close=()=>call.leave();
  doc.defaultView?.addEventListener('pagehide',close);
+ const primeAudio=()=>{for(const card of cards.values())card.resume();};
+ doc.addEventListener?.('pointerdown',primeAudio,true);
+ doc.addEventListener?.('keydown',primeAudio,true);
  doc.addEventListener?.('visibilitychange',refresh);
  paint();
- return {refresh,leave:close,stop(){stopped=true;doc.removeEventListener?.('visibilitychange',refresh);close();for(const f of off)f?.();doc.defaultView?.removeEventListener('pagehide',close);join.remove();panel.remove();}};
+ return {refresh,leave:close,stop(){stopped=true;doc.removeEventListener?.('pointerdown',primeAudio,true);doc.removeEventListener?.('keydown',primeAudio,true);doc.removeEventListener?.('visibilitychange',refresh);close();for(const f of off)f?.();doc.defaultView?.removeEventListener('pagehide',close);join.remove();panel.remove();}};
 }
