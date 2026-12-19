@@ -184,7 +184,7 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
   const b=make('button',parent,'font:600 12px system-ui;color:#fff;background:#424a50;border:1px solid #ffffff36;border-radius:6px;padding:4px 8px;cursor:pointer;white-space:nowrap');
   b.type='button';b.textContent=label;b.onclick=click;return b;
  };
- const join=button(anchor.parentNode,'Join call',()=>call.active?leave():call.join());
+ const join=button(anchor.parentNode,'Join call',()=>call.active?leave():joinManually());
  join.style.cssText+=';order:5;flex:none;width:auto;min-width:78px;justify-content:center;align-items:center;align-self:center;margin:0 6px;padding:2px 8px;min-height:22px;height:22px;';
  anchor.parentNode.insertBefore(join,anchor);
  const panel=make('section',doc.body,'position:fixed;bottom:20px;right:16px;z-index:10000;background:#15191ff5;box-shadow:0 8px 32px #0006;color:white;border-radius:12px;padding:10px;font:13px system-ui;max-width:calc(100vw - 48px)');
@@ -280,8 +280,11 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
   return openDevice(options,current);
  };
  const call=desktopCall({room,eligible,display,remove,notify:paint,capture});
- let prompted=null,stopped=false;
- function leave(){prompted=activeProject();call.leave();}
+ let prompted=null,checking=null,optedOut=new Set(),disconnected=false,stopped=false;
+ // Losing the desktop, changing views and reconnecting the room close
+ // the call too. Only a deliberate Leave opts out of muted auto-join.
+ function leave(){optedOut.add(activeProject());call.leave();}
+ function joinManually(){if(stopped||disconnected||!activeProject())return;optedOut.delete(activeProject());call.join();}
  // Request browser permissions once per visible group project. No microphone
  // or camera data leaves the browser until the corresponding control is on.
  async function permissions(project){
@@ -291,20 +294,25 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
   async function needs(name){
    try{return (await nav.permissions.query({name})).state==='prompt';}catch{return true;}
   }
+  if(checking===session)return;
+  checking=session;
   const [audio,video]=await Promise.all([needs('microphone'),needs('camera')]);
-  if(stopped||activeProject()!==project||call.session!==session||!call.active||!eligible().length||doc.hidden)return;
+  if(checking===session)checking=null;
+  const currentSession=()=>!stopped&&activeProject()===project&&call.session===session&&call.active&&eligible().length>0&&!doc.hidden;
+  if(!currentSession())return;
+  prompted=project;
   if(!audio&&!video||['audio','video'].some(k=>call.pending(k)||call.enabled(k)))return;
   const request=preview={options:{audio,video},project,session,waiters:[]};
   const release=audio?duplex():null;
   try{
    const devices=await open(async()=>{
-    if(stopped||activeProject()!==project||call.session!==session||!call.active||!eligible().length||doc.hidden)throw Error('Cancelled');
+    if(!currentSession())throw Error('Cancelled');
     return nav.mediaDevices.getUserMedia(request.options);
    });
    const available=new Set(devices.getTracks());
    for(const waiter of request.waiters){
     const track=[...available].find(t=>t.kind===waiter.kind);
-    if(!waiter.current()||!track){waiter.reject(Error('Cancelled'));continue;}
+    if(!currentSession()||!waiter.current()||!track){waiter.reject(Error('Cancelled'));continue;}
     available.delete(track);waiter.resolve({getTracks:()=>[track]});
    }
    for(const t of available)t.stop();
@@ -315,8 +323,7 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
    const retrySeparate=audio&&video&&['NotFoundError','NotReadableError','OverconstrainedError'].includes(error?.name);
    let retried=false;
    for(const waiter of request.waiters){
-    const current=()=>waiter.current()&&!stopped&&activeProject()===project&&call.session===session&&
-     call.active&&eligible().length>0&&!doc.hidden;
+    const current=()=>waiter.current()&&currentSession();
     if(!retrySeparate||!current()){waiter.reject(error);continue;}
     retried=true;
     openDevice({[waiter.kind]:true},current).then(result=>{
@@ -328,14 +335,19 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
   }finally{if(preview===request)preview=null;release?.();}
  }
  const refresh=()=>{
+  if(stopped||disconnected)return;
   const project=activeProject();
   if(!eligible().length)call.leave();
-  else if(project&&project!==prompted&&!doc.hidden){
-   prompted=project;call.join();void permissions(project);
+  else if(project&&!optedOut.has(project)&&!doc.hidden){
+   if(!call.active)call.join();else call.sync();
+   if(project!==prompted)void permissions(project);
   }else call.sync();
   paint();
  };
- const off=[room.onSignal(call.receive),room.onPresence(refresh),room.onState?.(s=>s?.joined===false?call.leave():refresh())];
+ const off=[room.onSignal(call.receive),room.onPresence(refresh),room.onState?.(s=>{
+  if(typeof s?.joined==='boolean')disconnected=!s.joined;
+  if(disconnected)call.leave();else refresh();
+ })];
  const close=()=>call.leave();
  doc.defaultView?.addEventListener('pagehide',close);
  const primeAudio=()=>{for(const card of cards.values())card.resume();};
