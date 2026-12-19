@@ -703,13 +703,23 @@ function applyFlSelection(){
 function publishFlSelection(){
  cancelFlSelection();
  if(!engine.ready||!flRoomActive()||!mirrorUi?.follow.enabled||!flLive.room.canSend)return;
- const raw=pattern()?.cloudRaw;
- const number=flPatternNumber(raw,project.cloud.rawProject);
+ // Use the same identity as live rack edits, even before the score DTO
+ // arrives. Never publish pattern()'s fallback row for a missing selection.
+ const selected=project.patterns.find(p=>p.id===project.selectedPattern);
+ if(!selected)return;
+ const number=flPatternNumber(selected.cloudRaw??{id:selected.cloudId??selected.id},project.cloud.rawProject);
  if(number==null||flSelectedPattern(flLive.state())===number)return;
  try{flLive.send(flSelectPatternOps(number));}
  catch(error){clientLog('fl-pattern-select-failed',{number,code:error?.code??null});}
 }
-function selectPattern(id,publish=true){clearPianoSelection();stepPage=0;engine.selectedPattern=id;project.selectedPattern=id;selectedNote=null;const p=pattern();selectedChannel=Object.keys(p.notes||{}).find(k=>p.notes[k].length)||Object.keys(p.cloudSources||{})[0]||selectedChannel;syncRackFocus();renderAll();/* issue #11: arm the newly selected pattern so its Play is one data-channel message */engine.armPatternPreview?.('pattern-selected');if(publish)publishFlSelection();}
+function selectPattern(id,publish=true){
+ clearPianoSelection();stepPage=0;engine.selectedPattern=id;project.selectedPattern=id;selectedNote=null;
+ const p=pattern();
+ selectedChannel=Object.keys(p.notes||{}).find(k=>p.notes[k].length)||Object.keys(p.cloudSources||{})[0]||selectedChannel;
+ // Publish before the full playlist redraw and preview setup.
+ if(publish)publishFlSelection();
+ syncRackFocus();renderAll();engine.armPatternPreview?.('pattern-selected');
+}
 /** FL names a new pattern "Pattern N": the first N not already in use. */
 function nextPatternName(){const used=new Set(project.patterns.map(p=>p.name));let n=project.patterns.filter(p=>p.id!=='empty').length+1;while(used.has(`Pattern ${n}`))n++;return`Pattern ${n}`;}
 /** FL names a new pattern after its number; an FL-shaped project's next pattern gets FL's next free number. */
