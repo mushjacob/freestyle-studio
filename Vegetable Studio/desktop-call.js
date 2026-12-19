@@ -145,8 +145,12 @@ export function desktopCall({room,eligible,display,remove,notify,createPeer=opti
   try{
    const result=await capture({[kind]:true},()=>requests.get(kind)===token);
    if(requests.get(kind)!==token){result.getTracks().forEach(t=>t.stop());return;}
-   const [track]=result.getTracks();
-   if(!track||track.readyState==='ended')throw Error('No active track');
+   const captured=result.getTracks(),track=captured.find(t=>t.kind===kind&&t.readyState!=='ended');
+   for(const extra of captured)if(extra!==track)extra.stop();
+   if(!track)throw Error('No active track');
+   // Capture was explicitly requested and the toggle token is still current.
+   // A disabled track sends silence or black frames even after OS unmute.
+   if(track.enabled===false)track.enabled=true;
    outgoing??=stream();tracks.set(kind,track);outgoing.addTrack?.(track);
    if(kind==='audio'){releaseMic=release;release=null;setCallMicrophone(track);}
    // An interrupted input is still owned by the user. Show its actual state
@@ -262,6 +266,10 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
   result.then(clear,clear);
   return result;
  }
+ const openDevice=(options,current)=>open(async()=>{
+  if(!current())throw Error('Cancelled');
+  return doc.defaultView.navigator.mediaDevices.getUserMedia(options);
+ });
  const capture=(options,current)=>{
   const kind=Object.keys(options)[0];
   const request=preview;
@@ -269,10 +277,7 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
    // An explicit toggle during the prompt can use that very track.
    return new Promise((resolve,reject)=>request.waiters.push({kind,current,resolve,reject}));
   }
-  return open(async()=>{
-   if(!current())throw Error('Cancelled');
-   return doc.defaultView.navigator.mediaDevices.getUserMedia(options);
-  });
+  return openDevice(options,current);
  };
  const call=desktopCall({room,eligible,display,remove,notify:paint,capture});
  let prompted=null,stopped=false;
@@ -304,8 +309,22 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
    }
    for(const t of available)t.stop();
   }catch(error){
-   for(const waiter of request.waiters)waiter.reject(error);
-   if(!stopped&&activeProject()===project&&call.session===session&&call.active)toast('Use Mic or Camera to allow each device separately.');
+   // getUserMedia({audio:true,video:true}) fails as a unit. A missing or
+   // busy camera must not discard an explicit Mic tap during the prompt.
+   // Never retry a denial, cancellation, or a prompt without a user tap.
+   const retrySeparate=audio&&video&&['NotFoundError','NotReadableError','OverconstrainedError'].includes(error?.name);
+   let retried=false;
+   for(const waiter of request.waiters){
+    const current=()=>waiter.current()&&!stopped&&activeProject()===project&&call.session===session&&
+     call.active&&eligible().length>0&&!doc.hidden;
+    if(!retrySeparate||!current()){waiter.reject(error);continue;}
+    retried=true;
+    openDevice({[waiter.kind]:true},current).then(result=>{
+     if(current())waiter.resolve(result);
+     else{result.getTracks().forEach(t=>t.stop());waiter.reject(Error('Cancelled'));}
+    },waiter.reject);
+   }
+   if(!retried&&!stopped&&activeProject()===project&&call.session===session&&call.active)toast('Use Mic or Camera to allow each device separately.');
   }finally{if(preview===request)preview=null;release?.();}
  }
  const refresh=()=>{
