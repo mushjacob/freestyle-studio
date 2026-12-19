@@ -102,7 +102,7 @@ export class DawMirror{
   const next=electStreamer(this.peers,{selfId:this.selfId,roomDaw:this.roomDaw})?.id||null;
   if(next===this.target){if(!next&&this.state!=='none'){this.setState('none');return;}this.emit('state',this.status());if(next&&!this.session&&!this.retryTimer&&this.state!=='busy')this.want();return;}
   // Streamer change: close the old session, ask the new streamer at once.
-  this.teardown({bye:true});this.cancelRetry();this.target=next;
+  this.teardown({bye:true});this.cancelRetry();this.target=next;this.fastRetryAvailable=!!next;
   if(next)this.want();else this.setState('none');
  }
 
@@ -120,7 +120,14 @@ export class DawMirror{
  }
  beginSession(id){
   const session=this.session={id,streamer:this.target,remote:null,pc:null,pendingIce:[],queue:Promise.resolve(),connected:false,connectTimer:null,graceTimer:null};
-  session.connectTimer=this.set(()=>{if(this.session!==session||session.connected)return;this.log('no connection 8 s after want');this.teardown({bye:true});this.setState('fallback','timeout');},CONNECT_TIMEOUT_MS);
+  session.connectTimer=this.set(()=>{
+   if(this.session!==session||session.connected)return;
+   const retrySoon=this.fastRetryAvailable&&this.state==='connecting';
+   this.log('no connection 8 s after want');this.teardown({bye:true});this.setState('fallback','timeout');
+   // Use one quick retry per streamer. Preserve the original backoff timer
+   // during consent waits and after the first failed connection attempt.
+   if(retrySoon&&this.started&&!this.session&&this.target===session.streamer&&this.state==='fallback')this.scheduleRetry();
+  },CONNECT_TIMEOUT_MS);
   this.retryTimer=this.set(()=>{this.retryTimer=null;if(!this.connected)this.want({retry:true});},WANT_RETRY_MS);
   return session;
  }

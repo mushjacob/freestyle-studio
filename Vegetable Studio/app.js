@@ -847,16 +847,27 @@ function rackGestureCommit(result){
 const liveRackWrites=new Map();
 function publishRackSteps(changed,before,registered=new Map()){
  if(!flRoomActive()||!flLive.room.canSend)return;
- const raw=pattern()?.cloudRaw,number=flPatternNumber(raw?.data?.pattern?raw.data:raw,project.cloud.rawProject);
+ const selected=pattern();if(!selected)return;
+ const raw=selected.cloudRaw,dto=raw?.data?.pattern?raw.data:raw;
+ const number=flPatternNumber(dto??{id:selected.cloudId??selected.id},project.cloud.rawProject);
  if(!Number.isSafeInteger(number)||number<1||number>9999)return;
  const state=flLive.state(),ops=[],seen=new Set();
  if(state['pat/'+number+'/del']===1)return;
  for(const [id,next] of changed){
-  const sourceId=registered.get(id)??id,c=project.channels.find(item=>item.id===sourceId);
-  const index=flChannelNumber(c);
+  const channelId=registered.get(id)??id,c=project.channels.find(item=>item.id===channelId);
   // Plug-in steps serialize as pitched MIDI; sending a grid as well would
   // layer a second note on top of the server's piano projection.
-  if(index===null||!c.patternSource||c.cloudSource?.kind!=='sample'||String(c.patternId)!==String(pattern().id))continue;
+  if(!c?.patternSource||c.cloudSource?.kind!=='sample'||String(c.patternId)!==String(selected.id))continue;
+  // A legacy FL import can carry the channel on its sole pattern source.
+  // Do not assign that identity to a new row while the saved DTO is stale.
+  let index=flChannelNumber(c);
+  if(index===null){
+   const sources=dto?.pattern?.sources,sourceId=c.sourceId??c.cloudSource.id;
+   if(!Array.isArray(sources)||sources.length!==1||sourceId==null||sources[0]?.id==null||
+      String(sources[0].id)!==String(sourceId)||String(c.cloudSource.id)!==String(sourceId))continue;
+   index=flSourceRef(c.cloudSource,dto)?.channel??null;
+   if(index===null)continue;
+  }
   const key='ch/'+index+'/g/'+number,prior=before[id]||[],row=state[key]??'';
   if(seen.has(key))return;
   seen.add(key);
@@ -898,7 +909,7 @@ function publishRackSteps(changed,before,registered=new Map()){
 }
 function editRackRows(changes){
  const prior={...pattern().steps};
- return rackEdit(()=>{for(const [id,steps]of changes)pattern().steps[id]=steps;},
+ return rackEdit(()=>{pattern().steps||={};for(const [id,steps]of changes)pattern().steps[id]=steps;},
   ()=>publishRackSteps(changes,prior));
 }
 async function commitRackSteps(result){
@@ -1115,7 +1126,7 @@ function renderRack(){if(rackStepGesture.active){rackRenderDeferred=true;return;
 // declared output lane, a non-Master bus, else the one lane that plays this pattern.
 const rowModel=rackDisplayRows().find(item=>item.channel?.id===c.id)?.model||null,mixerTarget=rackMixerTarget(c,rowModel),mixerButton=row.querySelector('.channel-number');// FL: the box shows the mixer track number; "-" is the Master (or no verified output).
 mixerButton.textContent=flInsertNumber(rowModel)??rackMixerNumber(mixerTarget);mixerButton.disabled=!mixerTarget;mixerButton.title=mixerTarget?`Open ${mixerTarget.name}`:'No verified mixer output';mixerButton.onclick=()=>{if(!mixerTarget)return;selectedMixerKey=mixerTarget.key;mixerChannel=mixerTarget.id;showWindow('mixer');renderMixer();};row.querySelector('.channel-name').onclick=event=>{selectedChannel=id;selectedRackRow=rowId;rackSelector.selection.focus(rowId);renderRack();renderPiano();if((event?.detail??0)<=1&&mirrorUi?.openPlugin(c))return;if((event?.detail??0)<=1&&!(c.type==='sample'&&c.audioFileId&&channelSettings?.open(id)))togglePluginWindow(id);};row.querySelector('.channel-name').ondblclick=()=>{if(!channelPlugin(c)&&!(c.type==='sample'&&c.audioFileId&&channelSettings?.open(id)))instrumentDialog(id);};row.querySelector('.channel-name').oncontextmenu=e=>{e.preventDefault();channelMenu(e,id);};{const preview=row.querySelector('.note-preview'),openPiano=()=>{selectedChannel=id;showWindow('piano');renderPiano();};preview?.addEventListener('click',openPiano);preview?.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();openPiano();}});}
- row.querySelectorAll('.step').forEach(b=>{b.onpointerdown=e=>beginRackStep(e,b);b.onclick=e=>{if(e.detail!==0||rackStepGesture.active||!rackStepEditable())return;const before=pattern().steps[id]||Array(Math.max(16,Math.ceil(patternLengthBeats(pattern())*4))).fill(false),next=useBothStepButtons?true:!before[Number(b.dataset.step)];if(!!before[Number(b.dataset.step)]===next)return;edit(()=>{const steps=before.slice();steps[Number(b.dataset.step)]=next;pattern().steps[id]=steps;});};b.oncontextmenu=e=>{e.preventDefault();if(rackStepGesture.active||!rackStepEditable()||!pattern().steps[id]?.[Number(b.dataset.step)])return;edit(()=>{const steps=pattern().steps[id].slice();steps[Number(b.dataset.step)]=false;pattern().steps[id]=steps;});};});
+ row.querySelectorAll('.step').forEach(b=>{b.onpointerdown=e=>beginRackStep(e,b);b.onclick=e=>{if(e.detail!==0||rackStepGesture.active||!rackStepEditable())return;const before=pattern().steps[id]||Array(Math.max(16,Math.ceil(patternLengthBeats(pattern())*4))).fill(false),next=useBothStepButtons?true:!before[Number(b.dataset.step)];if(!!before[Number(b.dataset.step)]===next)return;const steps=before.slice();steps[Number(b.dataset.step)]=next;editRackRows([[id,steps]]);};b.oncontextmenu=e=>{e.preventDefault();if(rackStepGesture.active||!rackStepEditable()||!pattern().steps[id]?.[Number(b.dataset.step)])return;const steps=pattern().steps[id].slice();steps[Number(b.dataset.step)]=false;editRackRows([[id,steps]]);};});
  if(!liveRackControls(row,rowId,c))bindRackControls(row,c);bindRackSampleDrag(row,c);});
  let pager=$('#rack-step-page');if(!pager){pager=document.createElement('select');pager.id='rack-step-page';pager.title='Step sequencer bar';pager.style.cssText='font-size:9px;padding:2px;height:21px';$('#rack-info').before(pager);}pager.innerHTML=Array.from({length:Math.max(1,Math.ceil(rackBars))},(_,i)=>`<option value="${i}" ${i===stepPage?'selected':''}>Bar ${i+1}</option>`).join('');pager.onchange=()=>{stepPage=+pager.value;renderRack();};
  $('#rack-info').textContent=`${rackSteps} STEPS　/　${rackBars} BAR${rackBars!==1?'S':''}`;{const stepsBox=$('#rack-steps');if(stepsBox){stepsBox.textContent=String(rackSteps);stepsBox.title=`Pattern length: ${rackSteps} steps (${rackBars} bar${rackBars!==1?'s':''})`;}}rackSelector?.sync();syncRackGraph();applyRackStepOverlay();paintRackChannelDecor();applyRackZipKeyboard();
@@ -3293,7 +3304,7 @@ function rackStepOperation(ids,label,transform){
  const apply=()=>{
   if([...next.keys()].some(id=>!project.channels.some(c=>c.id===id)))return commitRackSteps({stepsByChannel:next,label}).catch(error=>{fail(error);return false;});
   engine.patternHistory?.hintLabel?.(label,{kind:'pattern'});
-  const applied=edit(()=>{const p=pattern();p.steps||={};for(const [id,steps]of next)p.steps[id]=steps;});
+  const applied=editRackRows(next);
   if(!applied){engine.patternHistory?.hintLabel?.(null);return false;}
   // QA round 18: "applied" means saved. A refused save resolves false (the
   // engine has rolled the repaint back and shown the error).
