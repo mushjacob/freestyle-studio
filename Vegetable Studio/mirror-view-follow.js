@@ -11,7 +11,7 @@ const dtoOf=entry=>{const raw=entry?.cloudRaw??entry;return raw?.data?.pattern?r
 /** The Vegetable pattern id showing FL pattern `number`, or null. */
 export function patternIdForFlNumber(patterns,number,rawProject){
  if(!Number.isSafeInteger(number))return null;
- for(const pattern of Array.isArray(patterns)?patterns:[]){const dto=dtoOf(pattern);if(dto&&flPatternNumber(dto,rawProject)===number)return pattern.id;}
+ for(const pattern of Array.isArray(patterns)?patterns:[]){const raw=pattern?.cloudRaw??pattern;if(raw&&flPatternNumber(raw,rawProject)===number)return pattern.id;}
  return null;
 }
 /** The FL Channel Rack index of a Vegetable channel (a pattern source with `dawRef.channel`), or null. */

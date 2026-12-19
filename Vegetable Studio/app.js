@@ -704,7 +704,7 @@ function publishFlSelection(){
  cancelFlSelection();
  if(!engine.ready||!flRoomActive()||!mirrorUi?.follow.enabled||!flLive.room.canSend)return;
  const raw=pattern()?.cloudRaw;
- const number=flPatternNumber(raw?.data?.pattern?raw.data:raw,project.cloud.rawProject);
+ const number=flPatternNumber(raw,project.cloud.rawProject);
  if(number==null||flSelectedPattern(flLive.state())===number)return;
  try{flLive.send(flSelectPatternOps(number));}
  catch(error){clientLog('fl-pattern-select-failed',{number,code:error?.code??null});}
@@ -849,7 +849,7 @@ function publishRackSteps(changed,before,registered=new Map()){
  if(!flRoomActive()||!flLive.room.canSend)return;
  const selected=pattern();if(!selected)return;
  const raw=selected.cloudRaw,dto=raw?.data?.pattern?raw.data:raw;
- const number=flPatternNumber(dto??{id:selected.cloudId??selected.id},project.cloud.rawProject);
+ const number=flPatternNumber(raw??{id:selected.cloudId??selected.id},project.cloud.rawProject);
  if(!Number.isSafeInteger(number)||number<1||number>9999)return;
  const state=flLive.state(),ops=[],seen=new Set();
  if(state['pat/'+number+'/del']===1)return;
@@ -4864,7 +4864,7 @@ var flCursors=null;
 try{flCursors=installFlCursors({getRoom:()=>freestyleHost()?.dawRoom,isActive:()=>!!flLive?.active&&flLive.room.joined&&isFlShapedProject(),getPpq:()=>flRoomPpq(flLive.state()),
  panels:{playlist:()=>$('#playlist'),piano:()=>$('#piano'),rack:()=>$('#rack'),mixer:()=>$('#mixer')},
  playlist:{grids:()=>$$('#playlist .lane-grid'),origin:grid=>playlistGridOrigin(grid),barWidth:()=>barWidth,viewport:()=>$('#arrangement-scroll')},
- piano:{grid:()=>$('#piano-grid'),viewport:()=>$('#piano-scroll'),barWidth:()=>pianoBarWidth,rowHeight:()=>pianoRowHeight,pitches:PIANO_PITCH_COUNT,channel:()=>flSourceRef(channel()?.cloudSource)?.channel??null,pattern:()=>{const p=pattern(),raw=p?.cloudRaw?.data?.pattern?p.cloudRaw.data:p?.cloudRaw;return flPatternNumber(raw,project?.cloud?.rawProject);}},
+ piano:{grid:()=>$('#piano-grid'),viewport:()=>$('#piano-scroll'),barWidth:()=>pianoBarWidth,rowHeight:()=>pianoRowHeight,pitches:PIANO_PITCH_COUNT,channel:()=>flSourceRef(channel()?.cloudSource)?.channel??null,pattern:()=>flPatternNumber(pattern()?.cloudRaw,project?.cloud?.rawProject)},
  log:(name,data)=>{try{clientLog(String(name),data instanceof Error?{error:String(data.message)}:data||{});}catch{}}});flCursors.sync();}catch(error){console.warn('[fl-cursors] unavailable:',error?.message||error);}
 // What the Studio API does not publish to FL's room yet, the page says itself as a room member (fl-room.js): a new or
 // renamed pattern's name, and a Studio-made pattern clip's left trim and mute (`o`, `m`).

@@ -439,6 +439,12 @@ export class CloudEngine{
   // CloudSession orders this after an already dispatched preview, before any
   // replacement preview. A late receipt may never revive the cancelled one.
   if(previous?.previewPending){await this.stopPatternPreview();checkCurrent();}
+  // Overlap a cold monitor reconnect with an outstanding score save.
+  // The readiness request is shared by scope and generation. Recheck
+  // after flush so an old connection cannot authorize playback.
+  if(trackId&&(this.pending||this.inFlight)&&this.monitor.state!=='connected'){
+   this.ensureMonitorReady({retry:true}).catch(()=>{});
+  }
   await this.flush();checkCurrent();
   try{
    if(!trackId)throw new Error('The selected project has no playback track context. Reload the project before playing.');
