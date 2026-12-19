@@ -2,6 +2,45 @@ import {duplex,takeMicrophone} from './microphone-session.js';
 // Capture a finite, mono PCM take for the same verified media path as a WAV drop.
 // No native input routing or recording plug-in required.
 let current;
+// Browser WAV takes use the reliable mirror channel. Native FL recording
+// has its own permission and transport protocol. Only a received hello
+// without the capability identifies a legacy host.
+function requestTake(controller,connection,badge,signal){
+ const mirror=controller.mirror;
+ return new Promise((resolve,reject)=>{
+  let timer,take,settled=false;
+  function finish(reason,cancel=false){
+   if(settled)return;
+   settled=true;
+   clearTimeout(timer);off();signal.removeEventListener('abort',abort);
+   if(cancel&&take&&mirror.session===connection)mirror.sendMessage({t:'browser-take',take,action:'cancel'});
+   if(reason)reject(Error(reason));else resolve();
+  }
+  function abort(){finish('Recording cancelled.',true);}
+  function hello(message){
+   if(message.caps?.browserTake!==true)return finish();
+   if(!globalThis.crypto?.randomUUID)return finish('Recording requires a secure browser connection.');
+   clearTimeout(timer);
+   take=crypto.randomUUID();
+   badge.textContent='Waiting for host approval · Cancel';
+   timer=setTimeout(()=>finish('Recording approval timed out.',true),35000);
+   if(!mirror.sendMessage({t:'browser-take',take,action:'request'}))finish('Unable to request recording approval.');
+  }
+  const off=mirror.on('message',message=>{
+   if(mirror.session!==connection)return finish('The recording session changed.');
+   if(!take&&message.t==='hello')return hello(message);
+   if(!take||message.t!=='browser-take'||message.take!==take)return;
+   if(message.action==='approved')finish();
+   if(message.action==='declined')finish('The host declined recording.');
+  });
+  signal.addEventListener('abort',abort,{once:true});
+  if(controller.hello)hello(controller.hello);
+  else{
+   badge.textContent='Connecting to host · Cancel';
+   timer=setTimeout(()=>finish('The host has not finished connecting. Try recording again.'),5000);
+  }
+ });
+}
 export function stopBrowserTake(){
  if(!current)return false;
  current.stop();return true;
@@ -22,7 +61,9 @@ export async function startBrowserTake({controller,prepare,notice}){
  const release=()=>{releaseAudio?.();
   cancelAnimationFrame(frame);monitor.remove();volume?.disconnect();input?.disconnect();
   clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop());};
+ const approval=new AbortController();
  const finish=()=>{
+  approval.abort();
   release();ctx?.close().catch(()=>{});badge.remove();
   window.removeEventListener('pagehide',abort);
   if(controller?.interruptBrowserTake===abort)controller.interruptBrowserTake=null;
@@ -58,6 +99,11 @@ export async function startBrowserTake({controller,prepare,notice}){
   ctx=new AudioContext({latencyHint:'interactive'});
   releaseAudio=duplex();
   ctx.resume().catch(()=>{});
+  if(!controller.hello||controller.hello.caps?.browserTake===true){
+   await requestTake(controller,connection,badge,approval.signal);
+   assertSession();
+   badge.textContent='Connecting microphone · Cancel';
+  }
   stream=await takeMicrophone({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false},video:false});
   if(cancelled){finish();return;}
   assertSession();
