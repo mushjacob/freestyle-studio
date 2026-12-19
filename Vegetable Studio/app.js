@@ -703,13 +703,23 @@ function applyFlSelection(){
 function publishFlSelection(){
  cancelFlSelection();
  if(!engine.ready||!flRoomActive()||!mirrorUi?.follow.enabled||!flLive.room.canSend)return;
- const raw=pattern()?.cloudRaw;
- const number=flPatternNumber(raw,project.cloud.rawProject);
+ // Use the same identity as live rack edits, even before the score DTO
+ // arrives. Never publish pattern()'s fallback row for a missing selection.
+ const selected=project.patterns.find(p=>p.id===project.selectedPattern);
+ if(!selected)return;
+ const number=flPatternNumber(selected.cloudRaw??{id:selected.cloudId??selected.id},project.cloud.rawProject);
  if(number==null||flSelectedPattern(flLive.state())===number)return;
  try{flLive.send(flSelectPatternOps(number));}
  catch(error){clientLog('fl-pattern-select-failed',{number,code:error?.code??null});}
 }
-function selectPattern(id,publish=true){clearPianoSelection();stepPage=0;engine.selectedPattern=id;project.selectedPattern=id;selectedNote=null;const p=pattern();selectedChannel=Object.keys(p.notes||{}).find(k=>p.notes[k].length)||Object.keys(p.cloudSources||{})[0]||selectedChannel;syncRackFocus();renderAll();/* issue #11: arm the newly selected pattern so its Play is one data-channel message */engine.armPatternPreview?.('pattern-selected');if(publish)publishFlSelection();}
+function selectPattern(id,publish=true){
+ clearPianoSelection();stepPage=0;engine.selectedPattern=id;project.selectedPattern=id;selectedNote=null;
+ const p=pattern();
+ selectedChannel=Object.keys(p.notes||{}).find(k=>p.notes[k].length)||Object.keys(p.cloudSources||{})[0]||selectedChannel;
+ // Publish before the full playlist redraw and preview setup.
+ if(publish)publishFlSelection();
+ syncRackFocus();renderAll();engine.armPatternPreview?.('pattern-selected');
+}
 /** FL names a new pattern "Pattern N": the first N not already in use. */
 function nextPatternName(){const used=new Set(project.patterns.map(p=>p.name));let n=project.patterns.filter(p=>p.id!=='empty').length+1;while(used.has(`Pattern ${n}`))n++;return`Pattern ${n}`;}
 /** FL names a new pattern after its number; an FL-shaped project's next pattern gets FL's next free number. */
@@ -3648,6 +3658,8 @@ async function togglePlay({stopInsteadOfPause=false}={}){
  if(modeSwitchPending||stopRequest){toast('Wait for playback to stop before pressing Play.');return false;}
  if(currentPlayClockRead()){const cancelled=playClockRead;playClockRead=null;++transportUiVersion;if(cancelled.scope===playbackUiScope()&&$('#status-message').textContent===cancelled.message)$('#status-message').textContent='Playback request cancelled.';if($('#hint').textContent===cancelled.message)$('#hint').textContent='Playback request cancelled.';paintTransportBusy();return false;}
  if(engine.playAttempt)return stop();
+ // Space and accessible button activation may have no pointerdown. Unlock before any clock read.
+ if(transportClockUnknown())engine.primeTransport?.('play-intent');
  const version=++transportUiVersion,scope=playbackUiScope(),selectedMode=mode,current=()=>version===transportUiVersion&&scope===playbackUiScope()&&!engine.loading&&!modeSwitchPending&&!stopRequest;
  let reading=null;try{let playing=engine.playing;if(!engine.previewing&&transportClockUnknown()){reading={scope,version,message:'Reading playback state in Freestyle…',error:null};playClockRead=reading;$('#status-message').textContent=reading.message;$('#hint').textContent=reading.message;paintTransportBusy();let clock;try{clock=await engine.ensureTransportKnown();}catch(error){if(playClockRead!==reading||!current())return false;if($('#hint').textContent===reading.message)$('#hint').textContent=error.message||String(error);throw error;}if(playClockRead===reading)playClockRead=null;paintTransportBusy();if(!current())return false;playing=clock.playing;}if(playing){if(stopInsteadOfPause)return stop();await engine.pause();if(!current())return false;setPlaylistCursor(engine.positionAt().beat);$('#play').classList.remove('playing');$('#play').textContent='▶';$('#status-message').textContent='Paused';}
  else{const playing=engine.play(project,selectedMode,selectedMode==='song'?{startSeconds:editCursorBeat*60/project.bpm}:undefined);paintTransportBusy();if(engine.playAttempt)$('#status-message').textContent='Starting playback · click Play again to cancel';const result=await playing;if(result===false||!current())return false;$('#play').classList.add('playing');$('#play').textContent='Ⅱ';$('#status-message').textContent=`Playing ${selectedMode==='pattern'?pattern().name:'arrangement'} · ${project.bpm} BPM`;if(selectedMode==='song')rememberSongPlayingStatus($('#status-message').textContent,scope,version);startTransportFrames();}return true;}finally{if(playClockRead===reading)playClockRead=null;if(reading&&scope===playbackUiScope()&&$('#hint').textContent===reading.message)$('#hint').textContent=$('#status-message').textContent;paintTransportBusy();}
@@ -3699,7 +3711,7 @@ function updateTick(t){
 function renderTransportFrame(at){playheadFrame=null;const tick=mirrorUi?.positionAt(at)||engine.positionAt?.(at)||{beat:engine.beat,playing:engine.playing};updateTick(tick);if(tick.playing&&tick.clockAvailable!==false)playheadFrame=requestAnimationFrame(renderTransportFrame);}
 function startTransportFrames(){if(playheadFrame===null)playheadFrame=requestAnimationFrame(renderTransportFrame);}
 // Default primes its sink/receiver on pointer intent over the transport and rack : the first Space/Play is instant.
-document.addEventListener('pointerdown',event=>{if(event.target?.closest?.('#play,#mode,#stop,#rack'))engine.primeTransport?.('pointer-intent');},{passive:true,capture:true});
+document.addEventListener('pointerdown',event=>{if(!mirrorUi?.controller?.connected&&event.target?.closest?.('#play,#mode,#stop,#rack'))engine.primeTransport?.('pointer-intent');},{passive:true,capture:true});
 engine.onTick=t=>{/* DAW mirror: the desktop member's FL position drives the playhead while mirroring */if(mirrorUi?.drivesPlayhead){startTransportFrames();return;}if(t.playing)startTransportFrames();else{if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;updateTick(t);}};engine.onEnded=stop;
 async function toggleLoopPlayback(){const scope=playbackUiScope(),clock=await engine.ensureTransportKnown({loop:true});if(scope!==playbackUiScope()||engine.loading)throw Object.assign(new Error('The project changed before its loop could be toggled.'),{name:'AbortError'});if(transportClockUnknown(clock)||typeof clock.loopEnabled!=='boolean')throw new Error('Freestyle has not supplied the current loop state.');const bpm=Number(project.bpm)||Number(clock.bpm)||120,plan=loopToggleRange(clock,bpm,lastLoopBeats);if(plan.remember)lastLoopBeats=plan.remember;if(plan.needsRegion){toast('Set a loop region first: right-drag the Playlist ruler.');return null;}const{remember,needsRegion,...range}=plan;return playlistLoop.apply(range);}
 let lastLoopBeats=null;

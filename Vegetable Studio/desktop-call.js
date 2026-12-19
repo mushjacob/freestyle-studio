@@ -304,6 +304,13 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
   if(!audio&&!video||['audio','video'].some(k=>call.pending(k)||call.enabled(k)))return;
   const request=preview={options:{audio,video},project,session,waiters:[]};
   const release=audio?duplex():null;
+  function retryDevice(waiter){
+   const current=()=>waiter.current()&&currentSession();
+   openDevice({[waiter.kind]:true},current).then(result=>{
+    if(current())waiter.resolve(result);
+    else{result.getTracks().forEach(t=>t.stop());waiter.reject(Error('Cancelled'));}
+   },waiter.reject);
+  }
   try{
    const devices=await open(async()=>{
     if(!currentSession())throw Error('Cancelled');
@@ -311,8 +318,11 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
    });
    const available=new Set(devices.getTracks());
    for(const waiter of request.waiters){
-    const track=[...available].find(t=>t.kind===waiter.kind);
-    if(!currentSession()||!waiter.current()||!track){waiter.reject(Error('Cancelled'));continue;}
+    if(!currentSession()||!waiter.current()){waiter.reject(Error('Cancelled'));continue;}
+    // A permission preview can end before an explicit device tap is serviced.
+    // Retry only that pending toggle, once, through the serialized capture path.
+    const track=[...available].find(t=>t.kind===waiter.kind&&t.readyState!=='ended');
+    if(!track){retryDevice(waiter);continue;}
     available.delete(track);waiter.resolve({getTracks:()=>[track]});
    }
    for(const t of available)t.stop();
@@ -323,13 +333,9 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
    const retrySeparate=audio&&video&&['NotFoundError','NotReadableError','OverconstrainedError'].includes(error?.name);
    let retried=false;
    for(const waiter of request.waiters){
-    const current=()=>waiter.current()&&currentSession();
-    if(!retrySeparate||!current()){waiter.reject(error);continue;}
+    if(!retrySeparate||!waiter.current()||!currentSession()){waiter.reject(error);continue;}
     retried=true;
-    openDevice({[waiter.kind]:true},current).then(result=>{
-     if(current())waiter.resolve(result);
-     else{result.getTracks().forEach(t=>t.stop());waiter.reject(Error('Cancelled'));}
-    },waiter.reject);
+    retryDevice(waiter);
    }
    if(!retried&&!stopped&&activeProject()===project&&call.session===session&&call.active)toast('Use Mic or Camera to allow each device separately.');
   }finally{if(preview===request)preview=null;release?.();}
@@ -351,9 +357,12 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
  const close=()=>call.leave();
  doc.defaultView?.addEventListener('pagehide',close);
  const primeAudio=()=>{for(const card of cards.values())card.resume();};
+ // Touch and pen grant transient activation at pointerup.
+ const activateTouch=event=>{if(event.pointerType==='touch'||event.pointerType==='pen')primeAudio(event);};
+ doc.addEventListener?.('pointerup',activateTouch,true);
  doc.addEventListener?.('pointerdown',primeAudio,true);
  doc.addEventListener?.('keydown',primeAudio,true);
  doc.addEventListener?.('visibilitychange',refresh);
  paint();
- return {refresh,leave:close,stop(){stopped=true;doc.removeEventListener?.('pointerdown',primeAudio,true);doc.removeEventListener?.('keydown',primeAudio,true);doc.removeEventListener?.('visibilitychange',refresh);close();for(const f of off)f?.();doc.defaultView?.removeEventListener('pagehide',close);join.remove();panel.remove();}};
+ return {refresh,leave:close,stop(){stopped=true;doc.removeEventListener?.('pointerdown',primeAudio,true);doc.removeEventListener?.('pointerup',activateTouch,true);doc.removeEventListener?.('keydown',primeAudio,true);doc.removeEventListener?.('visibilitychange',refresh);close();for(const f of off)f?.();doc.defaultView?.removeEventListener('pagehide',close);join.remove();panel.remove();}};
 }

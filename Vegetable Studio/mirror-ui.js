@@ -98,6 +98,9 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
  }
  // Autoplay policy: the mirror's audio context starts on a user gesture.
  const gesture=event=>{if(event.target===chip&&chip.onclick)return;controller?.resume();};
+ // Touch and pen grant transient activation at pointerup.
+ const activateTouch=event=>{if(event.pointerType==='touch'||event.pointerType==='pen')gesture(event);};
+ doc?.addEventListener?.('pointerup',activateTouch,true);
  doc?.addEventListener?.('pointerdown',gesture,true);doc?.addEventListener?.('keydown',gesture,true);
  monitor?.addEventListener?.('volume',event=>controller?.setVolume(event.detail?.volume));
  // The user's own scroll / zoom in the Playlist turns Follow off.
@@ -156,6 +159,6 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
    }
    controller.toggleRecord();paint();return true;
   },
-  stop(){call?.stop();controller?.stop();controller=null;boundProject='';for(const off of hostOff.splice(0))try{off?.();}catch{}doc?.removeEventListener?.('pointerdown',gesture,true);doc?.removeEventListener?.('keydown',gesture,true);chip?.remove();followButton?.remove();},
+  stop(){call?.stop();controller?.stop();controller=null;boundProject='';for(const off of hostOff.splice(0))try{off?.();}catch{}doc?.removeEventListener?.('pointerdown',gesture,true);doc?.removeEventListener?.('pointerup',activateTouch,true);doc?.removeEventListener?.('keydown',gesture,true);chip?.remove();followButton?.remove();},
  };
 }
