@@ -288,7 +288,7 @@ export class WaveformPyramid{
   * user space; column density follows the ctx transform (device pixels).
   * Range: startFrame/endFrame, or startSec/endSec (needs the overview's sample rate).
   */
- paint(ctx,clipId,{x=0,y=0,width,height,startFrame,endFrame,startSec,endSec,gain=1,color='#c2cfe4',rmsColor='rgba(238,245,255,.45)',mono=false,clear=false}={}){
+ paint(ctx,clipId,{x=0,y=0,width,height,startFrame,endFrame,startSec,endSec,gain=1,color='#c2cfe4',rmsColor='rgba(238,245,255,.45)',mono=false,compact=false,clear=false}={}){
   const info=this.info(clipId);
   if(clear)ctx.clearRect(x,y,width,height);
   if(!info){this.prefetch(clipId);return{status:'empty',info:null};}
@@ -299,19 +299,27 @@ export class WaveformPyramid{
   const data=this.columns(clipId,{startFrame,endFrame,columns});
   if(data.status==='empty')return{status:'empty',info};
   const rows=mono?1:data.channels.length,rowHeight=height/rows,step=width/columns,minThickness=1/scale;
-  const clamp=value=>Math.max(-1,Math.min(1,value*gain));
+  // Folded arrangement lanes have only ~8 CSS pixels below the title.
+  // A fixed log scale lifts quiet peaks above the one-pixel stroke without
+  // changing silence or rescaling as the visible source range changes.
+  const linear=value=>Math.max(-1,Math.min(1,value*gain));
+  const amplitude=compact?value=>{
+   const level=linear(value);
+   return Math.sign(level)*Math.log1p(255*Math.abs(level))/Math.log(256);
+  }:linear;
   const draw=(channelIndex,row,kind)=>{
    const channel=data.channels[channelIndex],center=y+(row+.5)*rowHeight,half=rowHeight*.46;
    let previousTop=null,previousBottom=null;
    for(let column=0;column<columns;column++){
     if(!channel.known[column]){previousTop=previousBottom=null;continue;}
     let top,bottom;
-    if(kind==='rms'){const level=Math.min(1,Math.abs(channel.rms[column]*gain))*half;top=center-level;bottom=center+level;}
+    if(kind==='rms'){const level=Math.abs(amplitude(channel.rms[column]))*half;top=center-level;bottom=center+level;}
     else{
-     top=center-clamp(channel.max[column])*half;bottom=center-clamp(channel.min[column])*half;
+     const peakTop=center-amplitude(channel.max[column])*half,peakBottom=center-amplitude(channel.min[column])*half;
+     top=peakTop;bottom=peakBottom;
      // Join neighbouring columns so a zoomed-in wave is a continuous line.
      if(previousTop!==null){if(previousBottom<top)top=previousBottom;if(previousTop>bottom)bottom=previousTop;}
-     previousTop=center-clamp(channel.max[column])*half;previousBottom=center-clamp(channel.min[column])*half;
+     previousTop=peakTop;previousBottom=peakBottom;
     }
     ctx.rect(x+column*step,top,step,Math.max(minThickness,bottom-top));
    }

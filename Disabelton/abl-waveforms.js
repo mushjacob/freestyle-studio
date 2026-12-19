@@ -87,7 +87,7 @@ export class AblWaveforms{
   return canvas;
  }
  /** Paint one canvas: `from..to` px of a strip whose px 0 shows `startSec`. Returns the pyramid status. */
- draw(canvas,{clipId,from,to,height,startSec,pxPerSec,gain=1,color,rmsColor,signature}){
+ draw(canvas,{clipId,from,to,height,startSec,pxPerSec,gain=1,color,rmsColor,signature,compact=false}){
   const dpr=Math.max(1,Math.min(3,this.view.devicePixelRatio||1)),width=to-from;
   const key=`${signature}|${from}|${to}|${height}|${dpr}|${this.epoch}`;
   if(canvas._ablKey===key){this.stats.skips++;return canvas.dataset.waveformStatus||'empty';}
@@ -96,7 +96,7 @@ export class AblWaveforms{
   if(canvas.width!==pixelWidth)canvas.width=pixelWidth;if(canvas.height!==pixelHeight)canvas.height=pixelHeight;
   canvas.style.left=`${from}px`;canvas.style.width=`${width}px`;canvas.style.height=`${height}px`;
   const ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);
-  const result=this.pyramid.paint(ctx,clipId,{x:0,y:0,width,height,startSec:startSec+from/pxPerSec,endSec:startSec+to/pxPerSec,gain,color,rmsColor,mono:height<36});
+  const result=this.pyramid.paint(ctx,clipId,{x:0,y:0,width,height,startSec:startSec+from/pxPerSec,endSec:startSec+to/pxPerSec,gain,color,rmsColor,mono:height<36,compact});
   canvas._ablKey=key;canvas.dataset.waveformStatus=result.status;
   this.stats.paints++;if(result.status==='empty')this.stats.empty++;
   return result.status;
@@ -115,7 +115,7 @@ export class AblWaveforms{
    const override=element.dataset.waveOffset,source=clipSourceWindow({start:clip.start,length:clip.length,offset:clip.offset,bpm,pxPerBeat,elementLeft:rect.left-(element.parentElement?.getBoundingClientRect().left??rect.left-element.offsetLeft),elementWidth:rect.width,offsetOverride:override!==undefined&&override!==''?Number(override):null});
    if(!source)continue;
    const canvas=this.canvasFor(host,'abl-wave-canvas'),top=canvas.offsetTop||12,height=Math.max(4,Math.round((element.clientHeight||rect.height-2)-top));span.from=Math.max(0,span.from-(element.clientLeft||0));span.to=Math.max(span.from+1,span.to-(element.clientLeft||0));const placementGain=this.pyramid.info(clipId)?.placement?.gain;
-   const status=this.draw(canvas,{clipId,from:span.from,to:span.to,height,startSec:source.startSec,pxPerSec:source.pxPerSec,gain:finite(placementGain)?placementGain:1,color:'rgba(0,0,0,.66)',rmsColor:'rgba(0,0,0,.22)',signature:`${clipId}|${source.startSec.toFixed(6)}|${source.pxPerSec.toFixed(6)}|${placementGain}`});
+   const status=this.draw(canvas,{clipId,from:span.from,to:span.to,height,compact:height<=12,startSec:source.startSec,pxPerSec:source.pxPerSec,gain:finite(placementGain)?placementGain:1,color:'rgba(0,0,0,.66)',rmsColor:'rgba(0,0,0,.22)',signature:`${clipId}|${source.startSec.toFixed(6)}|${source.pxPerSec.toFixed(6)}|${placementGain}`});
    host.dataset.waveformStatus=status==='empty'?(this.pyramid.clips.get(clipId)?.lastError&&!this.pyramid.has(clipId)?'error':'loading'):'ready';
   }
   try{this.onPaint?.(this.stats);}catch{}
