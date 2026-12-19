@@ -1,9 +1,15 @@
+import {duplex,setCallMicrophone} from './microphone-session.js';
 /** Media-only counterpart of FreestyleCall's CallEnvelope. The mirror owns the
  * room membership. A call never claims it or enables capture on its own. */
 export function desktopCall({room,eligible,display,remove,notify,createPeer=options=>new RTCPeerConnection(options),
  sessionId=()=>crypto.randomUUID(),stream=()=>new MediaStream(),capture=o=>navigator.mediaDevices.getUserMedia(o)}){
  const peers=new Map(),tracks=new Map(),requests=new Map();
- let session=null;
+ let session=null,releaseMic;
+ let outgoing;
+ function attach(p,track){
+  // Bind both devices to a single stream even when the camera starts first.
+  if(!p.pc.getSenders().some(s=>s.track===track))p.pc.addTrack(track,outgoing);
+ }
  function send(p,t,data={}){
   if(peers.get(p.id)!==p||!session)return;
   try{room.sendSignal(p.id,{call:{v:1,s:session,...(p.remote?{r:p.remote}:{}),t,...data}});}catch{ /* room closed during teardown */ }
@@ -31,16 +37,41 @@ export function desktopCall({room,eligible,display,remove,notify,createPeer=opti
   pc.onconnectionstatechange=()=>{
    if(pc.connectionState==='failed'&&peers.get(p.id)===p)pc.restartIce();
   };
-  pc.onnegotiationneeded=()=>enqueue(p,async()=>{
-   if(pc.signalingState!=='stable')return;
+  // A device can be enabled while the other device's offer is pending.
+  // Keep the request until the current exchange is complete.
+  pc.onnegotiationneeded=()=>{p.needsOffer=true;offer(p);};
+  for(const track of tracks.values())attach(p,track);
+  media(p);
+ }
+ function offer(p){
+  enqueue(p,async()=>{
+   const pc=p.pc;
+   if(!p.needsOffer||pc.signalingState!=='stable')return;
+   p.needsOffer=false;
    await pc.setLocalDescription();
    send(p,'sdp',{kind:pc.localDescription.type,sdp:pc.localDescription.sdp});
   });
-  for(const track of tracks.values())pc.addTrack(track);
-  media(p);
+ }
+ // On rollback, an answer can leave our first mic sender receive-only
+ // even though getSenders still includes its track. Offer it once more, never
+ // reacquire hardware or loop against a peer declining the media section.
+ function reconcile(p){
+  const pc=p.pc;
+  if(pc.signalingState!=='stable'||!pc.getTransceivers)return;
+  for(const [kind,track] of tracks){
+   const tx=pc.getTransceivers().find(t=>t.sender.track===track);
+   if(tx&&['sendonly','sendrecv'].includes(tx.currentDirection)){
+    p.retried.delete(kind);continue;
+   }
+   if(p.retried.get(kind)===track)continue;
+   p.retried.set(kind,track);
+   if(!tx)attach(p,track);
+   else if(tx.direction!=='sendrecv'&&tx.direction!=='sendonly')tx.direction='sendrecv';
+   p.needsOffer=true;
+  }
  }
  function add(peer){
-  const p={id:peer.id,name:peer.name,queue:Promise.resolve(),ice:[],retired:new Set()};
+  const p={id:peer.id,name:peer.name,queue:Promise.resolve(),ice:[],retired:new Set(),retried:new Map()};
   peers.set(p.id,p);return p;
  }
  function sync(){
@@ -85,13 +116,16 @@ export function desktopCall({room,eligible,display,remove,notify,createPeer=opti
     await pc.setLocalDescription();
     send(p,'sdp',{kind:'answer',sdp:pc.localDescription.sdp});
    }
+   reconcile(p);
+   if(p.needsOffer)offer(p);
    for(const c of p.ice.splice(0))await pc.addIceCandidate(c);
   });
  }
  function disable(kind){
   const track=tracks.get(kind);requests.delete(kind);
   if(!track)return;
-  tracks.delete(kind);track.stop();
+  tracks.delete(kind);outgoing.removeTrack?.(track);track.stop();
+  if(kind==='audio'){setCallMicrophone(null);releaseMic?.();releaseMic=null;}
   for(const p of peers.values())if(p.pc){
    const sender=p.pc.getSenders().find(s=>s.track===track);
    if(sender)p.pc.removeTrack(sender);
@@ -103,17 +137,21 @@ export function desktopCall({room,eligible,display,remove,notify,createPeer=opti
   if(!session||!['audio','video'].includes(kind))return;
   if(requests.has(kind)||tracks.has(kind)){disable(kind);notify();return;}
   const token={};requests.set(kind,token);notify();
+  let release=kind==='audio'?duplex():null;
   try{
    const result=await capture({[kind]:true});
    if(requests.get(kind)!==token){result.getTracks().forEach(t=>t.stop());return;}
    const [track]=result.getTracks();
    if(!track)throw Error('No track');
-   tracks.set(kind,track);
+   outgoing??=stream();tracks.set(kind,track);outgoing.addTrack?.(track);
+   if(kind==='audio'){releaseMic=release;release=null;setCallMicrophone(track);}
    track.onended=()=>{if(tracks.get(kind)===track)disable(kind);};
-   for(const p of peers.values())if(p.pc){p.pc.addTrack(track);media(p);}
+   for(const p of peers.values())if(p.pc){attach(p,track);media(p);}
   }catch{
-   if(requests.get(kind)===token)notify(kind==='audio'?'Microphone unavailable. Check browser permissions.':'Camera unavailable. Check browser permissions.');
-  }finally{if(requests.get(kind)===token)requests.delete(kind);notify();}
+   if(requests.get(kind)!==token)return;
+   if(tracks.has(kind))disable(kind);
+   notify(kind==='audio'?'Microphone unavailable. Check browser permissions.':'Camera unavailable. Check browser permissions.');
+  }finally{release?.();if(requests.get(kind)===token)requests.delete(kind);notify();}
  }
  function leave(){
   for(const p of peers.values()){send(p,'bye');drop(p);}
@@ -123,7 +161,7 @@ export function desktopCall({room,eligible,display,remove,notify,createPeer=opti
   get active(){return !!session;},enabled:k=>tracks.has(k),pending:k=>requests.has(k)};
 }
 
-export function installDesktopCall({room,anchor,doc,desktop,toast}){
+export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=()=>null}){
  if(!anchor?.parentNode||!room.onSignal||!room.onPresence||!doc?.body)return null;
  const eligible=()=>(room.peers?.()||[]).filter(p=>p.id&&p.id!==room.selfId?.()&&desktop(p.daw));
  const make=(tag,parent,css='')=>{const node=doc.createElement(tag);node.style.cssText=css;parent.appendChild(node);return node;};
@@ -131,7 +169,7 @@ export function installDesktopCall({room,anchor,doc,desktop,toast}){
   const b=make('button',parent,'font:600 12px system-ui;color:#fff;background:#424a50;border:1px solid #ffffff36;border-radius:6px;padding:4px 8px;cursor:pointer;white-space:nowrap');
   b.type='button';b.textContent=label;b.onclick=click;return b;
  };
- const join=button(anchor.parentNode,'Join call',()=>call.active?call.leave():call.join());
+ const join=button(anchor.parentNode,'Join call',()=>call.active?leave():call.join());
  join.style.cssText+=';order:5;flex:none;width:auto;min-width:78px;justify-content:center;align-items:center;align-self:center;margin:0 6px;padding:2px 8px;min-height:22px;height:22px;';
  anchor.parentNode.insertBefore(join,anchor);
  const panel=make('section',doc.body,'position:fixed;bottom:20px;right:16px;z-index:10000;background:#15191ff5;box-shadow:0 8px 32px #0006;color:white;border-radius:12px;padding:10px;font:13px system-ui;max-width:calc(100vw - 48px)');
@@ -141,7 +179,7 @@ export function installDesktopCall({room,anchor,doc,desktop,toast}){
  const controls=make('div',panel,'display:flex;gap:6px');
  const buttons={};
  for(const kind of ['audio','video'])buttons[kind]=button(controls,'',()=>call.toggle(kind));
- button(controls,'Leave',()=>call.leave()).style.background='#ab3340';
+ button(controls,'Leave',()=>leave()).style.background='#ab3340';
  const cards=new Map();
  function display(id,name,stream,media){
   if(!cards.has(id)){
@@ -179,11 +217,47 @@ export function installDesktopCall({room,anchor,doc,desktop,toast}){
    b.style.background=call.enabled(kind)?'#116553':'#424a50';
   }
  }
- const call=desktopCall({room,eligible,display,remove,notify:paint});
- const refresh=()=>{if(call.active&&!eligible().length)call.leave();else call.sync();paint();};
+ let preview;
+ const capture=async options=>{
+  // Never open competing permission prompts for the same device.
+  if(preview)await preview.catch(()=>{});
+  if(!call.active||!call.pending(Object.keys(options)[0]))throw Error('Cancelled');
+  return doc.defaultView.navigator.mediaDevices.getUserMedia(options);
+ };
+ const call=desktopCall({room,eligible,display,remove,notify:paint,capture});
+ let prompted=null,stopped=false;
+ function leave(){prompted=activeProject();call.leave();}
+ // Request browser permissions once per visible group project. No microphone
+ // or camera data leaves the browser until the corresponding control is on.
+ async function permissions(project){
+  const nav=doc.defaultView?.navigator;
+  if(!nav?.mediaDevices?.getUserMedia)return;
+  async function needs(name){
+   try{return (await nav.permissions.query({name})).state==='prompt';}catch{return true;}
+  }
+  const [audio,video]=await Promise.all([needs('microphone'),needs('camera')]);
+  if(stopped||activeProject()!==project||!call.active||!eligible().length||doc.hidden)return;
+  if(!audio&&!video||['audio','video'].some(k=>call.pending(k)||call.enabled(k)))return;
+  const release=audio?duplex():null;
+  try{
+   preview=nav.mediaDevices.getUserMedia({audio,video});
+   for(const t of (await preview).getTracks())t.stop();
+  }catch{
+   if(!stopped&&activeProject()===project&&call.active)toast('Use Mic or Camera to allow each device separately.');
+  }finally{preview=null;release?.();}
+ }
+ const refresh=()=>{
+  const project=activeProject();
+  if(!eligible().length)call.leave();
+  else if(project&&project!==prompted&&!doc.hidden){
+   prompted=project;call.join();void permissions(project);
+  }else call.sync();
+  paint();
+ };
  const off=[room.onSignal(call.receive),room.onPresence(refresh),room.onState?.(s=>s?.joined===false?call.leave():refresh())];
  const close=()=>call.leave();
  doc.defaultView?.addEventListener('pagehide',close);
+ doc.addEventListener?.('visibilitychange',refresh);
  paint();
- return {leave:close,stop(){close();for(const f of off)f?.();doc.defaultView?.removeEventListener('pagehide',close);join.remove();panel.remove();}};
+ return {refresh,leave:close,stop(){stopped=true;doc.removeEventListener?.('visibilitychange',refresh);close();for(const f of off)f?.();doc.defaultView?.removeEventListener('pagehide',close);join.remove();panel.remove();}};
 }

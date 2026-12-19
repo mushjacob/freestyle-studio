@@ -1,3 +1,4 @@
+import {duplex,takeMicrophone} from './microphone-session.js';
 // Capture a finite, mono PCM take for the same verified media path as a WAV drop.
 // No native input routing or recording plug-in required.
 let current;
@@ -17,7 +18,8 @@ export async function startBrowserTake({controller,prepare,notice}){
  monitor.title='Hear the microphone while recording. Use headphones to avoid feedback.';
  monitor.style.cssText=badge.style.cssText+';top:108px;background:#27303d';
  let input,volume,frame;
- const release=()=>{
+ let releaseAudio;
+ const release=()=>{releaseAudio?.();
   cancelAnimationFrame(frame);monitor.remove();volume?.disconnect();input?.disconnect();
   clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop());};
  const finish=()=>{
@@ -54,7 +56,9 @@ export async function startBrowserTake({controller,prepare,notice}){
   controller.interruptBrowserTake=abort;
   const destination=prepare(assertSession);
   ctx=new AudioContext({latencyHint:'interactive'});
-  stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false},video:false});
+  releaseAudio=duplex();
+  ctx.resume().catch(()=>{});
+  stream=await takeMicrophone({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false},video:false});
   if(cancelled){finish();return;}
   assertSession();
   const save=destination();

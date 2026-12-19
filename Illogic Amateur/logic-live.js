@@ -10,7 +10,7 @@ export function logicVoice(live, pitch, velocity, notice){
 }
 
 export function toggleLogic(live,startBeat){
- if(live.positionAt()?.playing)return live.transport('stop');
+ if(live.controller?.requestedPlaying??live.positionAt()?.playing)return live.transport('stop');
  if(Number.isFinite(startBeat)&&!live.transport('seek',startBeat))return false;
  return live.transport('play');
 }

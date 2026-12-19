@@ -3451,7 +3451,7 @@ async function togglePlay({stopInsteadOfPause=false,startBeat=null}={}){
    await engine.stop({endRecording:false});
    if(!liveDaw.connected||liveDaw.controller!==controller)return false;
   }
-  if(liveDaw.positionAt()?.playing)return liveDaw.transport('stop');
+  if(liveDaw.controller?.requestedPlaying??liveDaw.positionAt()?.playing)return liveDaw.transport('stop');
   if(Number.isFinite(startBeat)&&!liveDaw.transport('seek',startBeat))return false;
   return liveDaw.transport('play');
  }

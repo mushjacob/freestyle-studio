@@ -134,7 +134,12 @@ export class DawMirror{
   this.want();return true;
  }
  cancelRetry(){if(this.retryTimer!==null)this.clear(this.retryTimer);this.retryTimer=null;}
- scheduleRetry(){this.cancelRetry();this.retryTimer=this.set(()=>{this.retryTimer=null;if(!this.connected)this.want({retry:true});},WANT_RETRY_MS);}
+ scheduleRetry(){this.cancelRetry();// A dropped transport should not cost another full consent interval. Keep
+  // the normal backoff for pending approval, busy, or explicit refusals.
+  const delay=this.state==='fallback'&&this.fastRetryAvailable?350:WANT_RETRY_MS;
+  this.fastRetryAvailable=false;
+  this.retryTimer=this.set(()=>{this.retryTimer=null;if(!this.connected)this.want({retry:true});},delay);
+ }
 
  send(t,fields={},session=this.session){
   if(!session)return false;
@@ -213,7 +218,7 @@ export class DawMirror{
   if(channel.readyState==='open')open();
  }
  markConnected(session){
-  if(session.connected)return;session.connected=true;this.clear(session.connectTimer);session.connectTimer=null;this.cancelRetry();this.setState('connected');
+  if(session.connected)return;session.connected=true;this.fastRetryAvailable=true;this.clear(session.connectTimer);session.connectTimer=null;this.cancelRetry();this.setState('connected');
  }
  channelMessage(label,data){
   if(typeof data==='string'){

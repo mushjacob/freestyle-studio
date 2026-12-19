@@ -830,11 +830,67 @@ function rackGestureCommit(result){
  for(const change of changes){if(!next.has(change.rowId))next.set(change.rowId,rackQueuedSteps(change.rowId,pattern().steps[change.rowId]||Array(length).fill(false)).slice());next.get(change.rowId)[change.index]=change.value;}
  return commitRackSteps({...result,stepsByChannel:next});
 }
+// Send only changed rack cells on the same room connection as FL mixer edits.
+// Keep the score/history save for velocity, metadata and non-FL consumers.
+// A row is a single wire value, so merge onto the room's latest bits rather
+// than copying the browser's potentially older snapshot of the whole row.
+const liveRackWrites=new Map();
+function publishRackSteps(changed,before,registered=new Map()){
+ if(!flRoomActive()||!flLive.room.canSend)return;
+ const raw=pattern()?.cloudRaw,number=flPatternNumber(raw?.data?.pattern?raw.data:raw,project.cloud.rawProject);
+ if(!Number.isSafeInteger(number)||number<1||number>9999)return;
+ const state=flLive.state(),ops=[],seen=new Set();
+ if(state['pat/'+number+'/del']===1)return;
+ for(const [id,next] of changed){
+  const sourceId=registered.get(id)??id,c=project.channels.find(item=>item.id===sourceId);
+  const index=flChannelNumber(c);
+  // Plug-in steps serialize as pitched MIDI; sending a grid as well would
+  // layer a second note on top of the server's piano projection.
+  if(index===null||!c.patternSource||c.cloudSource?.kind!=='sample'||String(c.patternId)!==String(pattern().id))continue;
+  const key='ch/'+index+'/g/'+number,prior=before[id]||[],row=state[key]??'';
+  if(seen.has(key))return;
+  seen.add(key);
+  if(typeof row!=='string'||!/^[01]{0,64}$/.test(row))continue;
+  const bits=Array.from({length:64},(_,i)=>row[i]||'0');
+  for(let i=0;i<64;i++)if(!!prior[i]!==!!next[i])bits[i]=next[i]?'1':'0';
+  const updated=bits.join('').replace(/0+$/,'');
+  if(updated!==row.replace(/0+$/,''))ops.push([key,updated||null]);
+ }
+ if(ops.length){
+  try{
+   const pid=engine.projectId,seq=engine.editSeq;
+   flLive.send(ops);
+   clientLog('fl-rack-live',{rows:ops.length,number});
+   // Multiple clicks may share a single score save. Roll back once to the
+   // last saved row on rejection, only while our own room value still holds.
+   const entries=ops.map(([key,value])=>{
+    const previous=liveRackWrites.get(key);
+    const batch=previous&&previous.value===(state[key]??null)?previous.batch:{base:state[key]??null};
+    const entry={key,value,batch};
+    liveRackWrites.set(key,entry);return entry;
+   });
+   engine.whenSaved(seq).then(saved=>{
+    if(pid!==engine.projectId||!flRoomActive())return;
+    const undo=[],current=flLive.state();
+    for(const entry of entries){
+     const {key,value,batch}=entry,latest=liveRackWrites.get(key);
+     if(latest?.batch!==batch)continue;
+     if(saved)batch.base=value;
+     if(latest!==entry)continue;
+     liveRackWrites.delete(key);
+     if(!saved&&(current[key]??null)===value&&batch.base!==value)undo.push([key,batch.base]);
+    }
+    if(undo.length)flLive.send(undo);
+   }).catch(error=>clientLog('fl-rack-settle-failed',{code:error?.code??null}));
+  }
+  catch(error){clientLog('fl-rack-save-fallback',{code:error?.code??null});}
+ }
+}
 async function commitRackSteps(result){
  if(rackMembershipBusy)return queueRackSteps(result,'source-registration');
  const changed=[...result.stepsByChannel],rows=rackDisplayRows(),missing=changed.map(([id])=>rows.find(row=>row.id===id&&!row.channel)).filter(Boolean);
  clientLog('rack-step-commit',{rows:changed.map(([id,steps])=>[id,steps.map(value=>value?1:0).join('')]),missing:missing.map(row=>row.id),pending:!!engine.pending,inFlight:!!engine.inFlight});
- if(!missing.length){if(result.label)engine.patternHistory?.hintLabel?.(result.label,{kind:'pattern'});const applied=rackEdit(()=>{for(const [id,steps]of changed)pattern().steps[id]=steps;});if(!applied&&result.label)engine.patternHistory?.hintLabel?.(null);if(!applied)clientLog('rack-step-dropped',{reason:'edit-refused',blockers:cloudBlockerReasons()});return applied;}
+ if(!missing.length){const prior={...pattern().steps};if(result.label)engine.patternHistory?.hintLabel?.(result.label,{kind:'pattern'});const applied=rackEdit(()=>{for(const [id,steps]of changed)pattern().steps[id]=steps;});if(applied)publishRackSteps(changed,prior);if(!applied&&result.label)engine.patternHistory?.hintLabel?.(null);if(!applied)clientLog('rack-step-dropped',{reason:'edit-refused',blockers:cloudBlockerReasons()});return applied;}
  if(!rackBaseEditable()||engine.interacting){clientLog('rack-step-dropped',{reason:'membership-not-editable',refusal:rackStepRefusal()});return false;}
  const context=rackMembershipScope(),before=clone(pattern()),templates=new Map(missing.map(row=>[row.id,rackMissingStepTemplate(row)])),attempts=[];
  for(const template of templates.values())if(!template.source)throw new Error(template.reason);
@@ -853,6 +909,7 @@ async function commitRackSteps(result){
   if(result.label)engine.patternHistory?.hintLabel?.(result.label,{kind:'pattern'});
   try{rackMembershipLocalCommit=true;applied=rackEdit(()=>{project.channels.push(...prepared.channels.filter(channel=>!existing.has(channel.id)));Object.assign(pattern(),{cloudSources:target.cloudSources,steps:target.steps,notes:target.notes});});}finally{rackMembershipLocalCommit=false;}
   if(!applied){if(result.label)engine.patternHistory?.hintLabel?.(null);return false;}
+  publishRackSteps(changed,before.steps,sourceForRow);
   for(const attempt of attempts){attempt.status='sending';rackMembershipAttempts.set(attempt.key,attempt);}
   await engine.flush();
   // A click held while this registration saved defers the confirmed model
@@ -4881,6 +4938,8 @@ function flRemoveDeletedPatterns(){
 }
 function flQueueDeletedPatterns(){if(flPatternDeleteTimer==null)flPatternDeleteTimer=setTimeout(()=>{try{flRemoveDeletedPatterns();}catch(error){clientLog('fl-pattern-delete-failed',{error:String(error?.message||error).slice(0,160)});}},600);}
 try{flLive?.room.onChange(({ops,own,reset})=>{
+ if(reset)liveRackWrites.clear();
+ else if(!own)for(const [key] of ops||[])liveRackWrites.delete(key);
  flQueueAudioClips();flQueueDeletedPatterns();
  if(reset)mirrorUi?.repaint();
  if(reset||(!own&&ops?.some(op=>op[0]==='pat/sel')))queueFlSelection();

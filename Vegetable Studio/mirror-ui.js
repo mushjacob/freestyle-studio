@@ -23,10 +23,10 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
  // Inside Freestyle: the host's engine-output mute (capabilities.hostAudioMute) and which view is on screen.
  const hostAudio=host?.capabilities?.hostAudioMute===true&&typeof host?.audio?.setMuted==='function'?host.audio:null;
  let shown=true;try{if(typeof host?.getActiveView==='function')shown=String(host.getActiveView()||'default')===viewId;}catch{}
- const call=installDesktopCall({room,doc,anchor,desktop:desktopDawKind,toast});
+ const call=installDesktopCall({activeProject:()=>shown&&boundProject,room,doc,anchor,desktop:desktopDawKind,toast});
  const hostOff=[];
  if(typeof host?.on==='function'){
-  try{hostOff.push(host.on('view',id=>{shown=String(id||'default')===viewId;controller?.setShown(shown);if(!shown)call?.leave();}));}catch{}
+  try{hostOff.push(host.on('view',id=>{shown=String(id||'default')===viewId;controller?.setShown(shown);if(!shown)call?.leave();else call?.refresh();}));}catch{}
   if(hostAudio)try{hostOff.push(host.on('audio:muted',event=>controller?.hostAudioChanged(!!event?.muted)));}catch{}
  }
  const follow=new FollowState({onChange:on=>{paint();onFollowChange(on);}});
@@ -94,7 +94,7 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
    onNotice:text=>{try{const message=String(text).trim();toast(/[.!?…]$/.test(message)?message:message+'.');}catch(error){log('notice failed',error);}},
    onTake:take=>showTake(take)});
   controller.start().catch(error=>log('mirror start failed',error));
-  paint();return controller;
+  call?.refresh();paint();return controller;
  }
  // Autoplay policy: the mirror's audio context starts on a user gesture.
  const gesture=event=>{if(event.target===chip&&chip.onclick)return;controller?.resume();};

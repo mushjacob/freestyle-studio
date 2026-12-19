@@ -121,7 +121,7 @@ export class MirrorTrackAudio{
  /** A user gesture: make the element and start it, so a track that arrives later plays without another click. */
  prime(){
   if(this.closed)return;
-  try{if(this.audioSession&&this.audioSession.type!=='playback')this.audioSession.type='playback';}catch{}
+  try{if(this.audioSession&&!['playback','play-and-record'].includes(this.audioSession.type))this.audioSession.type='playback';}catch{}
   const el=this.sink();if(!el)return;
   if(!el.srcObject){try{el.srcObject=this.createStream([]);}catch{}}
   this.primed=true;
