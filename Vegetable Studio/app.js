@@ -326,13 +326,23 @@ function queueRackControlSync(){if(rackControlSyncTimer!==null)return;rackContro
 function toast(message){queueRackControlSync();$('#toast').textContent=message;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),3500);$('#status-message').textContent=filePickerFeedbackMessage(playClockReadFeedback(message));}
 function fail(e){if(e?.name==='AbortError'||e?.rollbackShown)return;/* a refused save is shown once, by engine.onEditRejected */if(isMixRevisionConflict(e)){e.message=MIX_CONFLICT_NOTICE;noteMixConflict(e);}lastOperationError={message:e.message||String(e),code:e.code||'',status:e.status||'',at:Date.now()};try{clientLog('operation-error',{message:String(lastOperationError.message).slice(0,200),code:lastOperationError.code||null,stack:String(e?.stack||'').split('\n').slice(1,4).join(' | ').slice(0,300)});}catch{}if(historyUiOperation)historyUiOperation.error=lastOperationError.message;if(audioImportFeedback?.active&&audioImportFeedback.scope===JSON.stringify(fileImportScope()))audioImportFeedback.error=lastOperationError.message;const reading=currentPlayClockRead();if(reading)reading.error=lastOperationError.message;console.error(e);toast(lastOperationError.message);}
 function checkpoint(){}
-function changed(render=true){syncProjectStepPiano(project);audioRangeRevision++;dirty=true;engine.update(project);if(render)renderAll();else renderSummary();}
-function edit(fn,render=true){if(workspaceBusy()){clientLog('edit-refused',{blockers:cloudBlockerReasons().map(reason=>({reason,forMs:Math.round(performance.now()-(cloudBlockerSince.get(reason)??performance.now()))}))});toast('Wait for the cloud operation to finish.');return false;}if(rackClipboardBusy){toast('Wait for the Channel Rack clipboard operation to finish.');return false;}if(rackGraph?.writing&&!rackGraphLocalCommit){toast('Wait for the step velocity edit to finish.');return false;}if(rangeBusy()){toast('Wait for the current audio range request to finish.');return false;}if(sliceBusy()){toast('Wait for the cloud pattern slice to finish.');return false;}if(cloudLibrary?.writeBusy){toast('Wait for the cloud library operation to finish.');return false;}if(engine.editBlocked){toast('Waiting for Freestyle to finish the previous edit…');return false;}if(!engine.ready){openCloudPanel().catch(fail);return false;}activePlaylistCancel?.();activePianoCancel?.();if(!rackEditKeepsGesture)activeRackCancel?.();checkpoint();const lengthsBefore=patternLengthsNow();fn();rackViewCache=null;/* edits mutate `project` in place: the identity-keyed rack view must be rebuilt */changed(render);followPatternLengths(lengthsBefore);return true;}
+function changed(render=true,onAccepted){
+ syncProjectStepPiano(project);audioRangeRevision++;dirty=true;
+ const previousSeq=engine.editSeq||0;
+ engine.update(project);
+ // The engine only advances editSeq after accepting a local write. Dispatch
+ // rack deltas here, before rendering, with the exact sequence for rollback.
+ if(typeof onAccepted==='function'&&engine.editSeq>previousSeq){
+  try{onAccepted();}catch(error){clientLog('fl-rack-save-fallback',{code:error?.code??null});}
+ }
+ if(render)renderAll();else renderSummary();
+}
+function edit(fn,render=true,onAccepted){if(workspaceBusy()){clientLog('edit-refused',{blockers:cloudBlockerReasons().map(reason=>({reason,forMs:Math.round(performance.now()-(cloudBlockerSince.get(reason)??performance.now()))}))});toast('Wait for the cloud operation to finish.');return false;}if(rackClipboardBusy){toast('Wait for the Channel Rack clipboard operation to finish.');return false;}if(rackGraph?.writing&&!rackGraphLocalCommit){toast('Wait for the step velocity edit to finish.');return false;}if(rangeBusy()){toast('Wait for the current audio range request to finish.');return false;}if(sliceBusy()){toast('Wait for the cloud pattern slice to finish.');return false;}if(cloudLibrary?.writeBusy){toast('Wait for the cloud library operation to finish.');return false;}if(engine.editBlocked){toast('Waiting for Freestyle to finish the previous edit…');return false;}if(!engine.ready){openCloudPanel().catch(fail);return false;}activePlaylistCancel?.();activePianoCancel?.();if(!rackEditKeepsGesture)activeRackCancel?.();checkpoint();const lengthsBefore=patternLengthsNow();fn();rackViewCache=null;/* edits mutate `project` in place: the identity-keyed rack view must be rebuilt */changed(render,onAccepted);followPatternLengths(lengthsBefore);return true;}
 // Round 12: the rack's own step saves (source registration, queued-click
 // replay) must not cancel the click the user is holding; it commits per cell
 // against the rows it started on and queues behind them.
 let rackEditKeepsGesture=false;
-function rackEdit(fn){rackEditKeepsGesture=true;try{return edit(fn);}finally{rackEditKeepsGesture=false;}}
+function rackEdit(fn,onAccepted){rackEditKeepsGesture=true;try{return edit(fn,true,onAccepted);}finally{rackEditKeepsGesture=false;}}
 function clipboardUncertain(){return playlistClipboardRecords.some(record=>record.projectId===engine.projectId&&record.controller.uncertain&&!record.inspected);}
 function clipboardHistoryEntry(redo=false){return [...playlistClipboardRecords].reverse().find(record=>!record.abandoned&&record.projectId===engine.projectId&&record.applied===!redo&&record.revision===audioRangeRevision);}
 // Edit-relevant audio state at storage precision (round 15): volatile row
@@ -886,11 +896,16 @@ function publishRackSteps(changed,before,registered=new Map()){
   catch(error){clientLog('fl-rack-save-fallback',{code:error?.code??null});}
  }
 }
+function editRackRows(changes){
+ const prior={...pattern().steps};
+ return rackEdit(()=>{for(const [id,steps]of changes)pattern().steps[id]=steps;},
+  ()=>publishRackSteps(changes,prior));
+}
 async function commitRackSteps(result){
  if(rackMembershipBusy)return queueRackSteps(result,'source-registration');
  const changed=[...result.stepsByChannel],rows=rackDisplayRows(),missing=changed.map(([id])=>rows.find(row=>row.id===id&&!row.channel)).filter(Boolean);
  clientLog('rack-step-commit',{rows:changed.map(([id,steps])=>[id,steps.map(value=>value?1:0).join('')]),missing:missing.map(row=>row.id),pending:!!engine.pending,inFlight:!!engine.inFlight});
- if(!missing.length){const prior={...pattern().steps};if(result.label)engine.patternHistory?.hintLabel?.(result.label,{kind:'pattern'});const applied=rackEdit(()=>{for(const [id,steps]of changed)pattern().steps[id]=steps;});if(applied)publishRackSteps(changed,prior);if(!applied&&result.label)engine.patternHistory?.hintLabel?.(null);if(!applied)clientLog('rack-step-dropped',{reason:'edit-refused',blockers:cloudBlockerReasons()});return applied;}
+ if(!missing.length){if(result.label)engine.patternHistory?.hintLabel?.(result.label,{kind:'pattern'});const applied=editRackRows(changed);if(!applied&&result.label)engine.patternHistory?.hintLabel?.(null);if(!applied)clientLog('rack-step-dropped',{reason:'edit-refused',blockers:cloudBlockerReasons()});return applied;}
  if(!rackBaseEditable()||engine.interacting){clientLog('rack-step-dropped',{reason:'membership-not-editable',refusal:rackStepRefusal()});return false;}
  const context=rackMembershipScope(),before=clone(pattern()),templates=new Map(missing.map(row=>[row.id,rackMissingStepTemplate(row)])),attempts=[];
  for(const template of templates.values())if(!template.source)throw new Error(template.reason);
@@ -907,9 +922,8 @@ async function commitRackSteps(result){
   const existing=new Set(project.channels.map(channel=>channel.id));let applied;
   // A channel-menu Fill names its step (one Undo step with the registrations).
   if(result.label)engine.patternHistory?.hintLabel?.(result.label,{kind:'pattern'});
-  try{rackMembershipLocalCommit=true;applied=rackEdit(()=>{project.channels.push(...prepared.channels.filter(channel=>!existing.has(channel.id)));Object.assign(pattern(),{cloudSources:target.cloudSources,steps:target.steps,notes:target.notes});});}finally{rackMembershipLocalCommit=false;}
+  try{rackMembershipLocalCommit=true;applied=rackEdit(()=>{project.channels.push(...prepared.channels.filter(channel=>!existing.has(channel.id)));Object.assign(pattern(),{cloudSources:target.cloudSources,steps:target.steps,notes:target.notes});},()=>publishRackSteps(changed,before.steps,sourceForRow));}finally{rackMembershipLocalCommit=false;}
   if(!applied){if(result.label)engine.patternHistory?.hintLabel?.(null);return false;}
-  publishRackSteps(changed,before.steps,sourceForRow);
   for(const attempt of attempts){attempt.status='sending';rackMembershipAttempts.set(attempt.key,attempt);}
   await engine.flush();
   // A click held while this registration saved defers the confirmed model
@@ -946,7 +960,7 @@ async function replayRackSteps(){
  // onto a stale source id that would erase its earlier steps.
  for(const [id,entries]of byRow){const real=rackSourceRegistered(id);if(real){const steps=(pattern().steps[id]||Array(length).fill(false)).slice();for(const entry of entries)steps[entry.index]=entry.value;channelEdits.push([id,steps]);continue;}for(const entry of entries){const rowId=rackDisplayRows().some(row=>row.id===entry.rowId&&!row.channel)?entry.rowId:id;if(!missing.has(rowId))missing.set(rowId,Array(length).fill(false));missing.get(rowId)[entry.index]=entry.value;}}
  clientLog('rack-step-replay',{rows:[...byRow.keys()],channels:channelEdits.length,stillMissing:[...missing.keys()]});
- if(channelEdits.length&&!rackEdit(()=>{for(const [id,steps]of channelEdits)pattern().steps[id]=steps;})){clientLog('rack-step-dropped',{reason:'replay-edit-refused',blockers:cloudBlockerReasons()});toast('Some step clicks could not be saved; repeat them.');}
+ if(channelEdits.length&&!editRackRows(channelEdits)){clientLog('rack-step-dropped',{reason:'replay-edit-refused',blockers:cloudBlockerReasons()});toast('Some step clicks could not be saved; repeat them.');}
  if(missing.size)await commitRackSteps({stepsByChannel:missing});
 }
 const rackStepGesture=new RackStepGesture({getScope:()=>({project:engine.projectId,track:engine.session.trackId,load:engine.loadVersion||0,context:engine.session.contextVersion||0,pattern:pattern().id,channel:selectedChannel,page:stepPage,filter:$('#channel-filter').value,both:useBothStepButtons}),getRows:()=>rackStepFrozen?clone(rackStepFrozen.rows):rackStepRows(),
