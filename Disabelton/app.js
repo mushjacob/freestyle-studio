@@ -3443,15 +3443,29 @@ function cloudPlaybackActive(){
 function cloudTakeActive(){
  return !!(recording||engine.recordingContext||engine.recorder.recording||ablMidiTake.active);
 }
+let pendingLivePlay=null;
 async function togglePlay({stopInsteadOfPause=false,startBeat=null}={}){
+ // A second toggle cancels a Play waiting on cloud shutdown. Never let
+ // that older continuation start Live after Stop or on a replacement peer.
+ if(pendingLivePlay){pendingLivePlay=null;return false;}
  if(liveDaw?.connected){
   if(cloudTakeActive())return stop();
-  if(cloudPlaybackActive()){
-   const controller=liveDaw.controller;
-   await engine.stop({endRecording:false});
-   if(!liveDaw.connected||liveDaw.controller!==controller)return false;
+  const controller=liveDaw.controller;
+  if(controller?.requestedPlaying??liveDaw.positionAt()?.playing){
+   const sent=liveDaw.transport('stop');
+   if(cloudPlaybackActive())await engine.stop({endRecording:false});
+   return sent;
   }
-  if(liveDaw.controller?.requestedPlaying??liveDaw.positionAt()?.playing)return liveDaw.transport('stop');
+  if(cloudPlaybackActive()){
+   const intent=pendingLivePlay={session:controller.mirror?.session,scope:playbackUiScope(),at:performance.now()};
+   try{
+    await engine.stop({endRecording:false});
+    if(pendingLivePlay!==intent||!liveDaw.connected||liveDaw.controller!==controller||
+       controller.mirror?.session!==intent.session||intent.scope!==playbackUiScope()||
+       cloudTakeActive()||controller.requestedPlaying)return false;
+    if(performance.now()-intent.at>2000){toast('Playback took too long to prepare. Press Play again.');return false;}
+   }finally{if(pendingLivePlay===intent)pendingLivePlay=null;}
+  }
   if(Number.isFinite(startBeat)&&!liveDaw.transport('seek',startBeat))return false;
   return liveDaw.transport('play');
  }
@@ -3521,6 +3535,7 @@ async function stopOwnTakeThenPause(armEnded){
  await finishing;if(refusal)throw refusal;
 }
 function stop(){
+ pendingLivePlay=null;
  stopBrowserTake();
  if(liveDaw?.connected&&!cloudTakeActive()){
   liveSet?.finishMidiRecord();

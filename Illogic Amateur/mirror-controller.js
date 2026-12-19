@@ -130,7 +130,7 @@ export class MirrorController{
      this.log('mirror playback confirmed',{playing:!!m.playing,ms:Math.round(this.now()-this.playRequest.at)});
      this.playRequest=null;
     }
-    if(m.tick===this.pendingSeek)this.pendingSeek=null;this.pos={tick:m.tick,ppq:m.ppq>0?m.ppq:this.hello?.ppq||96,playing:!!m.playing,bpm:m.bpm>0?m.bpm:this.hello?.bpm||120,time:Number(m.time),at:this.now()};try{this.onPosition(this.pos);}catch(error){this.log('onPosition failed',error);}}return;
+    if(m.tick===this.pendingSeek)this.pendingSeek=null;this.pos={hostSent:m.hostSent,tick:m.tick,ppq:m.ppq>0?m.ppq:this.hello?.ppq||96,playing:!!m.playing,bpm:m.bpm>0?m.bpm:this.hello?.bpm||120,time:Number(m.time),at:this.now()};try{this.onPosition(this.pos);}catch(error){this.log('onPosition failed',error);}}return;
    case 'layout':this.layout=m;try{this.onLayout(m);}catch(error){this.log('onLayout failed',error);}return;
    case 'windows':this.windows?.update(m.list);return;
    case 'note-channel':this.noteChannel=Number.isSafeInteger(m.channel)?{channel:m.channel,name:typeof m.name==='string'?m.name:null}:null;try{this.onNoteChannel(this.noteChannel);}catch{}return;
@@ -164,7 +164,10 @@ export class MirrorController{
  // Invert the latest intent during a rapid second click, even if the desktop
  // has not sent its first position yet. Only native positions drive the clock.
  get requestedPlaying(){
-  return this.playRequest&&this.now()-this.playRequest.at<1500?this.playRequest.playing:this.pos?.playing;
+  // Stopped position reports can predate an in-flight Play. Until Live
+  // confirms it, rejects it or disconnects, a second toggle means Stop.
+  if(this.playRequest?.playing)return true;
+  return this.playRequest&&this.now()-this.playRequest.at<1500?false:this.pos?.playing;
  }
  togglePlayback(mode){
   return this.requestedPlaying?this.transport('stop'):this.transport('play',undefined,mode);
@@ -175,7 +178,19 @@ export class MirrorController{
    return false;
   }
   if(!['play','stop','seek'].includes(action))return false;
+  // An open reliable channel can still queue stale starts during ICE
+  // recovery. Keep Stop deliverable, but require a fresh Play after recovery.
+  const pc=this.mirror.session?.pc;
+  if(action!=='stop'&&[pc?.connectionState,pc?.iceConnectionState].some(state=>['disconnected','failed','closed'].includes(state))){
+   this.onNotice('The desktop connection is interrupted. Try again when it reconnects.');
+   return false;
+  }
   const command={t:'transport',action};
+  // Echo the host's monotonic send time plus elapsed browser time.
+  // pos.time itself can be frozen for the entire stopped interval.
+  if(action==='play'&&Number.isFinite(this.pos?.hostSent)){
+   command.hostIntent=this.pos.hostSent+Math.max(0,this.now()-this.pos.at)/1000;
+  }
   if(mode!==undefined){
    if(!['song','pattern'].includes(mode)||action==='stop')return false;
    command.mode=mode;

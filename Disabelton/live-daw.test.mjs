@@ -51,6 +51,26 @@ test('real mirror controller sends transport in native ticks and hands back moni
  ctl.refreshMute();ctl.setShown(false);assert.deepEqual(mutes,[true,false]);ctl.stop();
 });
 
+test('late Play remains cancellable while the peer recovers and no stale Play is enqueued',()=>{
+ let now=0;
+ const sent=[],pc={connectionState:'connected',iceConnectionState:'connected'};
+ const mirror={connected:true,viewer:false,session:{pc},sendMessage:m=>!!sent.push(m.action)};
+ const ctl=Object.assign(Object.create(MirrorController.prototype),{
+  mirror,shown:true,hello:{caps:{transport:true}},now:()=>now,onPosition(){},onNotice(){},log(){}
+ });
+ ctl.message({t:'pos',tick:0,playing:false});
+ assert.equal(ctl.togglePlayback(),true);
+ now=2100;
+ ctl.message({t:'pos',tick:0,playing:false});
+ pc.iceConnectionState='disconnected';
+ assert.equal(ctl.togglePlayback(),true);
+ assert.equal(ctl.togglePlayback(),false);
+ assert.deepEqual(sent,['play','stop']);
+ pc.iceConnectionState='connected';
+ assert.equal(ctl.togglePlayback(),true);
+ assert.deepEqual(sent,['play','stop','play']);
+});
+
 test('Live election and native controls follow IDs across room changes',()=>{
  const peers=[{id:'l',daw:'Logic Pro',dawConnected:true,role:'owner'},{id:'a',daw:'Ableton Live',dawConnected:true,role:'editor'}];
  assert.equal(electStreamer(peers,{roomDaw:'ableton'})?.id,'a');
