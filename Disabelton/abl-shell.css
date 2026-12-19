@@ -472,7 +472,7 @@ header.abl-control-bar .abl-bar #abl-session-record{color:#8c2a20!important}
 #desktop.als-connected .als-surface .als-clip{position:absolute;top:1px;bottom:1px;height:auto;display:flex;flex-direction:column;align-items:flex-start;padding:1px 4px;overflow:hidden;border:1px solid #4b4b4b;box-shadow:inset 0 16px #ffffff52}
 #desktop.als-connected .als-surface .als-clip.als-selected{outline:2px solid #222;outline-offset:-2px}
 .als-caption{margin:auto 0;font-size:11px;opacity:.8}
-.als-note{position:absolute;height:3px;background:#141414}
+.als-midi-preview{position:absolute;left:0;top:17px;width:100%;height:calc(100% - 18px);pointer-events:none}
 .als-cursor{position:absolute;top:0;bottom:0;left:0;width:1px;background:#111;pointer-events:none;z-index:2}
 .als-column{flex:0 0 164px;border-right:2px solid #737373;display:flex;flex-direction:column;min-height:max-content}
 .als-slot{display:flex;flex:0 0 24px;align-items:center;height:24px;overflow:hidden;border-bottom:1px solid #747474}
@@ -544,3 +544,8 @@ body:has(#desktop.als-connected) .abl-status-bar .als-summary{display:inline!imp
 .als-envelope-tools{display:flex;align-items:center;gap:10px}
 .als-envelope .als-edit select{min-width:0;flex:1}
 #desktop.als-connected .als-device.als-envelope .als-edit button{width:22px;text-align:center}
+
+.als-unsent-takes{position:fixed;z-index:2147483646;bottom:34px;right:16px;max-width:min(360px,90vw);max-height:40vh;overflow:auto;background:#282828;color:#fff;border:1px solid #777;box-shadow:0 3px 12px #0004;font:13px/1.4 var(--abl-font)}
+.als-unsent-takes>div{padding:10px;border-top:2px solid #efad44}
+.als-unsent-takes button{margin:6px 8px 0 0;padding:4px 8px;color:#171717;background:#ddd;border:1px solid #777;cursor:pointer}
+.als-unsent-takes button:first-of-type{background:#ffbf4b}

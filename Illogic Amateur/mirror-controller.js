@@ -67,7 +67,7 @@ export class MirrorController{
   this.recorder=createRecorder({mirror:this.mirror,player:this.player,streamerName:()=>this.mirror.status().streamer?.name||'the host',onStatus:status=>this.onRecordStatus(status),onTake:take=>this.onTake(take),log});
   this.notes=createNotes({send:(bytes,json)=>this.mirror.sendRec(bytes)||this.mirror.sendNotesSignal(json)});
   this.windows=openWindow?new MirrorWindows({openWindow,send:message=>this.mirror.sendMessage(message),isViewer:()=>this.mirror.viewer}):null;
-  this.hello=null;this.pos=null;this.pendingSeek=null;this.layout=null;this.noteChannel=null;this.muted=false;this.hostMuted=false;this.smoother=new PlayheadSmoother();this.volume=1;
+  this.hello=null;this.pos=null;this.playRequest=null;this.pendingSeek=null;this.layout=null;this.noteChannel=null;this.muted=false;this.hostMuted=false;this.smoother=new PlayheadSmoother();this.volume=1;
   const m=this.mirror;
   this.off=[
    m.on('state',()=>this.stateChanged()),
@@ -86,12 +86,14 @@ export class MirrorController{
  get connected(){return this.mirror.connected;}
  get viewer(){return this.mirror.viewer;}
  stateChanged(){
+  if(!this.connected||this.viewer)this.interruptBrowserTake?.();
   if(this.connected&&!this.player.ready)this.player.open().then(()=>{this.player.setVolume(this.volume);this.player.resume();this.emitChange();},error=>{this.log('mirror audio could not start',error);this.emitChange();});
   this.refreshMute();this.emitChange();
  }
  emitChange(){try{this.onChange(this.status());}catch(error){this.log('onChange failed',error);}}
  closed(){
-  this.recorder.abort();this.notes.reset();this.player.reset();this.track.reset();this.hello=null;this.pos=null;this.pendingSeek=null;this.layout=null;this.noteChannel=null;this.smoother.reset();
+  this.interruptBrowserTake?.();
+  this.recorder.abort();this.notes.reset();this.player.reset();this.track.reset();this.hello=null;this.pos=null;this.playRequest=null;this.pendingSeek=null;this.layout=null;this.noteChannel=null;this.smoother.reset();
   this.windows?.clear();this.refreshMute();this.emitChange();try{this.onPosition(null);}catch{}
  }
  /** Mozart's monitor (standalone) and the host's engine output (inside Freestyle, `host.audio`) are muted exactly
@@ -115,7 +117,7 @@ export class MirrorController{
  setShown(shown){
   shown=!!shown;if(shown===this.shown)return;this.shown=shown;
   this.player.setOutputMuted?.(!shown);this.track.setOutputMuted(!shown||!!this.player.cuePlaying);
-  if(!shown){if(this.recorder.active)this.recorder.stop();this.notes.releaseAll();}
+  if(!shown){this.interruptBrowserTake?.();if(this.recorder.active)this.recorder.stop();this.notes.releaseAll();}
   this.refreshMute();this.emitChange();
  }
  message(m){
@@ -123,7 +125,12 @@ export class MirrorController{
    case 'hello':this.hello=m;this.emitChange();return;
    // FL's mix is on the audio m-line `mid`; `sessionMinusWall` is in seconds (mirror-track-audio.js).
    case 'audio':this.track.announce({mid:m.mid??null,sessionMinusWall:Number(m.sessionMinusWall)});this.refreshMute();this.emitChange();return;
-   case 'pos':if(Number.isFinite(m.tick)){if(m.tick===this.pendingSeek)this.pendingSeek=null;this.pos={tick:m.tick,ppq:m.ppq>0?m.ppq:this.hello?.ppq||96,playing:!!m.playing,bpm:m.bpm>0?m.bpm:this.hello?.bpm||120,time:Number(m.time),at:this.now()};try{this.onPosition(this.pos);}catch(error){this.log('onPosition failed',error);}}return;
+   case 'pos':if(Number.isFinite(m.tick)){
+    if(this.playRequest?.playing===!!m.playing){
+     this.log('mirror playback confirmed',{playing:!!m.playing,ms:Math.round(this.now()-this.playRequest.at)});
+     this.playRequest=null;
+    }
+    if(m.tick===this.pendingSeek)this.pendingSeek=null;this.pos={tick:m.tick,ppq:m.ppq>0?m.ppq:this.hello?.ppq||96,playing:!!m.playing,bpm:m.bpm>0?m.bpm:this.hello?.bpm||120,time:Number(m.time),at:this.now()};try{this.onPosition(this.pos);}catch(error){this.log('onPosition failed',error);}}return;
    case 'layout':this.layout=m;try{this.onLayout(m);}catch(error){this.log('onLayout failed',error);}return;
    case 'windows':this.windows?.update(m.list);return;
    case 'note-channel':this.noteChannel=Number.isSafeInteger(m.channel)?{channel:m.channel,name:typeof m.name==='string'?m.name:null}:null;try{this.onNoteChannel(this.noteChannel);}catch{}return;
@@ -131,6 +138,7 @@ export class MirrorController{
    case 'error':this.log('mirror error',m.code,m.message);
     // The host cannot show this plug-in's own picture: say so (it never falls back to FL's whole window).
     if(m.code==='transport_failed'||m.code==='transport_unavailable'){
+     this.playRequest=null;
      if(this.pendingSeek!=null)this.restoreCursor();
      this.onNotice(m.message||'Playback unavailable',m);
     }
@@ -153,8 +161,13 @@ export class MirrorController{
   this.pendingSeek=null;
   if(this.pos)this.onPosition?.({...this.pos,restoreCursor:true});
  }
+ // Invert the latest intent during a rapid second click, even if the desktop
+ // has not sent its first position yet. Only native positions drive the clock.
+ get requestedPlaying(){
+  return this.playRequest&&this.now()-this.playRequest.at<1500?this.playRequest.playing:this.pos?.playing;
+ }
  togglePlayback(mode){
-  return this.pos?.playing?this.transport('stop'):this.transport('play',undefined,mode);
+  return this.requestedPlaying?this.transport('stop'):this.transport('play',undefined,mode);
  }
  transport(action,beat,mode){
   if(!this.canTransport){
@@ -174,6 +187,7 @@ export class MirrorController{
   }
   if(this.mirror.sendMessage(command)){
    if(action==='seek')this.pendingSeek=command.tick;
+   else this.playRequest={playing:action==='play',at:this.now()};
    return true;
   }
   this.onNotice('FL Studio lost the playback connection');return false;
@@ -211,8 +225,17 @@ export class MirrorController{
  openEffect(mixerTrack,slot){if(!this.canOpenWindows||!Number.isSafeInteger(mixerTrack)||!Number.isSafeInteger(slot))return false;return this.windows.open({mixer_track:mixerTrack,slot});}
  setVolume(value){this.volume=Math.max(0,Math.min(1,Number(value)));if(!Number.isFinite(this.volume))this.volume=1;this.player.setVolume(this.volume);this.track.setVolume(this.volume);}
  /** A user gesture: let the mirror's audio start (autoplay policy): the packets' context and the track's element. */
- resume(){this.track.prime();return this.player.resume();}
+ resume(){
+  this.track.prime();
+  // The first pointer gesture may precede the SDP answer. Create and resume
+  // synchronously in that gesture while the worklet and ICE finish in parallel.
+  if(this.shown&&this.mirror.target&&!this.player.context&&!this.player.ready){
+   this.player.open().then(()=>this.player.setVolume(this.volume),error=>this.log('mirror audio prime failed',error));
+  }
+  return this.player.resume();
+ }
  stop(){
+  this.interruptBrowserTake?.();
   for(const off of this.off.splice(0))try{off();}catch{}
   this.recorder.abort();this.notes.dispose();this.mirror.stop();this.windows?.clear();this.player.close();this.track.close();
   if(this.muted){this.muted=false;try{this.monitor?.setMirrorMuted?.(false);}catch{}}

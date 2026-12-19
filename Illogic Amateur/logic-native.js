@@ -252,7 +252,7 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
    const canvas=document.createElement('canvas');paintPreview(canvas,value);el.append(canvas);
   }
   if(value.k==='a'){
-   el.title+=' · Drag a lower edge inward to trim · Option-click to split';
+   el.title+=' · Drag between audio tracks · Drag a lower edge inward to trim · Option-click to split';
    for(const edge of ['left','right']){
     const handle=document.createElement('span');
     handle.dataset.trim=edge;handle.title='Trim '+edge+' edge inward · Hold Option for free placement';
@@ -266,10 +266,12 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
    if(!editable)return;
    const edge=e.target.dataset.trim;
    const split=value.k==='a'&&!edge&&e.altKey;
-   const live=getLive(),clock=live.positionAt();
+   const live=getLive();
+   if(!live?.canEdit||live.controller!==session||live.state()[key]!==value)return notice('Wait for the latest Logic Pro region.');
+   const clock=live.positionAt();
    if(value.split&&Date.now()/1000-value.split.sent<60)return notice('Waiting for Logic Pro to confirm the split.');
    if((edge||split)&&clock?.playing!==false)return notice('Stop Logic Pro playback before editing audio edges.');
-   const scale=getView().scale;
+   const scale=getView().scale,scroll=viewport.scrollLeft;
    if(split){
     e.preventDefault();e.stopPropagation();
     const tick=value.t+Math.round((e.clientX-el.getBoundingClientRect().left)*4*ppq/scale);
@@ -286,33 +288,75 @@ export function nativeTimeline({getLive,viewport,cloud,getView,setView,gutter,no
     return;
    }
    drag=el;el.setPointerCapture(e.pointerId);
+   let preview=null;
+   const clearPreview=()=>{preview?.remove();preview=null;el.style.opacity='';};
    const place=region=>{
-    el.style.left='calc(var(--bar) * '+(region.t/ppq/4)+')';
-    el.style.width='calc(var(--bar) * '+(region.l/ppq/4)+')';
+    const target=rows.get(region.tr);
+    if(target&&target!==row){
+     if(!preview){
+      el.style.left='calc(var(--bar) * '+(value.t/ppq/4)+')';
+      preview=el.cloneNode(false);delete preview.dataset.logicRegion;
+      preview.setAttribute('aria-hidden','true');preview.style.pointerEvents='none';
+      preview.append(title.cloneNode(true));el.style.opacity='.4';
+      const wave=el.querySelector('canvas');
+      if(wave){
+       const copy=wave.cloneNode(false);
+       copy.getContext('2d').drawImage(wave,0,0);preview.append(copy);
+      }
+     }
+     if(preview.parentNode!==target.grid)target.grid.append(preview);
+    }else clearPreview();
+    const node=preview||el;
+    node.style.left='calc(var(--bar) * '+(region.t/ppq/4)+')';
+    node.style.width='calc(var(--bar) * '+(region.l/ppq/4)+')';
    };
    let next=value;
    el.onpointermove=m=>{
     if(drag!==el)return;
-    const dx=m.clientX-e.clientX;
-    if(Math.abs(dx)<3){next=value;place(value);return;}
+    const dx=m.clientX-e.clientX+viewport.scrollLeft-scroll;
+    const canMoveTrack=!edge&&value.k==='a';
+    if(Math.abs(dx)<3&&(!canMoveTrack||Math.abs(m.clientY-e.clientY)<3)){next=value;place(value);return;}
     const origin=edge==='right'?value.t+value.l:value.t;
     const beat=Math.max(0,origin/ppq+dx*4/scale);
-    const tick=Math.round((m.altKey?beat:quantize(beat))*ppq);
+    const tick=Math.abs(dx)<3?value.t:Math.round((m.altKey?beat:quantize(beat))*ppq);
     next=edge?trimAudio(value,edge,tick,ppq,clock.bpm):{...value,t:tick};
+    if(canMoveTrack){
+     // Capture stays on the original region. Hit-test the visible drop lane
+     // by room identity, including when a folded stack changes row numbers.
+     const grid=document.elementFromPoint(m.clientX,m.clientY)?.closest('#logic-native-lanes .lane-grid');
+     const id=grid?.parentElement?.dataset.logicTrack;
+     if(!id||rows.get(id)?.grid!==grid||live.state()['lg/tk/'+id]?.k!=='audio')next=null;
+     else next.tr=id;
+    }
     place(next||value);
    };
-   el.onpointerup=()=>{
+   el.onpointerup=event=>{
+    if(drag===el)el.onpointermove(event);
     if(drag!==el||next===value)return;
-    if(!next)return notice('Trim inside unstretched audio with known source bounds.');
-    if(getLive().state()[key]!==value||edge&&live.positionAt()?.playing!==false)
+    if(!next)return notice(edge?'Trim inside unstretched audio with known source bounds.':'Drop this region on an audio track.');
+    const current=getLive(),cross=next.tr!==value.tr;
+    if(!current?.canEdit||current.controller!==session||current.state()[key]!==value||getView().scale!==scale)
      return notice('Logic changed during this edit. Check the region and try again.');
-    if(next.t!==value.t||next.l!==value.l){
+    if(edge||cross){
+     const now=current.positionAt();
+     if(clock?.playing!==false||now?.playing!==false||clock.bpm!==now.bpm)
+      return notice('Stop Logic Pro playback and retry at the current tempo.');
+    }
+    if(cross){
+     // Older Logic builds move in two steps. Both the intermediate position
+     // and the destination must be clear before asking the desktop to move.
+     const state=current.state();
+     if(state['lg/tk/'+next.tr]?.k!=='audio'||Object.entries(state).some(([other,v])=>
+      other!==key&&other.startsWith('lg/rg/')&&(v?.tr===next.tr||v?.tr===value.tr)&&
+      v.t<next.t+next.l&&next.t<v.t+v.l))return notice('Choose an empty section on the audio track.');
+    }
+    if(cross||next.t!==value.t||next.l!==value.l){
      delete next.split;
-     send(key,next);
+     if(send(key,next)&&cross)select(next.tr);
     }
    };
    el.onlostpointercapture=()=>{
-    el.onpointermove=null;el.onpointerup=null;place(value);endDrag();
+    el.onpointermove=null;el.onpointerup=null;clearPreview();place(value);endDrag();
    };
   };
   row.grid.append(el);row.regions.set(key,{value,el});

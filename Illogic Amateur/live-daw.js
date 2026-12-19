@@ -20,7 +20,7 @@ export function installLiveDaw({host,monitor,viewId,roomDaw,getProjectId,onPosit
   chip.setAttribute('aria-live','polite');chip.onclick=()=>prime();
   anchor.parentNode.insertBefore(chip,anchor);
  }
- const call=room&&installDesktopCall({room,anchor,doc,desktop:desktopDawKind,toast:onNotice});
+ const call=room&&installDesktopCall({activeProject:()=>shown&&project,room,anchor,doc,desktop:desktopDawKind,toast:onNotice});
  const cursors=installDawCursors({doc,room,roomDaw,active:current});
  off.push(()=>cursors?.dispose());
  function current(){
@@ -69,7 +69,7 @@ export function installLiveDaw({host,monitor,viewId,roomDaw,getProjectId,onPosit
   if(Number.isFinite(monitor?.volume))next.setVolume(monitor.volume);
   offOps=room.onOps?.((ops,meta)=>{if(next===controller&&current())onOps(ops,meta);});
   Promise.resolve(next.start()).catch(error=>{if(next&&next===controller)log('connection failed',error);});
-  paint();return next;
+  call?.refresh();paint();return next;
  }
  function prime(){
   if(disposed||!shown)return;
@@ -84,7 +84,7 @@ export function installLiveDaw({host,monitor,viewId,roomDaw,getProjectId,onPosit
   if(host?.on)try{off.push(host.on(event,cb));}catch{}
  }
  subscribe('view',id=>{
-  shown=id===viewId;if(!shown)cursors?.clear();if(!shown)call?.leave();controller?.setShown(shown);
+  shown=id===viewId;if(!shown)cursors?.clear();if(!shown)call?.leave();else call?.refresh();controller?.setShown(shown);
   if(shown){syncProject();if(current()){onOps([],{reset:true});followMixer(controller.layout);}}paint();
  });
  subscribe('audio:muted',event=>{

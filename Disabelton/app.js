@@ -3451,7 +3451,7 @@ async function togglePlay({stopInsteadOfPause=false,startBeat=null}={}){
    await engine.stop({endRecording:false});
    if(!liveDaw.connected||liveDaw.controller!==controller)return false;
   }
-  if(liveDaw.positionAt()?.playing)return liveDaw.transport('stop');
+  if(liveDaw.controller?.requestedPlaying??liveDaw.positionAt()?.playing)return liveDaw.transport('stop');
   if(Number.isFinite(startBeat)&&!liveDaw.transport('seek',startBeat))return false;
   return liveDaw.transport('play');
  }
@@ -3670,7 +3670,7 @@ async function toggleRecord({transportStop=false}={}){
   if(!liveDaw.controller.recording){
    if(liveSet?.toggleMidiRecord())return;
    if(!liveDaw.controller.canRecord&&liveDaw.canEdit){
-    return startBrowserTake({notice:toast,prepare:()=>prepareRecordedAudio(liveDaw,liveDaw.state()['al/view']?.track,toast)});
+    return startBrowserTake({controller:liveDaw.controller,notice:toast,prepare:assertSession=>prepareRecordedAudio(liveDaw,liveDaw.state()['al/view']?.track,toast,assertSession)});
    }
   }
   const result=liveDaw.controller.toggleRecord();

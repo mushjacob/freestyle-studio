@@ -48,12 +48,18 @@ export class MirrorAudioPlayer{
    const gain=this.gain=context.createGain();gain.gain.value=this.outputMuted?0:this.volume;node.connect(gain);gain.connect(context.destination);
    this.timer=this.every(()=>this.refreshPlaying(),250);
    return context;
-  })();
+  })().catch(error=>{
+   // Transient activation or worklet failure must not poison every later gesture.
+   const context=this.context;
+   this.context=null;this.opening=null;this.node=null;this.gain=null;
+   try{context?.close()?.catch?.(()=>{});}catch{}
+   throw error;
+  });
   return this.opening;
  }
  get ready(){return !!this.node&&!this.closed;}
  outputLatency(){const c=this.context;const out=Number(c?.outputLatency);if(Number.isFinite(out)&&out>0)return out;const base=Number(c?.baseLatency);return Number.isFinite(base)&&base>0?base:0;}
- resume(){const c=this.context;if(c&&c.state==='suspended')return c.resume().catch(()=>{});return Promise.resolve();}
+ resume(){const c=this.context;if(c&&(c.state==='suspended'||c.state==='interrupted'))return c.resume().catch(()=>{});return Promise.resolve();}
  setVolume(value){this.volume=Math.max(0,Math.min(1,Number(value)||0));if(this.gain)this.gain.gain.value=this.outputMuted?0:this.volume;}
  /** Silences the output (the view is hidden) while decoding and the playhead keep running, so showing it again is instant. */
  setOutputMuted(on){this.outputMuted=!!on;if(this.gain)this.gain.gain.value=this.outputMuted?0:this.volume;}

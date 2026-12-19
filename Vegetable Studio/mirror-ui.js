@@ -16,27 +16,26 @@ export function roomDawFor(project){
 }
 
 export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjectId=()=>'',anchor=null,document:doc=globalThis.document,dialog,decorate=null,toast=()=>{},
- setStatus=()=>{},onPosition=()=>{},applyFollow=()=>{},playlistElement=null,recordButton=null,createController=options=>new MirrorController(options),viewId='vegetable-studio',log=(...args)=>console.warn('[daw-mirror]',...args)}={}){
+ isFlRoomLive=()=>false,onFollowChange=()=>{},setStatus=()=>{},onPosition=()=>{},applyFollow=()=>{},playlistElement=null,recordButton=null,createController=options=>new MirrorController(options),viewId='vegetable-studio',log=(...args)=>console.warn('[daw-mirror]',...args)}={}){
  const room=host?.dawRoom;
  if(!room||typeof room.join!=='function')return null;
  let controller=null,boundProject='';
  // Inside Freestyle: the host's engine-output mute (capabilities.hostAudioMute) and which view is on screen.
  const hostAudio=host?.capabilities?.hostAudioMute===true&&typeof host?.audio?.setMuted==='function'?host.audio:null;
  let shown=true;try{if(typeof host?.getActiveView==='function')shown=String(host.getActiveView()||'default')===viewId;}catch{}
- const call=installDesktopCall({room,doc,anchor,desktop:desktopDawKind,toast});
+ const call=installDesktopCall({activeProject:()=>shown&&boundProject,room,doc,anchor,desktop:desktopDawKind,toast});
  const hostOff=[];
  if(typeof host?.on==='function'){
-  try{hostOff.push(host.on('view',id=>{shown=String(id||'default')===viewId;controller?.setShown(shown);if(!shown)call?.leave();}));}catch{}
+  try{hostOff.push(host.on('view',id=>{shown=String(id||'default')===viewId;controller?.setShown(shown);if(!shown)call?.leave();else call?.refresh();}));}catch{}
   if(hostAudio)try{hostOff.push(host.on('audio:muted',event=>controller?.hostAudioChanged(!!event?.muted)));}catch{}
  }
- const follow=new FollowState({onChange:()=>paint()});
+ const follow=new FollowState({onChange:on=>{paint();onFollowChange(on);}});
  // Toolbar: status chip + Follow toggle (FL-like: on by default, local scrolling turns it off).
  const chip=doc?.createElement?.('span'),followButton=doc?.createElement?.('button');
  if(chip&&anchor?.parentNode){
   chip.className='mirror-chip';chip.setAttribute('role','status');chip.setAttribute('aria-live','polite');
   chip.style.cssText='display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;margin-right:8px;border-radius:11px;font:600 11px/1 inherit;white-space:nowrap;background:rgba(0,0,0,.28);color:#c9d3cf;align-self:center';
   followButton.type='button';followButton.className='mirror-follow tool-square';followButton.textContent='Follow';followButton.hidden=true;
-  followButton.style.cssText='height:22px;margin-right:8px;padding:0 8px;align-self:center';
   followButton.onclick=()=>{follow.toggle();if(follow.enabled&&controller?.layout)applyLayout(controller.layout);};
   anchor.parentNode.insertBefore(chip,anchor);anchor.parentNode.insertBefore(followButton,anchor);
  }
@@ -53,9 +52,10 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
    chip.style.color=blocked?'#f6c44b':status.state==='connected'?'#b5e664':status.state==='connecting'||consent==='waiting'?'#f6c44b':consent==='declined'?'#f08a7a':'#c9d3cf';
   }
   if(followButton){
-   followButton.hidden=status.state!=='connected';
+   followButton.hidden=status.state!=='connected'&&!isFlRoomLive();
+   followButton.textContent=follow.enabled?'Following':'Follow';
    followButton.classList.toggle('lit',follow.enabled);followButton.setAttribute('aria-pressed',String(follow.enabled));
-   followButton.title=follow.enabled?'Following the host’s FL Studio view (pattern, editor, channel, Playlist scroll). Scroll yourself to stop following.':'Not following the host’s view. Click to follow it again.';
+   followButton.title=follow.enabled?'Following FL Studio. Selected patterns sync both ways. Scroll or click to stop following.':'Your pattern and view are independent. Click to follow FL Studio again.';
   }
   if(recordButton){
    const owned=recordButton.classList.contains('mirror-recording');
@@ -94,7 +94,7 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
    onNotice:text=>{try{const message=String(text).trim();toast(/[.!?…]$/.test(message)?message:message+'.');}catch(error){log('notice failed',error);}},
    onTake:take=>showTake(take)});
   controller.start().catch(error=>log('mirror start failed',error));
-  paint();return controller;
+  call?.refresh();paint();return controller;
  }
  // Autoplay policy: the mirror's audio context starts on a user gesture.
  const gesture=event=>{if(event.target===chip&&chip.onclick)return;controller?.resume();};
@@ -119,7 +119,7 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
  }
  syncProject();
  return {
-  syncProject,follow,
+  syncProject,follow,repaint:paint,
   get controller(){return controller;},
   /** The followed view moved because of the app's own navigator / zoom buttons. */
   localNavigation(){follow.local();},

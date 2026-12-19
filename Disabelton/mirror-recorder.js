@@ -1,3 +1,4 @@
+import {duplex,takeMicrophone} from './microphone-session.js';
 /** Recording into the desktop member's DAW (PROTOCOL_DAW_MIRROR.md section 8).
  *
  *  request (F7 0) -> approved (1) | declined (4) -> mic open, capture worklet in the playback audio context -> ready (2)
@@ -44,7 +45,7 @@ export function encodeWav(chunks,sampleRate){
 }
 
 export class MirrorRecorder{
- constructor({mirror,player,getUserMedia=constraints=>navigator.mediaDevices.getUserMedia(constraints),createCapture,workletUrl=new URL('./mirror-capture-worklet.js',import.meta.url).href,
+ constructor({mirror,player,getUserMedia=takeMicrophone,createCapture,workletUrl=new URL('./mirror-capture-worklet.js',import.meta.url).href,
   now=()=>performance.now(),setInterval:every=(fn,ms)=>globalThis.setInterval(fn,ms),clearInterval:stopEvery=id=>globalThis.clearInterval(id),newTake=()=>randomUuid(),
   streamerName=()=>'the host',onStatus=()=>{},onTake=()=>{},log=()=>{}}={}){
   Object.assign(this,{mirror,player,getUserMedia,workletUrl,now,every,stopEvery,newTake,streamerName,onStatus,onTake,log});
@@ -97,6 +98,7 @@ export class MirrorRecorder{
    await this.player.open();if(this.take!==take)return;
    const context=this.player.context;
    await context.audioWorklet.addModule(this.workletUrl);if(this.take!==take)return;
+   this.releaseAudio=duplex();
    const stream=await this.getUserMedia(MIC_CONSTRAINTS);
    if(this.take!==take){for(const track of stream.getTracks())track.stop();return;}
    this.stream=stream;
@@ -150,6 +152,7 @@ export class MirrorRecorder{
   try{this.source?.disconnect();}catch{}try{this.node?.disconnect();if(this.node)this.node.port.onmessage=null;}catch{}
   for(const track of this.stream?.getTracks?.()||[])try{track.stop();}catch{}
   this.stream=this.source=this.node=null;
+  this.releaseAudio?.();this.releaseAudio=null;
   const take=this.take,recorded=this.state==='recording'||this.chunks.length>0,rate=this.player.context?.sampleRate||48000;
   this.player.endCue();this.state='idle';this.take=null;
   if(recorded&&this.chunks.length){

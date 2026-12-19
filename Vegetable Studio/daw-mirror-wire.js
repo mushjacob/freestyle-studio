@@ -1,7 +1,7 @@
 /** DAW mirror v2 binary formats (browser side). Byte for byte the desktop's formats:
- *  FreestyleLiveAudio `LiveAudioPacket` (FA mix / F9 cue), `RemoteRecordingCue` (F5), `RemoteRecordingControl` (F7),
+ *  FreestyleLiveAudio `LiveAudioPacket` (FA mix / F9 cue / E7 DAW input), `RemoteRecordingCue` (F5), `RemoteRecordingControl` (F7),
  *  `RemoteRecordingAudio` (F8) and DAWBridge `LiveNotePacket` (F4). Big endian. Pure, no I/O. */
-export const SOURCE_MIX=0xFA,SOURCE_APP=0xFB,SOURCE_DAW_MIC=0xF8,SOURCE_CUE=0xF9;
+export const SOURCE_MIX=0xFA,SOURCE_APP=0xFB,SOURCE_DAW_MIC=0xE7,SOURCE_CUE=0xF9;
 export const CUE_MARKER=0xF5,CONTROL_MARKER=0xF7,REC_AUDIO_MARKER=0xF8,NOTES_MARKER=0xF4;
 export const KIND_AUDIO=1,KIND_END=2;
 /** Opus packets of the mirror: 960 frames at 48 kHz (20 ms). */

@@ -102,7 +102,7 @@ export class DawMirror{
   const next=electStreamer(this.peers,{selfId:this.selfId,roomDaw:this.roomDaw})?.id||null;
   if(next===this.target){if(!next&&this.state!=='none'){this.setState('none');return;}this.emit('state',this.status());if(next&&!this.session&&!this.retryTimer&&this.state!=='busy')this.want();return;}
   // Streamer change: close the old session, ask the new streamer at once.
-  this.teardown({bye:true});this.cancelRetry();this.target=next;
+  this.teardown({bye:true});this.cancelRetry();this.target=next;this.fastRetryAvailable=!!next;
   if(next)this.want();else this.setState('none');
  }
 
@@ -120,7 +120,14 @@ export class DawMirror{
  }
  beginSession(id){
   const session=this.session={id,streamer:this.target,remote:null,pc:null,pendingIce:[],queue:Promise.resolve(),connected:false,connectTimer:null,graceTimer:null};
-  session.connectTimer=this.set(()=>{if(this.session!==session||session.connected)return;this.log('no connection 8 s after want');this.teardown({bye:true});this.setState('fallback','timeout');},CONNECT_TIMEOUT_MS);
+  session.connectTimer=this.set(()=>{
+   if(this.session!==session||session.connected)return;
+   const retrySoon=this.fastRetryAvailable&&this.state==='connecting';
+   this.log('no connection 8 s after want');this.teardown({bye:true});this.setState('fallback','timeout');
+   // Use one quick retry per streamer. Preserve the original backoff timer
+   // during consent waits and after the first failed connection attempt.
+   if(retrySoon&&this.started&&!this.session&&this.target===session.streamer&&this.state==='fallback')this.scheduleRetry();
+  },CONNECT_TIMEOUT_MS);
   this.retryTimer=this.set(()=>{this.retryTimer=null;if(!this.connected)this.want({retry:true});},WANT_RETRY_MS);
   return session;
  }
@@ -134,7 +141,12 @@ export class DawMirror{
   this.want();return true;
  }
  cancelRetry(){if(this.retryTimer!==null)this.clear(this.retryTimer);this.retryTimer=null;}
- scheduleRetry(){this.cancelRetry();this.retryTimer=this.set(()=>{this.retryTimer=null;if(!this.connected)this.want({retry:true});},WANT_RETRY_MS);}
+ scheduleRetry(){this.cancelRetry();// A dropped transport should not cost another full consent interval. Keep
+  // the normal backoff for pending approval, busy, or explicit refusals.
+  const delay=this.state==='fallback'&&this.fastRetryAvailable?350:WANT_RETRY_MS;
+  this.fastRetryAvailable=false;
+  this.retryTimer=this.set(()=>{this.retryTimer=null;if(!this.connected)this.want({retry:true});},delay);
+ }
 
  send(t,fields={},session=this.session){
   if(!session)return false;
@@ -213,7 +225,7 @@ export class DawMirror{
   if(channel.readyState==='open')open();
  }
  markConnected(session){
-  if(session.connected)return;session.connected=true;this.clear(session.connectTimer);session.connectTimer=null;this.cancelRetry();this.setState('connected');
+  if(session.connected)return;session.connected=true;this.fastRetryAvailable=true;this.clear(session.connectTimer);session.connectTimer=null;this.cancelRetry();this.setState('connected');
  }
  channelMessage(label,data){
   if(typeof data==='string'){

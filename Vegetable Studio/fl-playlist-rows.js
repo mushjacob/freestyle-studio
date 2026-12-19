@@ -119,11 +119,21 @@ export function flAdoptHintedLanes(layout,lanes,hints){
 
 /** FL's pattern number for a pattern DTO, or null. */
 export function flPatternNumber(entry,project){
- const content=entry?.pattern??entry?.data?.pattern,imported=content?.importSource;
- if(record(imported)&&imported.format==='flp'&&imported.shape==='fl-v2'&&Number.isSafeInteger(imported.patternId))return imported.patternId;
- const view=dawView(project),entryId=entry?.id??entry?.data?.id;
- const listed=(Array.isArray(view?.patterns)?view.patterns:[]).find(item=>record(item)&&item.patternId===entryId);
- return Number.isSafeInteger(listed?.number)?listed.number:null;
+ // Some list responses put the mapped id on the wrapper, others on
+ // the score. A stale or unknown id cannot veto a known one, but two
+ // different FL numbers must never route a step to an arbitrary pattern.
+ const numbers=new Set(),outer=entry?.id,inner=entry?.data?.id;
+ for(const source of [entry?.pattern?.importSource,entry?.data?.pattern?.importSource]){
+  if(source?.format==='flp'&&source.shape==='fl-v2'&&Number.isSafeInteger(source.patternId))numbers.add(source.patternId);
+ }
+ const listed=dawView(project)?.patterns;
+ if(Array.isArray(listed))for(const item of listed){
+  if(!record(item)||!Number.isSafeInteger(item.number)||(!id(item.patternId)&&!Number.isSafeInteger(item.patternId)))continue;
+  if(item.patternId===outer||item.patternId===inner)numbers.add(item.number);
+ }
+ if(numbers.size!==1)return null;
+ const [number]=numbers;
+ return number>=1&&number<=9999?number:null;
 }
 
 /** Patterns in FL's order (by FL pattern number); patterns without a number keep their order, after the numbered ones. */
