@@ -147,16 +147,19 @@ export function installAblShell(api){
  // ── Control bar: tempo (drag / scroll / type / Tap)
  const tempo=$('#tempo');
  const commitTempo=value=>{if(!tempo)return;const next=Math.max(20,Math.min(999,Math.round(Number(value)*100)/100));if(!Number.isFinite(next))return;tempo.value=String(next);tempo.dispatchEvent(new (view.Event||Event)('change',{bubbles:true}));};
+ const liveTempo=bpm=>{try{tempo.dispatchEvent(new (view.CustomEvent||CustomEvent)('abl:tempo-live',{detail:{bpm}}));}catch{}};
  if(tempo){
   on(tempo,'pointerdown',event=>{
    if(event.button!==0||doc.activeElement===tempo)return;event.preventDefault();const startY=event.clientY,start=Number(tempo.value)||120;let moved=false;tempo.setPointerCapture?.(event.pointerId);
-   const move=next=>{const dy=startY-next.clientY;if(!moved&&Math.abs(dy)<3)return;moved=true;const step=next.shiftKey?.01:.5;tempo.value=String(Math.max(20,Math.min(999,Math.round((start+dy*step)*100)/100)));};
-   const up=()=>{tempo.removeEventListener('pointermove',move);tempo.removeEventListener('pointerup',up);tempo.removeEventListener('pointercancel',cancel);if(moved){if(Number(tempo.value)!==start)commitTempo(tempo.value);}else{tempo.focus();tempo.select?.();}};
-   const cancel=()=>{tempo.removeEventListener('pointermove',move);tempo.removeEventListener('pointerup',up);tempo.removeEventListener('pointercancel',cancel);tempo.value=String(start);};
+   // `data-dragging` keeps the room's tempo from overwriting the field under the pointer (abl-native-room.js);
+   // `abl:tempo-live` lets a connected Live follow the drag while it moves (app.js), the release commits.
+   const move=next=>{const dy=startY-next.clientY;if(!moved&&Math.abs(dy)<3)return;moved=true;tempo.dataset.dragging='1';const step=next.shiftKey?.01:.5;tempo.value=String(Math.max(20,Math.min(999,Math.round((start+dy*step)*100)/100)));liveTempo(Number(tempo.value));};
+   const up=()=>{tempo.removeEventListener('pointermove',move);tempo.removeEventListener('pointerup',up);tempo.removeEventListener('pointercancel',cancel);delete tempo.dataset.dragging;if(moved){if(Number(tempo.value)!==start)commitTempo(tempo.value);}else{tempo.focus();tempo.select?.();}};
+   const cancel=()=>{tempo.removeEventListener('pointermove',move);tempo.removeEventListener('pointerup',up);tempo.removeEventListener('pointercancel',cancel);delete tempo.dataset.dragging;tempo.value=String(start);if(moved)liveTempo(start);};
    tempo.addEventListener('pointermove',move);tempo.addEventListener('pointerup',up);tempo.addEventListener('pointercancel',cancel);
   });
   let wheelTimer=null;
-  on(tempo,'wheel',event=>{event.preventDefault();const base=Number(tempo.value)||120,step=event.shiftKey?.01:1;tempo.value=String(Math.max(20,Math.min(999,Math.round((base+(event.deltaY<0?step:-step))*100)/100)));clearTimeout(wheelTimer);wheelTimer=setTimeout(()=>commitTempo(tempo.value),350);},{passive:false});
+  on(tempo,'wheel',event=>{event.preventDefault();const base=Number(tempo.value)||120,step=event.shiftKey?.01:1;tempo.value=String(Math.max(20,Math.min(999,Math.round((base+(event.deltaY<0?step:-step))*100)/100)));liveTempo(Number(tempo.value));clearTimeout(wheelTimer);wheelTimer=setTimeout(()=>commitTempo(tempo.value),350);},{passive:false});
   on(tempo,'keydown',event=>{if(event.key==='Enter'||event.key==='Escape'){event.stopPropagation();tempo.blur();}});
  }
  on($('#abl-tap'),'click',()=>{const now=globalThis.performance?.now?.()??Date.now();state.taps=[...state.taps.filter(time=>now-time<2000),now];const bpm=tapTempo(state.taps);if(bpm===null)return toast('Tap Tempo: keep tapping.');if(tempo)tempo.value=String(bpm);clearTimeout(state.tapTimer);if(state.taps.length>=4)state.tapTimer=setTimeout(()=>commitTempo(bpm),400);});

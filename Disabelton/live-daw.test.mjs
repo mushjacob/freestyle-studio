@@ -131,3 +131,19 @@ test('live receiver uses production stereo Opus and low-latency or robust buffer
  assert.match(answer,/useinbandfec=1;stereo=1;sprop-stereo=1;maxplaybackrate=48000;maxaveragebitrate=510000/);
  assert.equal(stereoOpusSdp(answer),answer);
 });
+
+test('a Play the desktop never answered stops counting as playing: the next press is Play again',()=>{
+ let now=0;
+ const sent=[],pc={connectionState:'connected',iceConnectionState:'connected'};
+ const mirror={connected:true,viewer:false,session:{pc},sendMessage:m=>!!sent.push(m.action)};
+ const ctl=Object.assign(Object.create(MirrorController.prototype),{
+  mirror,shown:true,hello:{caps:{transport:true}},now:()=>now,onPosition(){},onNotice(){},log(){}
+ });
+ ctl.message({t:'pos',tick:0,playing:false,hostSent:10});
+ assert.equal(ctl.togglePlayback(),true);
+ now=2900;assert.equal(ctl.requestedPlaying,true);
+ // No pos, no error: the desktop dropped it. Before, every later press sent Stop.
+ now=3100;assert.equal(ctl.requestedPlaying,false);
+ assert.equal(ctl.togglePlayback(),true);
+ assert.deepEqual(sent,['play','play']);
+});

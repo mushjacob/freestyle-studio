@@ -148,7 +148,12 @@ export function installLiveSet({getLive,layout,notice}){
    const box=el('label','als-field',label);node=el('input','als-input');
    if(min===null){node.type='number';node.step='any';watchNumber(node,refresh);}
    else{node.type='range';node.min=min;node.max=max;node.step='.001';}
-   if(node.type==='range')throttleRange(node,v=>{if(Number.isFinite(v))write(key,v);});
+   if(node.type==='range'){
+    throttleRange(node,v=>{if(Number.isFinite(v))write(key,v);});
+    // While the thumb is held, the room's value (this page's own echo, one round trip old) must not pull it back.
+    node.addEventListener?.('pointerdown',()=>{node.dataset.held='1';});
+    for(const type of ['pointerup','pointercancel','lostpointercapture','blur'])node.addEventListener?.(type,()=>{delete node.dataset.held;});
+   }
    else node.onchange=()=>{if(Number.isFinite(node.valueAsNumber))write(key,node.valueAsNumber);};
    box.append(node);parent.append(box);
   }
@@ -373,7 +378,7 @@ export function installLiveSet({getLive,layout,notice}){
   for(const {node,key,initial,label} of fields){
    const value=state[key]??initial;node.disabled=!live.canEdit;node.title=label+' · '+value;
    if(node.tagName==='BUTTON')node.setAttribute('aria-pressed',String(!!value));
-   else reflectNumber(node,value);
+   else if(!node.dataset?.held)reflectNumber(node,value);
   }
   tick(live.positionAt());
  }

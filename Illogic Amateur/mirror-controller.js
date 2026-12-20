@@ -50,6 +50,8 @@ export function mirrorChipTitle(status){
  }
 }
 
+/** How long an unanswered Play counts as playing. The desktop refuses a Play older than 2 s by its own clock. */
+export const PLAY_REQUEST_MS=3000;
 export class MirrorController{
  constructor({room,monitor=null,hostAudio=null,shown=true,roomDaw=null,createMirror=options=>new DawMirror(options),createPlayer=options=>new MirrorAudioPlayer(options),createTrackAudio=options=>new MirrorTrackAudio(options),createRecorder=options=>new MirrorRecorder(options),
   createNotes=options=>new MirrorNotes(options),openWindow=null,now=()=>performance.now(),
@@ -166,7 +168,9 @@ export class MirrorController{
  get requestedPlaying(){
   // Stopped position reports can predate an in-flight Play. Until Live
   // confirms it, rejects it or disconnects, a second toggle means Stop.
-  if(this.playRequest?.playing)return true;
+  // A Play the desktop never confirmed, refused or expired (it drops one it no longer holds without a word) must
+  // not latch: after PLAY_REQUEST_MS the reported position decides again, so the next press is Play, not Stop.
+  if(this.playRequest?.playing&&this.now()-this.playRequest.at<PLAY_REQUEST_MS)return true;
   return this.playRequest&&this.now()-this.playRequest.at<1500?false:this.pos?.playing;
  }
  togglePlayback(mode){
@@ -201,6 +205,7 @@ export class MirrorController{
    command.tick=Math.round(beat*ppq);if(command.tick>2147483647)return false;
   }
   if(this.mirror.sendMessage(command)){
+   this.log('mirror-send',{action,mode:command.mode??null,hostIntent:Number.isFinite(command.hostIntent)});
    if(action==='seek')this.pendingSeek=command.tick;
    else this.playRequest={playing:action==='play',at:this.now()};
    return true;

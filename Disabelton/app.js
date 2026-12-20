@@ -131,7 +131,8 @@ import {registerPluginWindow,refreshPluginWindows} from './plugin-window-registr
 import {WindowManager} from './window-manager.js';
 import {TimelineViewport} from './timeline-viewport.js';
 import {PLAYLIST_GUTTER,playlistLayout,playlistDropBeat,playlistDropRecord,installPlaylistDragHotspot,playlistGridOrigin,playlistGeometryProbe} from './playlist-geometry.js';
-import {clientLog} from './client-diagnostics.js';
+import {clientLog,syncTrace,traceRoomReceive} from './client-diagnostics.js';
+import {throttleInput} from './live-input-throttle.js';
 import {setLaneRowHint,laneRowHints,replaceLaneRowHints} from './playlist-row-hints.js';
 import {playlistTrackMenuItems,laneContents,deleteBlockReason,moveRow,moveRowTo,savedRowOrder,duplicateBlockReason,PlaylistTrackActions} from './playlist-track-menu.js';
 import {mountStudioIcons} from './studio-icons.js';
@@ -3534,8 +3535,11 @@ async function stopOwnTakeThenPause(armEnded){
  }
  await finishing;if(refusal)throw refusal;
 }
+// The launch queue stops playback itself before it starts a clip: only a Stop of the person cancels what is queued.
+let launchOwnStop=false;
 function stop(){
  pendingLivePlay=null;
+ try{if(!launchOwnStop&&ablLaunchQueue.cancel())clientLog('abl-launch-cancelled',{by:'stop'});}catch{}
  stopBrowserTake();
  if(liveDaw?.connected&&!cloudTakeActive()){
   liveSet?.finishMidiRecord();
@@ -4425,6 +4429,7 @@ const liveHost=ablWaveformHost();
 const liveMixer=installLiveMixer({layout:ablLayout,anchor:$('#play'),tempo:$('#tempo'),notice:toast,getLive:()=>liveDaw});
 liveSet=installLiveSet({layout:ablLayout,notice:toast,getLive:()=>liveDaw});
 function refreshLiveSet(){liveMixer.refresh();liveSet.refresh();window.vegetableStudio?.ablShell?.paintFollow?.();}
+try{traceRoomReceive(liveHost?.dawRoom);}catch{}
 liveDaw=installLiveDaw({host:liveHost,monitor:engine.monitor,viewId:'disabelton',roomDaw:'ableton',
  getProjectId:()=>engine.projectId||liveHost?.getProjectId?.(),anchor:$('#play'),onNotice:toast,
  onOps:refreshLiveSet,onChange:refreshLiveSet,onPosition:()=>{
@@ -4432,7 +4437,14 @@ liveDaw=installLiveDaw({host:liveHost,monitor:engine.monitor,viewId:'disabelton'
   if(!tick.playing)editCursorBeat=tick.beat;
   paintPlayback(tick);
  }});
-engine.onProjectLoaded=()=>{syncMixRevision();liveDaw.syncProject();};engine.monitor.addEventListener('connected',()=>syncMixRevision());window.addEventListener('online',()=>syncMixRevision());
+// Every room op this page sends, with the time since the input that caused it (sync trace, client-diagnostics.js).
+{const sendOps=liveDaw.sendOps.bind(liveDaw);liveDaw.sendOps=ops=>{const sent=sendOps(ops);syncTrace('room-send',()=>({n:ops?.length||0,keys:(ops||[]).map(op=>op?.[0]).slice(0,8),sent}));return sent;};}
+// Live's tempo follows a drag or the wheel on the tempo field while it moves (abl-shell.js `abl:tempo-live`), at most
+// every 32 ms, last value wins; the field's `change` on release sends the final value. `tempo` is a plain set.
+{const liveTempo=throttleInput(bpm=>{if(liveDaw?.connected&&Number.isFinite(bpm)&&bpm>=20&&bpm<=999&&liveDaw.state().tempo!==bpm)liveDaw.sendOps([['tempo',bpm]]);},32);
+ $('#tempo').addEventListener('abl:tempo-live',event=>{if(liveDaw?.connected)liveTempo(Number(event.detail?.bpm));});
+ $('#tempo').addEventListener('change',()=>liveTempo.flush());}
+engine.onProjectLoaded=()=>{try{traceRoomReceive(liveHost?.dawRoom);}catch{}syncMixRevision();liveDaw.syncProject();};engine.monitor.addEventListener('connected',()=>syncMixRevision());window.addEventListener('online',()=>syncMixRevision());
 engine.onEditSettled=()=>{renderMixer();if(!engine.interacting)renderRack();requestMixerInspection();queueCloudWaveforms();};
 engine.onMetronome=renderMetronome;engine.onError=fail;
 // QA round 18: every refused save (rack steps, fills, rotate, paste, Piano notes…)
@@ -4661,7 +4673,7 @@ const ablLaunchQueue=new LaunchQueue({
  onChange:patternId=>{try{document.dispatchEvent(new CustomEvent('abl:launch-queued',{detail:{patternId}}));}catch{}},
  start:async(patternId,{isCurrent,queuedMs})=>{
   const again=engine.previewing&&engine.previewPatternId===patternId;
-  if(ablTransportActive()){if(await stop()===false)return false;if(again)return true;}
+  if(ablTransportActive()){let stopped;launchOwnStop=true;try{stopped=stop();}finally{launchOwnStop=false;}if(await stopped===false)return false;if(again)return true;}
   if(!isCurrent())return false;
   selectPattern(patternId);ablSetPlaybackMode('pattern');const started=await togglePlay();clientLog('abl-clip-launch',{queuedMs});return started;
  },

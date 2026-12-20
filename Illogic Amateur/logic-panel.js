@@ -153,17 +153,22 @@ export function logicPanel({getLive,anchor,notice}){
     level.type='range';level.min=0;level.max=1;level.step=.001;level.value=value.level;
     mute.type='checkbox';mute.checked=value.muted;
     level.disabled=mute.disabled=!editable;
+    // One refusal ends this control's stream: the panel is drawn again once the pointer is up.
+    let refused=false;
     function update(delta){
+     if(refused)return;
      const current=live.state()[key];
      if(current?.index!==value.index||current.name!==value.name||!Number.isFinite(current.level)||typeof current.muted!=='boolean'){
-      notice('The send destination changed. Check the new routing.');picture=null;refresh();return;
+      refused=true;notice('The send destination changed. Check the new routing.');picture=null;refresh();return;
      }
      if(live.positionAt()?.playing!==false){
-      notice('Stop Logic Pro playback to change a send.');picture=null;refresh();return;
+      refused=true;notice('Stop Logic Pro playback to change a send.');picture=null;refresh();return;
      }
      send(key,{...current,...delta});
     }
-    level.onchange=()=>update({level:Number(level.value)});
+    // The send level follows the drag (at most every 32 ms, last value wins, final value on release), as the
+    // strip's volume and pan do. `update` reads the room's current object each time, so every op is a whole set.
+    throttleRange(level,value=>{if(Number.isFinite(value))update({level:value});});
     mute.onchange=()=>update({muted:mute.checked});
    }
    for(const fx of effects){

@@ -74,7 +74,8 @@ export function toggleLogicTake(live,track,grid,notice){
  if(Object.entries(state).some(([k,c])=>k.startsWith('lg/rg/')&&c?.tr===track&&c.t<=t&&c.t+c.l>t)){
   notice('Move the playhead to empty space on the instrument track before recording.');return true;
  }
- if(!clock.playing&&!live.transport('play'))return true;
+ const sentPlay=!clock.playing;
+ if(sentPlay&&!live.transport('play'))return true;
  const button=document.querySelector('#record');
  button.classList.add('recording');button.setAttribute('aria-pressed','true');
  const el=document.createElement('div'),label=document.createElement('strong'),canvas=document.createElement('canvas');
@@ -82,15 +83,18 @@ export function toggleLogicTake(live,track,grid,notice){
  el.style.cssText='pointer-events:none;background:#ae2939;left:calc(var(--bar) * '+start/4+')';
  canvas.width=640;canvas.height=64;el.append(label,canvas);grid.append(el);
  const take=active={live,controller,sender:controller.notes.sender,track,notice,el,start,beat:start,ppq,bpm:clock.bpm,
-  name:info.n||'MIDI take',notes:new NoteTake({startBeat:start}),rolling:clock.playing};
+  name:info.n||'MIDI take',notes:new NoteTake({startBeat:start}),rolling:clock.playing,sentPlay};
  const waiting=performance.now();
  take.sample=()=>{
   if(active!==take)return;
   const current=live.positionAt();
+  // Logic never started within 3 s of the Play this take sent: that Play may still be on its way. Send Stop with
+  // the take's end, or Logic starts afterwards and keeps rolling with no take.
+  const neverRolled=!current?.playing&&!take.rolling&&take.sentPlay&&performance.now()-waiting>3000;
   if(!live.canEdit||controller!==live.controller||controller.notes.sender!==take.sender||controller.noteChannel?.name!==track||
      (!current?.playing&&(take.rolling||performance.now()-waiting>3000))||
      (current?.playing&&current.beat<take.beat-.125)){
-   stopLogicTake();return;
+   stopLogicTake(neverRolled);return;
   }
   if(current?.playing){take.rolling=true;take.beat=Math.max(take.beat,current.beat);}
  };

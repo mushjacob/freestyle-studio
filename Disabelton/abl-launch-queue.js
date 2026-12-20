@@ -17,6 +17,8 @@ export class LaunchQueue{
   Object.assign(this,{blocked,clockUnknown,confirmClock,start,exists,onChange,now,sleep,timeoutMs,pollMs,retryMs});this.token=null;
  }
  get queuedId(){return this.token?.id??null;}
+ /** Stop was pressed: a launch still waiting must not fire later (it would start playback after the Stop). */
+ cancel(){if(!this.token)return false;this.token=null;this.paint();return true;}
  paint(){try{this.onChange(this.queuedId);}catch{}}
  /** Resolves with start()'s result, or false when a newer launch replaced this one. Rejects when it cannot start in time. */
  async launch(id){
