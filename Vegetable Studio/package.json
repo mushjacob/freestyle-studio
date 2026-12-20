@@ -5,6 +5,6 @@
   "type": "module",
   "scripts": {
     "start": "python3 server.py",
-    "test": "node --test midi.test.mjs"
+    "test": "node --test midi.test.mjs fl-selection-intent.test.mjs rack-step-stale.test.mjs mirror-cloud-handover.test.mjs"
   }
 }

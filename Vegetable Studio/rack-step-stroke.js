@@ -68,9 +68,9 @@ export class RackStepStroke{
  * isEditable must allow this controller's own active interaction barrier.
  */
 export class RackStepGesture{
- constructor({getScope,getRows,getCells,getMode=event=>event.button===2?'off':'on',isEditable=()=>true,onStart=()=>{},paint=()=>{},restore=()=>{},commit=()=>{},onFinish=()=>{},onError=()=>{},raf=fn=>globalThis.requestAnimationFrame(fn),caf=id=>globalThis.cancelAnimationFrame(id)}={}){
+ constructor({getScope,getRows,getCells,getMode=event=>event.button===2?'off':'on',isEditable=()=>true,onStart=()=>{},paint=()=>{},restore=()=>{},commit=()=>{},onFinish=()=>{},onStale=()=>{},onError=()=>{},raf=fn=>globalThis.requestAnimationFrame(fn),caf=id=>globalThis.cancelAnimationFrame(id)}={}){
   if(typeof getScope!=='function'||typeof getRows!=='function'||typeof getCells!=='function')throw new TypeError('RackStepGesture needs scope, complete rows and visible cell callbacks.');
-  Object.assign(this,{getScope,getRows,getCells,getMode,isEditable,onStart,paint,restore,commit,onFinish,onError,raf,caf});this.gesture=null;
+  Object.assign(this,{getScope,getRows,getCells,getMode,isEditable,onStart,paint,restore,commit,onFinish,onStale,onError,raf,caf});this.gesture=null;
  }
  get active(){return !!this.gesture;}
  capture(event){const rows=this.getRows();validRows(rows);return JSON.stringify({scope:this.getScope(),rows,mode:this.getMode(event),cells:this.getCells()});}
@@ -90,14 +90,18 @@ export class RackStepGesture{
  }
  finish(event,{cancel=false}={}){
   const gesture=this.gesture;if(!gesture||event?.pointerId!=null&&event.pointerId!==gesture.pointerId)return null;
-  const next={x:event?.clientX,y:event?.clientY};cancel=cancel||!this.current()||!point(next);
+  // `stale`: nobody cancelled it, but the rows, the scope or the edit gate changed under the held click. The
+  // steps it painted are dropped; the owner is told (onStale) so a lost click is never silent.
+  const next={x:event?.clientX,y:event?.clientY},stale=!cancel&&point(next)&&!this.current();cancel=cancel||stale||!point(next);
   let result;
   try{result=gesture.stroke.finish(next,{cancel});}catch(error){result=gesture.stroke.finish(null,{cancel:true});result.error=error;this.onError(error);}
   this.gesture=null;
   for(const callback of [this.restore,this.onFinish])try{callback(result);}catch(error){result.error=error;this.onError(error);}
   const current=()=>{try{return this.isEditable()&&this.capture(gesture.modeEvent)===gesture.scope;}catch{return false;}};
   if(result.changed&&!result.error&&current())try{const pending=this.commit(result);if(pending&&typeof pending.then==='function')pending.catch(this.onError);}catch(error){result.error=error;this.onError(error);}
-  else if(result.changed&&!current()){result.cancelled=true;result.changed=false;}
+  else if(result.changed&&!current()){result.cancelled=true;result.changed=false;result.stale=true;}
+  if(stale)result.stale=true;
+  if(result.stale)try{this.onStale(result);}catch(error){this.onError(error);}
   return result;
  }
  cancel(event){return this.finish(event,{cancel:true});}

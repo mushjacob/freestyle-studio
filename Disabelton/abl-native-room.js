@@ -99,7 +99,7 @@ export function installLiveMixer({layout,anchor,tempo,notice,getLive}){
    tempo.disabled=!live.canEdit;tempo.title='Live tempo (BPM)';
    active=true;const state=live.state(),view=state['al/view'];
    tempo.min='20';tempo.max='999';
-   if(Number.isFinite(state.tempo)&&document.activeElement!==tempo)tempo.value=state.tempo;
+   if(Number.isFinite(state.tempo)&&document.activeElement!==tempo&&!tempo.dataset?.dragging)tempo.value=state.tempo;
    if(view&&view!==previousView){
     previousView=view;
     receiving=true;

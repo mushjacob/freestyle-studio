@@ -131,3 +131,42 @@ test('live receiver uses production stereo Opus and low-latency or robust buffer
  assert.match(answer,/useinbandfec=1;stereo=1;sprop-stereo=1;maxplaybackrate=48000;maxaveragebitrate=510000/);
  assert.equal(stereoOpusSdp(answer),answer);
 });
+
+test('a Play the desktop never answered stops counting as playing: the next press is Play again',()=>{
+ let now=0;
+ const sent=[],pc={connectionState:'connected',iceConnectionState:'connected'};
+ const mirror={connected:true,viewer:false,session:{pc},sendMessage:m=>!!sent.push(m.action)};
+ const ctl=Object.assign(Object.create(MirrorController.prototype),{
+  mirror,shown:true,hello:{caps:{transport:true}},now:()=>now,onPosition(){},onNotice(){},log(){}
+ });
+ ctl.message({t:'pos',tick:0,playing:false,hostSent:10});
+ assert.equal(ctl.togglePlayback(),true);
+ now=2900;assert.equal(ctl.requestedPlaying,true);
+ // No pos, no error: the desktop dropped it. Before, every later press sent Stop.
+ now=3100;assert.equal(ctl.requestedPlaying,false);
+ assert.equal(ctl.togglePlayback(),true);
+ assert.deepEqual(sent,['play','play']);
+});
+
+test('a wheel burst on the tempo field is not pulled back by the room echo of its own earlier step',async()=>{
+ const {tempoWheelHold}=await import('./abl-shell.js');
+ const previousDocument=globalThis.document,previousFrame=globalThis.requestAnimationFrame;
+ const make=()=>({children:[],setAttribute(){},append(...els){this.children.push(...els);},replaceChildren(){this.children=[];}});
+ globalThis.document={body:make(),createElement:make};globalThis.requestAnimationFrame=fn=>fn();
+ try{
+  const rows={tempo:120},live={controller:{},canEdit:true,connected:true,state:()=>rows,sendOps:()=>true};
+  const tempo={dataset:{},value:'120'},timers=[],commits=[];
+  const mixer=installLiveMixer({layout:{onChange(){},currentView:()=>'arrangement',detailVisible:()=>false,detailKind:()=>null},anchor:{before(){}},tempo,notice(){},getLive:()=>live});
+  const step=tempoWheelHold(tempo,()=>commits.push(tempo.value),{setTimer:fn=>timers.push(fn),clearTimer:id=>{timers[id-1]=null;}});
+  // Three steps, each sent as it happens; the room then answers with the first one (the others are still on the way).
+  for(const value of ['121','122','123']){tempo.value=value;step();}
+  rows.tempo=121;mixer.refresh();
+  assert.equal(tempo.value,'123','the next step counts from what the person sees, not from the echo');
+  // Only the last step's idle timer is left; it releases the field and commits the final value.
+  assert.deepEqual(timers.map(fn=>typeof fn),['object','object','function']);
+  timers[2]();
+  assert.deepEqual(commits,['123']);assert.equal(tempo.dataset.dragging,undefined);
+  // Afterwards the room's tempo is shown again (somebody else's change, or the final echo).
+  rows.tempo=98;mixer.refresh();assert.equal(tempo.value,98);
+ }finally{globalThis.document=previousDocument;globalThis.requestAnimationFrame=previousFrame;}
+});

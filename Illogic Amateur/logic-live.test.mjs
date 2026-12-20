@@ -4,6 +4,7 @@ import {logicClock,logicCycle,logicVoice,logicTempo,toggleLogic} from './logic-l
 import {logicPanel,logicTracks,toggleLogicStep,logicEffectEdit} from './logic-panel.js';
 import {CloudMonitor} from './cloud-monitor.js';
 import {installLiveDaw} from './live-daw.js';
+import {MirrorController} from './mirror-controller.js';
 
 const grid={k:'p',tr:'b',t:960,l:3840,steps:['0101','00'],n:'Kit',extra:7};
 const state={
@@ -137,4 +138,19 @@ test('Logic election, PPQ transport and F4 packet history follow the active inst
  assert.deepEqual(signal[0].h,[[0,61]]);
  current.release();
  assert.deepEqual(signal[1].h,[]);
+});
+
+test('a Play the desktop never answered stops counting as playing: the next press is Play again',()=>{
+ let now=0;
+ const sent=[],pc={connectionState:'connected',iceConnectionState:'connected'};
+ const mirror={connected:true,viewer:false,session:{pc},sendMessage:m=>!!sent.push(m.action)};
+ const ctl=Object.assign(Object.create(MirrorController.prototype),{
+  mirror,shown:true,hello:{caps:{transport:true}},now:()=>now,onPosition(){},onNotice(){},log(){}
+ });
+ ctl.message({t:'pos',tick:0,playing:false,hostSent:10});
+ assert.equal(ctl.togglePlayback(),true);
+ now=2900;assert.equal(ctl.requestedPlaying,true);
+ now=3100;assert.equal(ctl.requestedPlaying,false);
+ assert.equal(ctl.togglePlayback(),true);
+ assert.deepEqual(sent,['play','play']);
 });

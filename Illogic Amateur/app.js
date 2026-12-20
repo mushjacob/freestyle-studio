@@ -136,7 +136,8 @@ import {WindowManager} from './window-manager.js';
 import {TimelineViewport} from './timeline-viewport.js';
 import {PLAYLIST_GUTTER,playlistDropBeat,playlistDropRecord,installPlaylistDragHotspot,playlistGridOrigin,playlistGeometryProbe} from './playlist-geometry.js';
 import {rulerScale,rulerBarMarkup,rulerGridWidths} from './ruler-scale.js';
-import {clientLog} from './client-diagnostics.js';
+import {clientLog,syncTrace,traceRoomReceive} from './client-diagnostics.js';
+import {throttleInput} from './live-input-throttle.js';
 import {setLaneRowHint,laneRowHints,replaceLaneRowHints} from './playlist-row-hints.js';
 import {playlistTrackMenuItems,laneContents,moveRow,moveRowTo,savedRowOrder,duplicateSettingsBlockReason,duplicateBlockReason,PlaylistTrackActions} from './playlist-track-menu.js';
 import {mountStudioIcons} from './studio-icons.js';
@@ -680,9 +681,13 @@ async function toggleMetronomeUi(){
  * ADAPT starts one stretch job instead of one per click. */
 const TEMPO_STEP_IDLE_MS=400,TEMPO_STEP_ARM_MS=1500,tempoStep={armedAt:-Infinity,timer:null};
 function cancelTempoStep(){if(tempoStep.timer!==null)clearTimeout(tempoStep.timer);tempoStep.timer=null;}
-function flushTempoStep(){if(tempoStep.timer===null)return;cancelTempoStep();tempoStep.armedAt=-Infinity;commitTempo(+$('#tempo').value);}
+// Logic follows a burst of steps while it runs: at most one `tempo` op per 50 ms, the last value wins. The idle
+// commit below then has nothing left to send (the cloud path still commits once, for one history step).
+let liveTempoSent=null;
+const liveTempoStep=throttleInput(value=>{if(liveTransport()&&Number.isFinite(value)&&logicTempo(liveDaw,value,toast))liveTempoSent=value;},50);
+function flushTempoStep(){if(tempoStep.timer===null)return;cancelTempoStep();tempoStep.armedAt=-Infinity;const value=+$('#tempo').value;if(liveTransport()){liveTempoStep.flush();if(liveTempoSent===value)return;}commitTempo(value);}
 function scheduleTempoStep(){cancelTempoStep();tempoStep.timer=setTimeout(flushTempoStep,TEMPO_STEP_IDLE_MS);}
-function stepTempo(direction,fine){const input=$('#tempo');if(!input||input.disabled)return;const base=Number.isFinite(+input.value)&&input.value!==''?+input.value:project.bpm,next=fine?Math.round((base+direction*.1)*10)/10:direction>0?Math.floor(base+1e-9)+1:Math.ceil(base-1e-9)-1;input.value=String(Math.max(+input.min||10,Math.min(+input.max||522,next)));tempoStep.armedAt=Date.now();scheduleTempoStep();}
+function stepTempo(direction,fine){const input=$('#tempo');if(!input||input.disabled)return;const base=Number.isFinite(+input.value)&&input.value!==''?+input.value:project.bpm,next=fine?Math.round((base+direction*.1)*10)/10:direction>0?Math.floor(base+1e-9)+1:Math.ceil(base-1e-9)-1;input.value=String(Math.max(+input.min||10,Math.min(+input.max||522,next)));tempoStep.armedAt=Date.now();if(liveTransport())liveTempoStep(+input.value);scheduleTempoStep();}
 function renderSummary(){$('#project-title').textContent=project.title;$('#project-summary').textContent=`${countLabel(project.channels.length,'channel')} · ${countLabel(project.patterns.length,'pattern')} · ${countLabel(allClips().length,'clip')}`;if(tempoStep.timer===null)$('#tempo').value=liveDaw?.positionAt()?.bpm??project.bpm;$('#tempo').disabled=project.cloud?.rawProject?.timingMap?.isConstantTempo===false;$('#tempo').title=$('#tempo').disabled?'Tempo map active · Options → Tempo and time signatures':'Tempo (BPM)';document.title=`${project.title} — Illogic Amateur`;renderMetronome();renderHistoryControls();window.vegetableStudio?.tempoAdapt?.paint();}
 function patternSvg(p,color='currentColor',clip){return patternPreviewSvg(p,{color,clip,bpm:project.bpm});}
 function renderPatterns(){const p=pattern();$('#pattern-select').innerHTML=project.patterns.map(p=>`<option value="${esc(p.id)}" ${p.id===project.selectedPattern?'selected':''}>${esc(p.name)}</option>`).join('');$('#playlist-pattern-title').textContent='▸ '+p.name;
@@ -3626,6 +3631,9 @@ function stop(){
   if(liveDaw.controller.recording)liveDaw.controller.toggleRecord();
   return Promise.resolve(liveDaw.transport('stop'));
  }
+ // The cloud engine or a take owns this Stop, but a Play this page already sent to Logic (or Logic rolling) must
+ // not outlive it.
+ if(liveDaw?.connected&&liveDaw.controller?.requestedPlaying){const sent=liveDaw.transport('stop');clientLog('logic-stop-with-cloud',{sent});}
  if(midiTake){finishMidiRecording({stopTransport:false}).catch(fail);}
  pianoScrubCancel?.();playClockRead=null;++transportUiVersion;if(stopRequest)return stopRequest;const scope=playbackUiScope();$('#status-message').textContent=engine.previewing||engine.playAttempt?.previewPending?'Stopping pattern preview in Freestyle…':'Stopping playback in Freestyle…';
  const range=rangePlayback;const request=(async()=>{try{await stopTransportAndTake();if(scope!==playbackUiScope()||engine.loading)return false;if(range&&rangePlayback===range){rangePlayback=null;syncCursorFromEngine();}$('#play').classList.remove('playing');$('#play').textContent='▶';if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;updateTick(engine.positionAt?.()||{beat:engine.beat,playing:false,mode});$('#status-message').textContent='Stopped';return true;}catch(error){if(scope===playbackUiScope()&&!engine.loading)fail(error);return false;}})();
@@ -4712,6 +4720,7 @@ new MutationObserver(()=>{
  lastMixerVisible=visible;
  liveDaw?.mixer(visible);
 }).observe(logicMixerDock,{attributes:true,attributeFilter:['class']});
+try{traceRoomReceive(freestyleHost()?.dawRoom);}catch{}
 liveDaw=installLiveDaw({
  onMixer:visible=>{
   lastMixerVisible=visible;
@@ -4742,6 +4751,8 @@ liveDaw=installLiveDaw({
   updateTick(tick);
  }
 });
+// Every room op this page sends, with the time since the input that caused it (sync trace, client-diagnostics.js).
+{const sendOps=liveDaw.sendOps.bind(liveDaw);liveDaw.sendOps=ops=>{const sent=sendOps(ops);syncTrace('room-send',()=>({n:ops?.length||0,keys:(ops||[]).map(op=>op?.[0]).slice(0,8),sent}));return sent;};}
 const embeddedStudio=startEmbeddedStudio({engine,stop:()=>stop(),pause:()=>pauseForHiddenView(),releaseInput:()=>{typingAudition.releaseAll();midiInput?.releaseAll();cloudLibrary?.stopPreview();},onLoaded:()=>requestMixerInspection(),onError:fail,repaint:()=>{animate();try{updateTick(engine.positionAt?.()||{beat:engine.beat,playing:engine.playing,mode});}catch{}},log:clientLog,
  onStatus:({hint,status,session})=>{$('#hint').textContent=hint;$('#status-message').textContent=status;$('#session-status').textContent=session;}});
 animate();
@@ -4895,7 +4906,7 @@ function logicZoomBusy(){return !!(engine.interacting||windows.dragging||windows
 function logicKeyCommand(name,args=[]){
  const arg=args[0],number=Number(arg),scope=activeEditor(),inPiano=scope==='piano',need=label=>toast(`${label}: select one or more ${inPiano?'notes':'regions'} first.`);
  switch(name){
-  case 'play':if(!(liveTransport()?liveDaw.positionAt()?.playing:engine.playing))return togglePlay().catch(fail);return;
+  case 'play':if(!(liveTransport()?(liveDaw.controller?.requestedPlaying??liveDaw.positionAt()?.playing):engine.playing))return togglePlay().catch(fail);return;
   case 'pause':if(engine.playing)return togglePlay().catch(fail);return;
   case 'stop':return stop();
   case 'go-to-end':{const end=Math.max(0,...allClips().map(clip=>clip.start+clip.length));return playlistCursorJump(end);}
