@@ -85,7 +85,15 @@ host.dawRoom = {
   for a plug-in's parameter list while its panel is open (`px/pw/<ref>`), and reads the list and the display texts a
   desktop answers with (`px/pp/<ref>`, `px/pd/<ref>/<id>`): see `fl-plugin-params.js`. Through `onSignal` it hears a
   member's `{"freestyleLevel": 1, "unapplied": [key, …]}` (or `"over": 1`) and marks a key it wrote as not applied in
-  that member's DAW; a host that does not pass those signals to the view leaves only the view's own "no answer" hint. The audio drop also uses `host.apiFetch` for `POST /api/v1/sync/projects/{id}/media` (with
+  that member's DAW; a host that does not pass those signals to the view leaves only the view's own "no answer" hint.
+  It writes FL's time stretching of a Sampler or Audio Clip channel as `ct/<channel>` =
+  `{"m": mode -2..9, "ps": cents -1200..1200, "x": multiplier -20000..20000, "t": length in 1/192 beat, 0 = off}`:
+  four whole numbers, always all four in one op (the length ratio is `2 ** (x / 10000)`; no key means no stretch and
+  an unknown mode), at most 30 a second while a control moves in a realtime mode (`m` ≤ 0) and once on release in the
+  others. It never writes a clip length for a stretch: a desktop rewrites `l`, `ss` and `se` of the channel's
+  `pl/<track>/<id>` clips after it applied `ct/`, and the view draws those as they arrive. The host relays and keeps
+  `ct/<non-negative integer>` like the other keys (an object of four numbers, or `null` from a desktop) and passes
+  the `pl/` ops and the `unapplied` signals that follow: see `fl-time-stretch.js`. The audio drop also uses `host.apiFetch` for `POST /api/v1/sync/projects/{id}/media` (with
   `/api/v1/sync/blobs/{sha256}/uploads|commit` for a file the session does not hold yet) and
   `POST /api/v1/media/upload` with `daw_clip_key`. A host whose `dawRoom` lacks these three
   leaves those parts read-only or absent; nothing else depends on them. The standalone dev host and the

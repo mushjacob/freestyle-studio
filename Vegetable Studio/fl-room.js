@@ -21,6 +21,7 @@
  * | `ch/<c>/solo` | 1 or 0: Channel Rack channel `c` (zero-based) is soloed; beside FL's `ch/<c>/mute` |
  * | `mx/<n>/solo` | 1 or 0: mixer insert `n` (1..125) is soloed; beside FL's `mx/<n>/mute` |
  * | `cs/<channel>` | a channel's sample `{f: "m:<sha256>.<ext>", k: "sampler"|"audio_clip", n?: file name}` (fl-audio-drop.js) |
+ * | `ct/<channel>` | a Sampler or Audio Clip channel's time stretching `{m, ps, x, t}` (fl-time-stretch.js) |
  *
  * Everything here is pure except `createFlRoom`, which holds the membership.
  */

@@ -9,6 +9,8 @@
  *  - `automationItem(target, value, label)` the "Create automation clip" menu tuple;
  *  - `openParams(target)` the parameter panel of `{kind:'fx', mixerTrack, slot}` or `{kind:'gen', channel}`, and
  *    `openEq(mixerTrack)` the mixer track's three-band EQ (fl-plugin-panel.js);
+ *  - `canStretch(channel, assume)` whether FL can time-stretch the channel (a Sampler or an Audio Clip as the room
+ *    says, else `assume`), and `openStretch(channel)` its "Time stretching" panel (fl-time-stretch-panel.js);
  *  - `send(ops)`, `state()`, `room`.
  *
  * Nothing is drawn or sent for a project that is not FL-shaped, and nothing is sent when the host's room cannot
@@ -18,6 +20,8 @@ import {paintFlWave} from './fl-live-wave.js';
 import {bindSlotMix,slotMixMarkup,slotMixState} from './mixer-slot-mix.js';
 import {FL_UNAPPLIED_AFTER_MS,FlUnapplied} from './fl-plugin-params.js';
 import {createFlPluginPanels} from './fl-plugin-panel.js';
+import {flStretchSupported} from './fl-time-stretch.js';
+import {createFlStretchPanels} from './fl-time-stretch-panel.js';
 import {FlPendingWrites,createFlRoom,flEffectMixOps,flEffectSlots,flEffectAddOps,flEffectRemoveOps,flEffectEnableOps,flEffectNames,flAutomationClips,flAutomationCreateOps,flAutomationClipOps,flAutomationSliceOps,flAutomationClipDeleteOps,flAutomationPointsOps,flRoomPpq,flRoomAudioClips} from './fl-room.js';
 
 const SVG='http://www.w3.org/2000/svg';
@@ -70,8 +74,11 @@ export function installFlLive({getHost=()=>null,getBpm=()=>120,getProjectId=()=>
  const panels=createFlPluginPanels({dialog,esc,raise:raiseWindow,log,sessionDeps:()=>({getState:state,send,unapplied,now,
   selfId:()=>{try{return hostRoom()?.selfId?.()||null;}catch{return null;}},peers:()=>{try{return hostRoom()?.peers?.()||[];}catch{return[];}},
   joined:()=>active&&room.joined,canSend:()=>active&&room.canSend,setEnabled:(track,slot,entry,enabled)=>guarded(()=>setEffectEnabled(track,slot,entry,enabled))(),onError:error=>fail(error)})});
+ // The "Time stretching" panels: one per Sampler or Audio Clip channel, on `ct/<channel>`.
+ const stretchPanels=createFlStretchPanels({dialog,esc,raise:raiseWindow,log,sessionDeps:()=>({getState:state,send,unapplied,now,getBpm,getBeatsPerBar,
+  peers:()=>{try{return hostRoom()?.peers?.()||[];}catch{return[];}},joined:()=>active&&room.joined,canSend:()=>active&&room.canSend,onError:error=>fail(error)})});
  function notice(){
-  panels.notice();
+  panels.notice();stretchPanels.notice();
   try{onRoomChange({ops:[],own:false,effects:!!effectsRow});}catch(error){log('fl room change failed',error);}
  }
  function listen(){
@@ -88,12 +95,12 @@ export function installFlLive({getHost=()=>null,getBpm=()=>120,getProjectId=()=>
  function sync(){
   const want=flProject(),projectId=getProjectId();
   // The host resets its holds on a project switch, even between two FL projects.
-  if(active&&membershipProject!==projectId){panels.closeAll();room.reset();active=false;}
+  if(active&&membershipProject!==projectId){panels.closeAll();stretchPanels.closeAll();room.reset();active=false;}
   membershipProject=projectId;
   if(want&&!active){active=true;room.start().then(()=>changed({reset:true}),()=>{});}
   else if(!want&&active){active=false;room.stop();changed({reset:true});}
   else if(want&&!room.joined&&room.available)room.start().then(()=>changed({reset:true}),()=>{});
-  if(!active)panels.closeAll();
+  if(!active){panels.closeAll();stretchPanels.closeAll();}
   listen();
  }
  // An effect's on/off as this page asked for it, until the room confirms it (FlPendingWrites, fl-room.js).
@@ -121,7 +128,7 @@ export function installFlLive({getHost=()=>null,getBpm=()=>120,getProjectId=()=>
     if(result.outcome==='overruled'&&result.value!=null)toast(`FL Studio kept the effect ${onOff(result.value)}.`);
    }
   }catch(error){log('fl effect confirm failed',error);}
-  panels.room(detail);
+  panels.room(detail);stretchPanels.room(detail);
   if(dragging){repaintWanted=true;return;}
   try{paintAutomation();}catch(error){log('fl automation paint failed',error);}
   try{if(effectsRow)onRoomChange({...detail,effects:true});else onRoomChange(detail);}catch(error){log('fl room change failed',error);}
@@ -164,6 +171,17 @@ export function installFlLive({getHost=()=>null,getBpm=()=>120,getProjectId=()=>
  }
  /** The three-band EQ of a mixer track (Master = 0). */
  function openEq(track,name=null){return openParams({kind:'eq',mixerTrack:track},{label:`${name||(track===0?'Master':`Insert ${track}`)} · Equalizer`});}
+ /** Whether FL can time-stretch Channel Rack channel `channel` (from 0): a Sampler or an Audio Clip, as the room
+  * says. `assume` answers for a channel the room says nothing about (what the caller knows of it). False outside
+  * an FL project. */
+ function canStretch(channel,assume=false){if(!active||!Number.isSafeInteger(channel)||channel<0)return false;const supported=flStretchSupported(state(),channel);return supported===null?!!assume:supported;}
+ /** The "Time stretching" panel of a Sampler or Audio Clip channel. */
+ function openStretch(channel,options){
+  try{
+   if(!active)throw Object.assign(new Error('Open an FL Studio project to change FL Studio’s time stretching.'),{code:'fl_room_unavailable'});
+   return stretchPanels.open(channel,options);
+  }catch(error){fail(error);return null;}
+ }
  function renderEffects(row){
   const track=mixerTrack(row);effectsRow=null;if(track===null)return false;
   const host=$('#effect-rack');if(!host)return false;effectsRow=row.key;
@@ -233,6 +251,7 @@ export function installFlLive({getHost=()=>null,getBpm=()=>120,getProjectId=()=>
    el.title=`${clip.name} · Live audio in FL Studio. Awaiting a saved Studio clip.`;
    const title=doc.createElement('div');title.className='clip-title fl-take-title';title.textContent=`≋ ${clip.name}`;el.append(title);
    const note=doc.createElement('div');note.className='fl-take-note';note.textContent='Live FL Studio clip';el.append(note);lane.append(el);
+   el.oncontextmenu=event=>{event.preventDefault();event.stopPropagation();menu(event,[['Time stretching…','FL Studio',()=>openStretch(clip.channel)]]);};
    paintFlWave(el,note,getHost(),getProjectId(),ref,offset*tickSeconds,end*tickSeconds,width);
   }
   for(const el of oldTakes.values())el.remove();
@@ -315,5 +334,5 @@ export function installFlLive({getHost=()=>null,getBpm=()=>120,getProjectId=()=>
   if(!room.available)return['Create automation clip','FL Studio',()=>toast('This Freestyle host does not pass FL Studio edits from the browser yet.'),true,'The host’s live room cannot send edits'];
   return['Create automation clip','FL Studio',guarded(()=>createAutomation(target,{value,label})),false,`${label||'This control'} → automation clip on FL Studio’s Playlist`];
  }
- return Object.freeze({room,sync,state,send,mixerTrack,renderEffects,openParams,openEq,panels,unapplied,paintAutomation,createAutomation,automationItem,get active(){return active;}});
+ return Object.freeze({room,sync,state,send,mixerTrack,renderEffects,openParams,openEq,canStretch,openStretch,panels,stretchPanels,unapplied,paintAutomation,createAutomation,automationItem,get active(){return active;}});
 }
