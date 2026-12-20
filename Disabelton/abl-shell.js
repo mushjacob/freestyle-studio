@@ -51,6 +51,14 @@ export function liveToBeats(text,{length=false,beatsPerBar=4}={}){
  const beats=(bar-offset)*beatsPerBar+(beat-offset)+(six-offset)/4;return beats>=0?beats:null;
 }
 /** Tap tempo: BPM from the last taps (null until two taps inside the window). */
+/** A wheel burst on the tempo field. Each step is sent to a connected Live at once (`abl:tempo-live`), and the room
+ * answers with this page's own values one round trip later: without `data-dragging` (abl-native-room.js) that older
+ * value is written back into the unfocused field between two steps, so the next step counts from it and steps are
+ * lost. The field is held from the first step until the idle commit. Returns the function to call on every step. */
+export function tempoWheelHold(tempo,commit,{ms=350,setTimer=(fn,wait)=>setTimeout(fn,wait),clearTimer=id=>clearTimeout(id)}={}){
+ let timer=null;
+ return()=>{tempo.dataset.dragging='1';clearTimer(timer);timer=setTimer(()=>{timer=null;delete tempo.dataset.dragging;commit();},ms);};
+}
 export function tapTempo(times,{windowMs=2000,maxTaps=8}={}){
  const recent=[];for(let index=times.length-1;index>=0&&recent.length<maxTaps;index--){if(recent.length&&recent[0]-times[index]>windowMs)break;recent.unshift(times[index]);}
  if(recent.length<2)return null;const span=(recent.at(-1)-recent[0])/(recent.length-1);if(!(span>0))return null;
@@ -158,8 +166,8 @@ export function installAblShell(api){
    const cancel=()=>{tempo.removeEventListener('pointermove',move);tempo.removeEventListener('pointerup',up);tempo.removeEventListener('pointercancel',cancel);delete tempo.dataset.dragging;tempo.value=String(start);if(moved)liveTempo(start);};
    tempo.addEventListener('pointermove',move);tempo.addEventListener('pointerup',up);tempo.addEventListener('pointercancel',cancel);
   });
-  let wheelTimer=null;
-  on(tempo,'wheel',event=>{event.preventDefault();const base=Number(tempo.value)||120,step=event.shiftKey?.01:1;tempo.value=String(Math.max(20,Math.min(999,Math.round((base+(event.deltaY<0?step:-step))*100)/100)));liveTempo(Number(tempo.value));clearTimeout(wheelTimer);wheelTimer=setTimeout(()=>commitTempo(tempo.value),350);},{passive:false});
+  const wheelHold=tempoWheelHold(tempo,()=>commitTempo(tempo.value));
+  on(tempo,'wheel',event=>{event.preventDefault();const base=Number(tempo.value)||120,step=event.shiftKey?.01:1;tempo.value=String(Math.max(20,Math.min(999,Math.round((base+(event.deltaY<0?step:-step))*100)/100)));liveTempo(Number(tempo.value));wheelHold();},{passive:false});
   on(tempo,'keydown',event=>{if(event.key==='Enter'||event.key==='Escape'){event.stopPropagation();tempo.blur();}});
  }
  on($('#abl-tap'),'click',()=>{const now=globalThis.performance?.now?.()??Date.now();state.taps=[...state.taps.filter(time=>now-time<2000),now];const bpm=tapTempo(state.taps);if(bpm===null)return toast('Tap Tempo: keep tapping.');if(tempo)tempo.value=String(bpm);clearTimeout(state.tapTimer);if(state.taps.length>=4)state.tapTimer=setTimeout(()=>commitTempo(bpm),400);});
