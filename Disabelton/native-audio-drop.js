@@ -187,7 +187,9 @@ export function prepareRecordedAudio(live,trackId,notice,assertSession){
   const check=capture(options);
   const {beat}=check();
   if(!Number.isFinite(beat))throw Error('Wait for the desktop playhead.');
-  return file=>insert(file,check,notice);
+  // The recorder already holds these verified bytes: draw the take from them.
+  return file=>insert(file,check,notice,cacheUploadedWave);
  };
 }
 import {freestyleHost as freestyleHostForTake} from './freestyle-host-transport.js';
+import {cacheUploadedWave} from './abl-live-wave.js';
