@@ -23,7 +23,12 @@ function aiff(level,salt=0){
 }
 const ref=(bytes,ext)=>'m:'+createHash('sha256').update(new Uint8Array(bytes)).digest('hex')+'.'+ext;
 const clip=f=>({k:'a',f,s:0,e:2,w:0,l:0,ls:0,sm:0,le:1});
-const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+// Waits for the retry a timer started: until `done()` holds (downloads and digests finish on other threads, so a
+// fixed number of turns is not enough on a slow machine), at most five seconds.
+const settle=async done=>{
+ const until=Date.now()+5000;
+ for(let i=0;done?!done()&&Date.now()<until:i<20;i++)await new Promise(resolve=>setImmediate(resolve));
+};
 
 // A lane block, a canvas that records its bars, timers run by hand and a browser that (like Chrome) cannot decode AIFF.
 function stage(responses,{slot=false}={}){
@@ -53,7 +58,7 @@ test('a take stored 40 seconds after its clip key is drawn without another room 
   await paintLiveWave(block,clip(ref(bytes,'wav')),120,host);
   assert.equal(block.dataset.wave,'waiting');
   const waits=[];
-  while(timers.length){const {fn,ms}=timers.shift();waits.push(ms);fn();await settle();}
+  while(timers.length){const {fn,ms}=timers.shift();waits.push(ms);fn();await settle(()=>timers.length>0||block.dataset.wave!=='waiting');}
   assert.deepEqual(waits,[1000,3000,9000,27000]);
   assert.equal(requests.length,5);
   assert.equal(block.painted,1);assert.equal(block.dataset.wave,'ready');
@@ -68,7 +73,7 @@ test('media that never arrives stops after a bounded number of requests',async()
  try{
   await paintLiveWave(block,clip(ref(bytes,'wav')),120,host);
   let total=0;
-  while(timers.length){const {fn,ms}=timers.shift();total+=ms;fn();await settle();}
+  while(timers.length){const {fn,ms}=timers.shift();total+=ms;fn();await settle(()=>timers.length>0||block.dataset.wave!=='waiting');}
   assert.equal(requests.length,9);assert.ok(total<=300000);
   assert.equal(block.dataset.wave,'unavailable');assert.ok(block.title.endsWith('Waveform unavailable'));
  }finally{restore();}
