@@ -88,7 +88,7 @@
 /* The head: full strip width, rounded at the bottom under the pan knob (replaces the old fader well). */
 #mixer .mixer-strip::before {top:17px;left:0;right:1px;height:150px;border:0;border-radius:0 0 12px 12px;background:linear-gradient(#374045,#323a3f 35%,#2e363a 70%,#2d3539);box-shadow:0 1px #404a5080;}
 #mixer .mixer-strip.selected::before {background:linear-gradient(#3d474c,#363e43 35%,#31393e 70%,#30383c);}
-@media (max-height:800px) {#mixer .mixer-strip::before {top:17px;height:140px;}}
+@media (max-height:900px) {#mixer .mixer-strip::before {top:17px;height:140px;}}
 /* Peak meter: #1d262b rim around a #333a40 well; the selected strip's rim lit green. */
 #mixer .mixer-strip .meter {border:1px solid #1d262b;border-radius:1px;background:#30373d;box-shadow:inset 0 1px 2px #1a2126;}
 #mixer .mixer-strip.selected .meter {border-color:#a0dd48;box-shadow:inset 0 0 0 1px #2e3f2b;}

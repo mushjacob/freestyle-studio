@@ -52,11 +52,13 @@ export function mirrorChipTitle(status){
 
 /** How long an unanswered Play counts as playing. The desktop refuses a Play older than 2 s by its own clock. */
 export const PLAY_REQUEST_MS=3000;
+/** How long an unanswered Stop counts as stopped (a position report sent before the Stop arrived says "playing"). */
+export const STOP_REQUEST_MS=1500;
 export class MirrorController{
  constructor({room,monitor=null,hostAudio=null,shown=true,roomDaw=null,createMirror=options=>new DawMirror(options),createPlayer=options=>new MirrorAudioPlayer(options),createTrackAudio=options=>new MirrorTrackAudio(options),createRecorder=options=>new MirrorRecorder(options),
-  createNotes=options=>new MirrorNotes(options),openWindow=null,now=()=>performance.now(),
+  createNotes=options=>new MirrorNotes(options),openWindow=null,now=()=>performance.now(),later=(fn,ms)=>globalThis.setTimeout(fn,ms),cancelLater=id=>globalThis.clearTimeout(id),
   onChange=()=>{},onPosition=()=>{},onLayout=()=>{},onNoteChannel=()=>{},onRecordStatus=()=>{},onTake=()=>{},onNotice=()=>{},log=()=>{}}={}){
-  Object.assign(this,{room,monitor,hostAudio,shown:!!shown,onChange,onPosition,onLayout,onNoteChannel,onRecordStatus,onTake,onNotice,log,now});
+  Object.assign(this,{room,monitor,hostAudio,shown:!!shown,onChange,onPosition,onLayout,onNoteChannel,onRecordStatus,onTake,onNotice,log,now,later,cancelLater});
   this.mirror=createMirror({room,roomDaw,log});
   this.player=createPlayer({onPlaying:()=>{
    // A browser recording has a timestamped cue. Do not play the live WebRTC mix over it.
@@ -82,7 +84,13 @@ export class MirrorController{
   ];
  }
  start(){return this.mirror.start();}
- status(){return {...this.mirror.status(),hearing:this.connected&&this.hearing,blocked:!!(this.track.active&&this.track.blocked&&!this.hearing),audio:this.track.active?'track':'packets',hello:this.hello,recording:this.recorder.state};}
+ status(){return {...this.mirror.status(),hearing:this.connected&&this.hearing,blocked:this.audioBlocked,audio:this.track.active?'track':'packets',hello:this.hello,recording:this.recorder.state};}
+ /** The browser holds the mirror's audio back until a click (autoplay policy): the track's element was refused, or
+  *  (packets, older desktops) the audio context is still suspended. The chip then reads "Click to hear ...". */
+ get audioBlocked(){
+  if(!this.connected||this.hearing)return false;
+  return this.track.active?!!this.track.blocked:!!this.player.suspended;
+ }
  /** The desktop member's audio is reaching the speakers: as the track, or as packets (`FA` mix or a take's cue). */
  get hearing(){return !!this.player.playing||!!this.track.playing;}
  get connected(){return this.mirror.connected;}
@@ -95,6 +103,7 @@ export class MirrorController{
  emitChange(){try{this.onChange(this.status());}catch(error){this.log('onChange failed',error);}}
  closed(){
   this.interruptBrowserTake?.();
+  this.settleStop('closed');
   this.recorder.abort();this.notes.reset();this.player.reset();this.track.reset();this.hello=null;this.pos=null;this.playRequest=null;this.pendingSeek=null;this.layout=null;this.noteChannel=null;this.smoother.reset();
   this.windows?.clear();this.refreshMute();this.emitChange();try{this.onPosition(null);}catch{}
  }
@@ -132,6 +141,7 @@ export class MirrorController{
      this.log('mirror playback confirmed',{playing:!!m.playing,ms:Math.round(this.now()-this.playRequest.at)});
      this.playRequest=null;
     }
+    if(!m.playing)this.settleStop('confirmed');
     if(m.tick===this.pendingSeek)this.pendingSeek=null;this.pos={hostSent:m.hostSent,tick:m.tick,ppq:m.ppq>0?m.ppq:this.hello?.ppq||96,playing:!!m.playing,bpm:m.bpm>0?m.bpm:this.hello?.bpm||120,time:Number(m.time),at:this.now()};try{this.onPosition(this.pos);}catch(error){this.log('onPosition failed',error);}}return;
    case 'layout':this.layout=m;try{this.onLayout(m);}catch(error){this.log('onLayout failed',error);}return;
    case 'windows':this.windows?.update(m.list);return;
@@ -146,6 +156,8 @@ export class MirrorController{
     }
     if(m.code==='logic_mixer_unavailable')this.onNotice(m.message||'Logic mixer unavailable',m);
     if(m.code==='window_unavailable')try{this.onNotice(WINDOW_UNAVAILABLE,m);}catch(error){this.log('onNotice failed',error);}
+    // FL refused to open that window at all (the desktop's `open_unsupported`): it used to be logged and never shown.
+    if(m.code==='open_unsupported')try{this.onNotice(m.message||'FL Studio could not open that plug-in window',m);}catch(error){this.log('onNotice failed',error);}
     return;
    default:return;
   }
@@ -171,7 +183,31 @@ export class MirrorController{
   // A Play the desktop never confirmed, refused or expired (it drops one it no longer holds without a word) must
   // not latch: after PLAY_REQUEST_MS the reported position decides again, so the next press is Play, not Stop.
   if(this.playRequest?.playing&&this.now()-this.playRequest.at<PLAY_REQUEST_MS)return true;
-  return this.playRequest&&this.now()-this.playRequest.at<1500?false:this.pos?.playing;
+  return this.playRequest&&this.now()-this.playRequest.at<STOP_REQUEST_MS?false:this.pos?.playing;
+ }
+ /** A Play or Stop this page sent that the DAW has neither confirmed nor outlived: the button shows it meanwhile. */
+ get transportSettling(){
+  const request=this.playRequest;
+  return !!request&&this.now()-request.at<(request.playing?PLAY_REQUEST_MS:STOP_REQUEST_MS);
+ }
+ /** Runs `fn(why)` once the DAW is stopped: at once when it is not rolling and no Play is in flight ('stopped'), else
+  *  on the first stopped position report ('confirmed'), and no later than STOP_REQUEST_MS after now ('unconfirmed':
+  *  the Stop was sent, its report never came), or when the mirror closes ('closed'). One run per call. */
+ afterStop(fn){
+  if(!this.pos?.playing&&!this.playRequest?.playing&&!this.transportSettling){fn('stopped');return;}
+  const waiter={fn,timer:null};
+  waiter.timer=(this.later??((run,ms)=>globalThis.setTimeout(run,ms)))(()=>{waiter.timer=null;this.settleStop('unconfirmed',waiter);},STOP_REQUEST_MS);
+  (this.stopWaiters??=[]).push(waiter);
+ }
+ settleStop(why,only=null){
+  const waiters=this.stopWaiters;if(!waiters?.length)return;
+  // A stopped report that predates a Play still in flight is not the answer to a later Stop.
+  if(why==='confirmed'&&this.playRequest?.playing)return;
+  this.stopWaiters=only?waiters.filter(waiter=>waiter!==only):[];
+  for(const waiter of only?[only]:waiters){
+   if(waiter.timer!=null)(this.cancelLater??(id=>globalThis.clearTimeout(id)))(waiter.timer);
+   try{waiter.fn(why);}catch(error){this.log('afterStop failed',error);}
+  }
  }
  togglePlayback(mode){
   return this.requestedPlaying?this.transport('stop'):this.transport('play',undefined,mode);
@@ -225,7 +261,9 @@ export class MirrorController{
   if(pos.playing&&!Number.isFinite(audible))tick=pos.tick+Math.max(0,this.now()-pos.at)/1000*pos.bpm/60*pos.ppq;
   const beat=Math.max(0,tick/pos.ppq);let seconds=beat*60/pos.bpm;
   if(pos.playing)seconds=this.smoother.step(seconds,Number.isFinite(at)?at:this.now(),{key:`mirror:${pos.bpm}:${pos.ppq}`});else this.smoother.reset();
-  return {beat:seconds*pos.bpm/60,seconds,playing:pos.playing,bpm:pos.bpm,ppq:pos.ppq,mode:'song',previewing:false,clockAvailable:true,transportKnown:true,clockSource:'mirror',mirror:true};
+  // `playing` is the DAW's report and drives the clock; `intentPlaying` is what the Play button shows: this page's
+  // own Play or Stop from the press on, so a report sent before the command arrived cannot flip the button back.
+  return {beat:seconds*pos.bpm/60,seconds,playing:pos.playing,intentPlaying:!!this.requestedPlaying,settling:this.transportSettling,bpm:pos.bpm,ppq:pos.ppq,mode:'song',previewing:false,clockAvailable:true,transportKnown:true,clockSource:'mirror',mirror:true};
  }
  /** Section 9: notes go to the desktop member's DAW while connected (never for viewers). */
  get canPlayNotes(){return this.shown&&this.connected&&!this.viewer&&this.hello?.caps?.notes!==false;}
@@ -240,6 +278,18 @@ export class MirrorController{
  }
  /** Clicking a channel whose plug-in lives in FL: ask FL to open its window (section 6 `open`). */
  get canOpenWindows(){return this.shown&&this.connected&&!this.viewer&&!!this.hello?.caps?.video&&!!this.windows;}
+ /** Why a plug-in window cannot be asked for now: `{code, message}`, or null when it can. The host offers plug-in
+  *  video (`hello.caps.video`) only while Freestyle Lite may record the screen on that Mac. */
+ windowRefusal(){
+  const name=this.mirror.status?.().streamer?.name||'The host',daw=this.mirror.status?.().streamer?.daw||'FL Studio';
+  if(!this.connected)return{code:'not-connected',message:`${daw} is not mirrored in this session yet.`};
+  if(!this.shown)return{code:'hidden',message:'Show the mirrored project before opening a plug-in window.'};
+  if(this.viewer)return{code:'viewer',message:`Only editors can open ${daw} plug-in windows.`};
+  if(!this.hello)return{code:'no-hello',message:`Waiting for ${name}'s ${daw} to say what it can show. Try again in a moment.`};
+  if(!this.hello.caps?.video)return{code:'no-video',message:`${name}'s Freestyle Lite does not share plug-in windows (allow Screen Recording for Freestyle Lite on that Mac).`};
+  if(!this.windows)return{code:'no-window-host',message:'This page cannot show plug-in windows.'};
+  return null;
+ }
  openPlugin(flChannel){if(!this.canOpenWindows||!Number.isSafeInteger(flChannel))return false;return this.windows.open(flChannel);}
  /** A mixer effect's window: FL mixer track (0 = Master) and effect slot, as FL numbers them. */
  openEffect(mixerTrack,slot){if(!this.canOpenWindows||!Number.isSafeInteger(mixerTrack)||!Number.isSafeInteger(slot))return false;return this.windows.open({mixer_track:mixerTrack,slot});}
@@ -252,11 +302,15 @@ export class MirrorController{
   if(this.shown&&this.mirror.target&&!this.player.context&&!this.player.ready){
    this.player.open().then(()=>this.player.setVolume(this.volume),error=>this.log('mirror audio prime failed',error));
   }
-  return this.player.resume();
+  // The chip leaves "Click to hear" as soon as the browser lets the audio run, not only when FL next plays.
+  const resumed=this.player.resume();
+  resumed?.then?.(()=>this.emitChange(),()=>{});
+  return resumed;
  }
  stop(){
   this.interruptBrowserTake?.();
   for(const off of this.off.splice(0))try{off();}catch{}
+  this.settleStop('closed');
   this.recorder.abort();this.notes.dispose();this.mirror.stop();this.windows?.clear();this.player.close();this.track.close();
   if(this.muted){this.muted=false;try{this.monitor?.setMirrorMuted?.(false);}catch{}}
   this.applyHostMute(false);

@@ -58,6 +58,8 @@ export class MirrorAudioPlayer{
   return this.opening;
  }
  get ready(){return !!this.node&&!this.closed;}
+ /** The browser has not let this page's audio start yet (autoplay policy): packets are dropped until a click. */
+ get suspended(){const state=this.context?.state;return state==='suspended'||state==='interrupted';}
  outputLatency(){const c=this.context;const out=Number(c?.outputLatency);if(Number.isFinite(out)&&out>0)return out;const base=Number(c?.baseLatency);return Number.isFinite(base)&&base>0?base:0;}
  resume(){const c=this.context;if(c&&(c.state==='suspended'||c.state==='interrupted'))return c.resume().catch(()=>{});return Promise.resolve();}
  setVolume(value){this.volume=Math.max(0,Math.min(1,Number(value)||0));if(this.gain)this.gain.gain.value=this.outputMuted?0:this.volume;}

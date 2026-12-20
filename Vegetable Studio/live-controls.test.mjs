@@ -9,7 +9,7 @@ test('mirror transport requires a connected, visible editor and the capability',
  const messages=[],notices=[];
  const controller=Object.assign(Object.create(MirrorController.prototype),{
   mirror:{connected:true,viewer:false,sendMessage:m=>{messages.push(m);return true;}},
-  shown:true,hello:{ppq:96,caps:{}},onNotice:m=>notices.push(m),log(){}
+  shown:true,hello:{ppq:96,caps:{}},onNotice:m=>notices.push(m),log(){},now:()=>0
  });
  assert.equal(controller.transport('play'),false);
  controller.hello.caps.transport=true;
@@ -94,15 +94,19 @@ test('Playlist seeks past a pattern in Song mode and Play sends the displayed mo
  const messages=[],positions=[],notices=[];
  const controller=Object.assign(Object.create(MirrorController.prototype),{
   mirror:{connected:true,viewer:false,sendMessage:m=>{messages.push(m);return true;}},
-  shown:true,hello:{ppq:96,caps:{transport:true}},onPosition:p=>positions.push(p),onNotice:m=>notices.push(m),log(){},now:()=>0
+  shown:true,hello:{ppq:96,caps:{transport:true}},onPosition:p=>positions.push(p),onNotice:m=>notices.push(m),log(){},now:()=>clock
  });
- controller.message({t:'pos',tick:192,ppq:96,playing:false});
+ // Each press is answered by the DAW's report before the next one (a press inside the request window follows the
+ // request instead: mirror-cloud-handover.test.mjs).
+ let clock=0;const report=playing=>{clock+=5000;controller.message({t:'pos',tick:192,ppq:96,playing});};
+ report(false);
  assert.equal(controller.seekPlaylist(6),true);
  assert.equal(controller.togglePlayback('song'),true);
- controller.pos.playing=true;
+ report(true);
  assert.equal(controller.togglePlayback('pattern'),true);
- controller.pos.playing=false;
+ report(false);
  assert.equal(controller.togglePlayback('pattern'),true);
+ report(false);clock+=5000;
  assert.equal(controller.togglePlayback('invalid'),false);
  assert.equal(controller.transport('seek',6,'invalid'),false);
  assert.deepEqual(messages,[

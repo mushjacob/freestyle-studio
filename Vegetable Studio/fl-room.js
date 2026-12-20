@@ -72,6 +72,43 @@ export function flEffectMixOps(state,{mixerTrack,slot,name,mix}){
 export function flEffectRemoveOps({mixerTrack,slot}){return[[`mx/${track(mixerTrack)}/${slotNumber(slot)}`,null]];}
 /** Bypass or enable the plug-in in a slot: `[name, 1|0]`, the form FL Studio members publish. */
 export function flEffectEnableOps({mixerTrack,slot,name,enabled}){if(typeof name!=='string'||!name.trim())throw fail('That slot is empty.');return[[`fx/${track(mixerTrack)}/${slotNumber(slot)-1}/enabled`,[name,enabled?1:0]]];}
+/** Writes of this page that the room has not confirmed yet (an effect's on/off, `fx/<track>/<slot-1>/enabled`).
+ *
+ * The room's picture is optimistic: a write shows at once, before the server has it. Until the server's echo the
+ * control is `pending`; the echo `confirms` it (the room holds it and has passed it to FL Studio). A different value
+ * for the key from another member afterwards is FL Studio's own state (it publishes a bypass that changes there, and
+ * its real state when it did not take ours): the control follows the room, and `room()` reports it as `overruled`
+ * while this page's write is still the last one it made for that key. Pure: the caller sends, paints and tells. */
+export class FlPendingWrites{
+ constructor(){this.writes=new Map();}
+ /** This page sent `value` for `key`; `previous` is what the room held before (to put back if nobody confirms). */
+ sent(key,value,previous){this.writes.set(key,{value,previous,confirmed:false});}
+ /** The write for `key` still waits for the server's echo. */
+ pending(key){const entry=this.writes.get(key);return !!entry&&!entry.confirmed;}
+ /** The room changed (`createFlRoom` detail; `state` the picture now). Returns `[{key, outcome, value, previous}]`
+  *  with outcome 'confirmed' (the echo) or 'overruled' (the room holds another value than this page wrote). */
+ room({ops=[],own=false,local=false,reset=false}={},state={}){
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b),out=[];
+  if(reset){
+   for(const [key,entry]of[...this.writes]){this.writes.delete(key);if(!same(state?.[key]??null,entry.value))out.push({key,outcome:'overruled',value:state?.[key]??null,previous:entry.previous});}
+   return out;
+  }
+  if(own&&local)return out;
+  for(const [key,value]of ops||[]){
+   const entry=this.writes.get(key);if(!entry)continue;
+   if(own){if(same(value,entry.value)&&!entry.confirmed){entry.confirmed=true;out.push({key,outcome:'confirmed',value,previous:entry.previous});}continue;}
+   this.writes.delete(key);
+   if(!same(value,entry.value))out.push({key,outcome:'overruled',value,previous:entry.previous});
+  }
+  return out;
+ }
+ /** The wait for `key`'s echo of `value` is over: the unconfirmed write (to put `previous` back), or null when it
+  *  was confirmed, overruled or replaced by a newer write meanwhile. A confirmed write is forgotten here. */
+ expire(key,value){
+  const entry=this.writes.get(key);if(!entry||JSON.stringify(entry.value)!==JSON.stringify(value))return null;
+  this.writes.delete(key);return entry.confirmed?null:entry;
+ }
+}
 /** The first empty slot of a mixer track, or null when all ten are taken. */
 export function flFreeEffectSlot(state,mixerTrack){return flEffectSlots(state,mixerTrack).find(entry=>!entry.name)?.slot??null;}
 

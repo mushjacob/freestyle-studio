@@ -1093,7 +1093,7 @@ export class CloudSession extends EventTarget {
       return this.action(name,args,{refresh:false,confirmedDestructive:confirmed,expectedContext,...requestOptions,
         ...(placementWrite?{ifMatch:JSON.stringify(placementRevision),idempotencyKey:requestOptions.idempotencyKey||uid()}:{}),
         ...(chained?{ifMatch:JSON.stringify(placementRevision)}:{}),
-        ...(studioApi?{onTimelineRevision:revision=>{placementRevision=revision;}}:{})}).then(result=>{writes.push({name,args,result});return result;});
+        ...(studioApi?{onTimelineRevision:revision=>{/* a receipt without a timeline revision (the tempo write) keeps the held one */if(revision!==undefined)placementRevision=revision;}}:{})}).then(result=>{writes.push({name,args,result});return result;});
     };
     // Acknowledged writes of this batch, used to project an in-place edit
     // without a full read while newer local edits are already queued.
@@ -1207,7 +1207,7 @@ export class CloudSession extends EventTarget {
         try{
           checkEditScope();
           if(placementRevision===undefined)throw Object.assign(new Error('Read a fresh saved timeline revision before continuing placement edits; the previous write will not be repeated.'),{dispatched:false});
-          sent=await this.applyPlacementBatch(batchOps,{expectedContext,ifMatch:JSON.stringify(placementRevision),onTimelineRevision:revision=>{placementRevision=revision;}});
+          sent=await this.applyPlacementBatch(batchOps,{expectedContext,ifMatch:JSON.stringify(placementRevision),onTimelineRevision:revision=>{/* a receipt without a timeline revision (the tempo write) keeps the held one */if(revision!==undefined)placementRevision=revision;}});
         }catch(error){
           // Only a proven-missing route falls back; anything else (412, 400
           // invalid_op, uncertain) is the batch's answer and is not replayed.
