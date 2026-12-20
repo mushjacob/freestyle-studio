@@ -144,7 +144,7 @@ import {TimelineViewport} from './timeline-viewport.js';
 import {PLAYLIST_GUTTER,playlistDropBeat,playlistDropRecord,installPlaylistDragHotspot,playlistGridOrigin,playlistGeometryProbe} from './playlist-geometry.js';
 import {rulerScale,rulerBarKind,rulerBarMarkup,rulerGridWidths} from './ruler-scale.js';
 import {LiveMixSweep,liveMixSweepRequest,liveMixSweepKey} from './live-mix-sweep.js';
-import {clientLog} from './client-diagnostics.js';
+import {clientLog,syncTrace,traceRoomReceive} from './client-diagnostics.js';
 import {setLaneRowHint,laneRowHints,replaceLaneRowHints} from './playlist-row-hints.js';
 import {playlistTrackMenuItems,laneContents,moveRow,savedRowOrder,PlaylistTrackActions} from './playlist-track-menu.js';
 import {mountStudioIcons} from './studio-icons.js';
@@ -176,6 +176,7 @@ import {installFlLive} from './fl-live-ui.js';
 import {cacheFlWave} from './fl-live-wave.js';
 import {flSamplerNoteOps,flSamplerRefresh} from './fl-sampler-notes.js';
 import {patternIdForFlNumber} from './mirror-view-follow.js';
+import {FlSelectionIntent} from './fl-selection-intent.js';
 import {flSelectedPattern,flSelectPatternOps,flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync,flSliceOps,flPlacementOffsetTicks,flPairedClipMoves,flAudioClipTrackOps,flMutedTracks,flTrackMuteOps,flSoloTracks,flTrackSoloOps,flTrackAudible,flTrackName,flTrackNameOps,flChannelSolo,flChannelSoloExclusiveOps,flSoloChannels,flInsertSolo,flInsertSoloOps,flInsertSoloExclusiveOps,flSoloInserts} from './fl-room.js';
 import {flAudioDropOps,flDropRollbackOps,flMediaExtension,sha256Hex,publishFlMedia,uploadFlPairedAudio} from './fl-audio-drop.js';
 import {installFlCursors} from './fl-cursors.js';
@@ -671,6 +672,9 @@ function sliceOwnsHistory(redo=false){if(sliceRecords().some(controller=>{const 
 // Local choices supersede a deferred follow. A layout or room selection
 // never sends pat/sel back or interrupts an edit in progress.
 let pendingFlSelection=null,flSelectionTimer=null;
+// This person's own pick until the room's server has it (fl-selection-intent.js): a reconnect's welcome must not
+// put the page back on the pattern the room held before the pick.
+const flSelectionIntent=new FlSelectionIntent();
 function flRoomActive(){
  return !!flLive?.active&&!!flLive.room.joined&&!!engine.projectId&&project?.cloud?.projectId===engine.projectId;
 }
@@ -679,7 +683,7 @@ function cancelFlSelection(){
 }
 function queueFlSelection(){
  cancelFlSelection();
- if(!flRoomActive()||!mirrorUi?.follow.enabled)return;
+ if(!flRoomActive()||!mirrorUi?.follow.enabled||flSelectionIntent.pending)return;
  const number=flSelectedPattern(flLive.state());
  if(number==null)return;
  pendingFlSelection={number,projectId:engine.projectId};
@@ -700,17 +704,35 @@ function applyFlSelection(){
  cancelFlSelection();
  if(id!==project.selectedPattern)mirrorUi.follow.apply(()=>selectPattern(id,false));
 }
-function publishFlSelection(){
- cancelFlSelection();
- if(!engine.ready||!flRoomActive()||!mirrorUi?.follow.enabled||!flLive.room.canSend)return;
+function selectedFlPatternNumber(){
  // Use the same identity as live rack edits, even before the score DTO
  // arrives. Never publish pattern()'s fallback row for a missing selection.
  const selected=project.patterns.find(p=>p.id===project.selectedPattern);
- if(!selected)return;
- const number=flPatternNumber(selected.cloudRaw??{id:selected.cloudId??selected.id},project.cloud.rawProject);
- if(number==null||flSelectedPattern(flLive.state())===number)return;
- try{flLive.send(flSelectPatternOps(number));}
- catch(error){clientLog('fl-pattern-select-failed',{number,code:error?.code??null});}
+ if(!selected)return null;
+ return flPatternNumber(selected.cloudRaw??{id:selected.cloudId??selected.id},project.cloud?.rawProject)??null;
+}
+function sendFlSelection(number,why){
+ try{flLive.send(flSelectPatternOps(number));clientLog('fl-pattern-select-sent',{number,why});return true;}
+ catch(error){clientLog('fl-pattern-select-failed',{number,why,code:error?.code??null});return false;}
+}
+function publishFlSelection(){
+ cancelFlSelection();
+ if(!mirrorUi?.follow.enabled||project?.cloud?.rawProject?.dawView?.daw!=='fl'){flSelectionIntent.clear();return;}
+ const number=selectedFlPatternNumber();
+ if(number==null){flSelectionIntent.clear();return;}
+ // The room cannot take the pick now (still joining, reconnecting, the project still loading): keep it, so the
+ // next welcome sends it instead of moving the page back to the room's older pattern.
+ if(!engine.ready||!flRoomActive()||!flLive.room.canSend){flSelectionIntent.choose(number,{sent:false});clientLog('fl-pattern-select-held',{number});return;}
+ if(flSelectedPattern(flLive.state())===number){if(flSelectionIntent.number!==number)flSelectionIntent.clear();return;}
+ flSelectionIntent.choose(number,{sent:sendFlSelection(number,'picked')});
+}
+/** The room changed: follow its pattern, or publish this person's unconfirmed pick again. */
+function flSelectionRoomChanged(detail){
+ const canSend=!!engine.ready&&flRoomActive()&&!!flLive.room.canSend;
+ if(flSelectionIntent.number!=null&&(!mirrorUi?.follow.enabled||selectedFlPatternNumber()!==flSelectionIntent.number))flSelectionIntent.clear();
+ const decision=flSelectionIntent.room({...detail,selected:canSend?flSelectedPattern(flLive.state()):null,canSend});
+ if(decision.resend!=null){cancelFlSelection();flSelectionIntent.resent(sendFlSelection(decision.resend,'room-reset'));return;}
+ if(decision.follow)queueFlSelection();
 }
 function selectPattern(id,publish=true){
  clearPianoSelection();stepPage=0;engine.selectedPattern=id;project.selectedPattern=id;selectedNote=null;
@@ -965,6 +987,8 @@ function rackStepRefusal(){if(!engine.ready)return'not-ready';if(engine.loading)
 // Step toggles made while a first-step source registration is in flight are
 // painted at once and replayed (as per-step deltas) once it completes.
 const rackStepQueue=[],rackMembershipIds=new Map();let rackRenderDeferred=false,rackMembershipOverlay=[];
+/** Why a held step click is being cancelled by something other than the person (trace only). */
+let rackCancelWhy=null;
 // Channel-menu step edits queued behind a saving Undo/Redo: key → the row they
 // will write, painted on every rack render until they apply (or roll back).
 const rackPendingSteps=new Map();let rackEditQueue=Promise.resolve(),rackEditQueueDepth=0;
@@ -990,8 +1014,18 @@ const rackStepGesture=new RackStepGesture({getScope:()=>({project:engine.project
  onStart:({pointerId,rows})=>{rackStepFrozen={rows:clone(rows),cells:rackStepCells()};engine.interacting=true;activeRackCancel=Object.assign(()=>rackStepGesture.cancel(),{pointerId});for(const node of $$('.rack-channel .step'))rackStepStyles.set(node,{on:node.classList.contains('on'),pressed:node.getAttribute('aria-pressed')});},
  paint:result=>{for(const row of $$('#rack .rack-channel')){const steps=result.stepsByChannel.get(row.dataset.channel);if(!steps)continue;for(const node of row.querySelectorAll('.step')){node.classList.toggle('on',!!steps[Number(node.dataset.step)]);node.setAttribute('aria-pressed',String(!!steps[Number(node.dataset.step)]));}}},
  restore:()=>{for(const [node,before]of rackStepStyles){node.classList.toggle('on',before.on);node.setAttribute('aria-pressed',before.pressed);}rackStepStyles.clear();},
- onFinish:result=>{queueMicrotask(()=>{if(!rackStepGesture.active)rackStepFrozen=null;});if(result?.cancelled)clientLog('rack-step-dropped',{reason:'gesture-cancelled',error:result.error?.message||null});activeRackCancel=null;engine.interacting=false;if(rackRenderDeferred){rackRenderDeferred=false;queueMicrotask(()=>renderRack());}const element=rackStepElement,pointerId=rackStepPointer;rackStepElement=null;rackStepPointer=null;if(element){element.onpointermove=element.onpointerup=element.onpointercancel=element.onlostpointercapture=null;try{if(element.hasPointerCapture?.(pointerId))element.releasePointerCapture(pointerId);}catch{}}},
- commit:rackGestureCommit,onError:fail});
+ onFinish:result=>{queueMicrotask(()=>{if(!rackStepGesture.active)rackStepFrozen=null;});if(result?.cancelled)clientLog('rack-step-dropped',{reason:'gesture-cancelled',why:rackCancelWhy,error:result.error?.message||null});rackCancelWhy=null;activeRackCancel=null;engine.interacting=false;if(rackRenderDeferred){rackRenderDeferred=false;queueMicrotask(()=>renderRack());}const element=rackStepElement,pointerId=rackStepPointer;rackStepElement=null;rackStepPointer=null;if(element){element.onpointermove=element.onpointerup=element.onpointercancel=element.onlostpointercapture=null;try{if(element.hasPointerCapture?.(pointerId))element.releasePointerCapture(pointerId);}catch{}}},
+ commit:rackGestureCommit,
+ // The rows or the edit gate changed under a held click: say so instead of dropping it silently (FL never does).
+ onStale:()=>{const refusal=rackStepEditable()?'rows-or-scope-changed':rackStepRefusal();clientLog('rack-step-dropped',{reason:'stale-at-release',refusal});toast(rackStepDropNotice(refusal));},
+ onError:fail});
+/** What the person reads when a step click was not taken. */
+function rackStepDropNotice(refusal){
+ if(refusal==='not-ready')return'Step not entered: the project is not connected yet.';
+ if(refusal==='loading')return'Step not entered: the project is still loading. Click it again.';
+ if(refusal==='rows-or-scope-changed'||refusal==='scope-or-cells')return'Step not entered: the pattern changed under the click. Click it again.';
+ return`Step not entered: Freestyle is still finishing an edit (${refusal}). Click it again.`;
+}
 /** Default Pattern Builder step-tap: switching a cell ON plays that channel's sample
  * now over the control channel; OFF is silent, and nothing is layered over a rolling pattern or song. */
 function auditionEnabledStep(event,element,wasOn){
@@ -1008,10 +1042,10 @@ function auditionEnabledStep(event,element,wasOn){
  engine.auditionSampleStep(c).catch(()=>{});
 }
 function beginRackStep(event,element){
- if(activeRackKnob||event.isPrimary===false||rackStepGesture.active||![0,2].includes(event.button))return;activePlaylistCancel?.();activePianoCancel?.();event.preventDefault();event.stopPropagation();rackStepElement=element;rackStepPointer=event.pointerId;
+ if(activeRackKnob||event.isPrimary===false||rackStepGesture.active||![0,2].includes(event.button)){clientLog('rack-step-dropped',{reason:'ignored',knob:!!activeRackKnob,primary:event.isPrimary!==false,held:rackStepGesture.active,button:event.button,step:Number(element.dataset.step)});return;}activePlaylistCancel?.();activePianoCancel?.();event.preventDefault();event.stopPropagation();rackStepElement=element;rackStepPointer=event.pointerId;
  clientLog('rack-step-down',{row:element.closest('.rack-channel')?.dataset.channel,step:Number(element.dataset.step),button:event.button,lit:element.classList.contains('on'),membership:rackMembershipBusy,queued:rackStepQueue.length,pending:!!engine.pending,inFlight:!!engine.inFlight});
  rackStepFrozen=null;const stepWasOn=element.classList.contains('on');// a new click always starts from the live rows
- if(!rackStepGesture.start(event)){clientLog('rack-step-dropped',{reason:'gesture-refused',refusal:rackStepEditable()?'scope-or-cells':rackStepRefusal(),step:Number(element.dataset.step)});rackStepElement=null;rackStepPointer=null;engine.interacting=false;return;}
+ if(!rackStepGesture.start(event)){const refusal=rackStepEditable()?'scope-or-cells':rackStepRefusal();clientLog('rack-step-dropped',{reason:'gesture-refused',refusal,step:Number(element.dataset.step),blockers:cloudBlockerReasons().map(reason=>({reason,forMs:Math.round(performance.now()-(cloudBlockerSince.get(reason)??performance.now()))}))});toast(rackStepDropNotice(refusal));rackStepElement=null;rackStepPointer=null;engine.interacting=false;return;}
  auditionEnabledStep(event,element,stepWasOn);
  element.setPointerCapture?.(event.pointerId);element.onpointermove=event=>rackStepGesture.move(event);element.onpointerup=event=>rackStepGesture.finish(event);element.onpointercancel=event=>rackStepGesture.pointerCancel(event);element.onlostpointercapture=event=>rackStepGesture.lostPointerCapture(event);
 }
@@ -3133,7 +3167,7 @@ async function addChannel(type='keys',name){
   toast('Cloud channel added.');
  }catch(error){fail(error);}
 }
-function showWindow(id,force=true){activePianoCancel?.();activeRackCancel?.();activePlaylistCancel?.();const win=$('#'+id);if(force)win.classList.remove('hidden');else win.classList.toggle('hidden',windows.toggleAction(win)==='hide');if(!win.classList.contains('hidden')){windows.raise(win);win.classList.add('front');if(id==='piano'){renderPiano();}if(id==='mixer')requestMixerInspection();}$$(`[data-window="${id}"]`).forEach(b=>b.classList.toggle('lit',!win.classList.contains('hidden')));}
+function showWindow(id,force=true){activePianoCancel?.();if(activeRackCancel)rackCancelWhy='window-shown:'+id;activeRackCancel?.();activePlaylistCancel?.();const win=$('#'+id);if(force)win.classList.remove('hidden');else win.classList.toggle('hidden',windows.toggleAction(win)==='hide');if(!win.classList.contains('hidden')){windows.raise(win);win.classList.add('front');if(id==='piano'){renderPiano();}if(id==='mixer')requestMixerInspection();}$$(`[data-window="${id}"]`).forEach(b=>b.classList.toggle('lit',!win.classList.contains('hidden')));}
 function closeAllWindows(){for(const id of ['rack','mixer','piano','playlist']){const w=$('#'+id);if(w&&!w.classList.contains('hidden')){w.classList.add('hidden');$$('[data-window="'+id+'"]').forEach(b=>b.classList.remove('lit'));}}}
 $$('[data-window]').forEach(b=>b.onclick=()=>showWindow(b.dataset.window,false));
 let pianoMaximizedView=null;
@@ -3651,10 +3685,21 @@ async function switchPlaybackMode(){
  catch(error){fail(error);return false;}
  finally{modeSwitchPending=false;paintTransportBusy();}
 }
+/** FL plays through the mirror now. A cloud Play begun before it connected (clock read, engine start) must not
+ * finish later: Freestyle relays the engine's transport to FL, which would start it after this Stop. */
+function cancelCloudPlayForMirror(reason){
+ const reading=!!currentPlayClockRead(),active=!!(engine.playAttempt||engine.playing||engine.previewing);
+ if(!reading&&!active)return false;
+ playClockRead=null;++transportUiVersion;
+ clientLog('mirror-cancelled-cloud-play',{reason,reading,attempt:!!engine.playAttempt,playing:!!engine.playing,previewing:!!engine.previewing});
+ if(active)Promise.resolve().then(()=>engine.stop()).catch(error=>clientLog('mirror-cloud-stop-failed',{message:String(error?.message||error).slice(0,120)}));
+ paintTransportBusy();
+ return true;
+}
 async function togglePlay({stopInsteadOfPause=false}={}){
  if(stopInsteadOfPause&&mirrorUi?.controller?.recording)return stop();
  const mirror=mirrorUi?.controller;
- if(mirror?.connected)return !engine.loading&&!mirror.recording&&mirror.togglePlayback(mode);
+ if(mirror?.connected)return !engine.loading&&!mirror.recording&&mirrorUi.togglePlayback(mode);
  if(modeSwitchPending||stopRequest){toast('Wait for playback to stop before pressing Play.');return false;}
  if(currentPlayClockRead()){const cancelled=playClockRead;playClockRead=null;++transportUiVersion;if(cancelled.scope===playbackUiScope()&&$('#status-message').textContent===cancelled.message)$('#status-message').textContent='Playback request cancelled.';if($('#hint').textContent===cancelled.message)$('#hint').textContent='Playback request cancelled.';paintTransportBusy();return false;}
  if(engine.playAttempt)return stop();
@@ -3676,8 +3721,8 @@ function stop(){
  const mirror=mirrorUi?.controller;
  if(mirror?.connected){
   pianoScrubCancel?.();
-  if(mirrorUi.stopRecording())return Promise.resolve(true);
-  return Promise.resolve(!engine.loading&&mirror.transport('stop'));
+  if(mirrorUi.stopRecording()){cancelCloudPlayForMirror('stop-recording');return Promise.resolve(true);}
+  return Promise.resolve(!engine.loading&&mirrorUi.stopPlayback());
  }
  pianoScrubCancel?.();playClockRead=null;++transportUiVersion;if(stopRequest)return stopRequest;const scope=playbackUiScope();$('#status-message').textContent=engine.previewing||engine.playAttempt?.previewPending?'Stopping pattern preview in Freestyle…':'Stopping playback in Freestyle…';
  const request=(async()=>{try{await Promise.all([engine.stop(),finishRecordingForStop()]);if(scope!==playbackUiScope()||engine.loading)return false;$('#play').classList.remove('playing');$('#play').textContent='▶';if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;updateTick(engine.positionAt?.()||{beat:engine.beat,playing:false,mode});$('#status-message').textContent='Stopped';return true;}catch(error){if(scope===playbackUiScope()&&!engine.loading)fail(error);return false;}})();
@@ -4696,14 +4741,14 @@ window.setInterval(()=>{if(!engine.playing)return;const m=engine.monitor,frame=e
  peaks.clear();since=now;frames=0;},250);}engine.session.addEventListener('state',animate);
 const scopeContext=$('#scope').getContext('2d');scopeContext.strokeStyle='#9daf9c';scopeContext.beginPath();scopeContext.moveTo(0,17);scopeContext.lineTo(160,17);scopeContext.stroke();
 $('#browser-wave').innerHTML='<path d="M0 26H180" stroke="currentColor" opacity=".25"/><text x="0" y="17" fill="currentColor" font-size="8" letter-spacing="2">FREESTYLE LIBRARY</text>';
-function applyProjectUi(next){activeRackCancel?.();activePlaylistCancel?.();activePianoCancel?.();const id=next.cloud?.projectId||next.id||'',previousId=project?.cloud?.projectId||project?.id||'',sameProject=!!id&&id===previousId,remappedSelection=sameProject?[...playlistSelection.ids].map(id=>pendingPlacementIds.get(id)||id):[];if(sameProject&&pendingPlacementIds.has(selectedClip))selectedClip=pendingPlacementIds.get(selectedClip);if(!sameProject){cancelFlSelection();pendingPlacementIds.clear();selectedClip=null;playlistZoomPrevious=null;pianoZoomPrevious=null;}if(id!==cursorProjectId){cursorProjectId=id;editCursorBeat=Math.max(0,Number(engine.session.positionAt?.().beat)||0);}project=next;if(mixRevision?.projectId&&mixRevision.projectId!==(engine.ready?engine.projectId:null))mixRevision.stop();timingDialog?.syncScope();playlistSelection.sync(project);playlistSelection.select(remappedSelection);for(const [localId,savedId]of pendingPlacementIds)if(project.clips.some(clip=>clip.id===savedId))pendingPlacementIds.delete(localId);if(!project.channels.length)project.channels=[{id:'empty',name:'Add a cloud channel',type:'cloud',volume:1,pan:0,effects:{}}];if(!project.patterns.length)project.patterns=[{id:'empty',name:'New pattern',bars:1,steps:{},notes:{}}];const sourceIds=Object.keys(pattern().cloudSources||{});selectedChannel=sourceIds.includes(selectedChannel)?selectedChannel:sourceIds[0]||project.channels[0].id;syncRackFocus();renderAll();animate();if(pendingFlSelection&&flSelectionTimer===null)flSelectionTimer=setTimeout(applyFlSelection,0);}
+function applyProjectUi(next){if(activeRackCancel)rackCancelWhy='project-update';activeRackCancel?.();activePlaylistCancel?.();activePianoCancel?.();const id=next.cloud?.projectId||next.id||'',previousId=project?.cloud?.projectId||project?.id||'',sameProject=!!id&&id===previousId,remappedSelection=sameProject?[...playlistSelection.ids].map(id=>pendingPlacementIds.get(id)||id):[];if(sameProject&&pendingPlacementIds.has(selectedClip))selectedClip=pendingPlacementIds.get(selectedClip);if(!sameProject){cancelFlSelection();flSelectionIntent.clear();pendingPlacementIds.clear();selectedClip=null;playlistZoomPrevious=null;pianoZoomPrevious=null;}if(id!==cursorProjectId){cursorProjectId=id;editCursorBeat=Math.max(0,Number(engine.session.positionAt?.().beat)||0);}project=next;if(mixRevision?.projectId&&mixRevision.projectId!==(engine.ready?engine.projectId:null))mixRevision.stop();timingDialog?.syncScope();playlistSelection.sync(project);playlistSelection.select(remappedSelection);for(const [localId,savedId]of pendingPlacementIds)if(project.clips.some(clip=>clip.id===savedId))pendingPlacementIds.delete(localId);if(!project.channels.length)project.channels=[{id:'empty',name:'Add a cloud channel',type:'cloud',volume:1,pan:0,effects:{}}];if(!project.patterns.length)project.patterns=[{id:'empty',name:'New pattern',bars:1,steps:{},notes:{}}];const sourceIds=Object.keys(pattern().cloudSources||{});selectedChannel=sourceIds.includes(selectedChannel)?selectedChannel:sourceIds[0]||project.channels[0].id;syncRackFocus();renderAll();animate();if(pendingFlSelection&&flSelectionTimer===null)flSelectionTimer=setTimeout(applyFlSelection,0);}
 engine.session.addEventListener('placement-created',event=>{const value=event.detail;if(value.projectId===engine.projectId&&value.trackId===engine.session.trackId&&value.contextVersion===(engine.session.contextVersion||0))pendingPlacementIds.set(value.localId,value.placementId);});
 engine.onProject=next=>{if(windows.dragging){queuedProject=next;return;}applyProjectUi(next);};
 // Optimistic history previews: same project, only the areas the step changes
 // are repainted (a full renderAll per rapid ⌘Z press cost ~110 ms). The
 // confirmed model renders everything through onProject when the chain settles.
 engine.onProjectPreview=(next,areas=['playlist'])=>{if(windows.dragging){queuedProject=next;return;}if((next.cloud?.projectId||next.id)!==(project?.cloud?.projectId||project?.id)){applyProjectUi(next);return;}activePlaylistCancel?.();if(areas.includes('rack'))activeRackCancel?.();if(areas.includes('piano'))activePianoCancel?.();const selection=[...playlistSelection.ids];project=next;if(!project.channels.length)project.channels=[{id:'empty',name:'Add a cloud channel',type:'cloud',volume:1,pan:0,effects:{}}];if(!project.patterns.length)project.patterns=[{id:'empty',name:'New pattern',bars:1,steps:{},notes:{}}];if(!project.channels.find(c=>c.id===selectedChannel))selectedChannel=project.channels[0].id;playlistSelection.sync(project);playlistSelection.select(selection);if(areas.includes('patterns'))renderPatterns();if(areas.includes('rack'))renderRack();if(areas.includes('piano'))renderPiano();if(areas.includes('mixer'))renderMixer();renderPlaylist();};
-engine.onProjectLoaded=()=>{syncMixRevision();mirrorUi?.syncProject();flLive?.sync();mirrorUi?.repaint();queueFlSelection();};
+engine.onProjectLoaded=()=>{try{traceRoomReceive(freestyleHost()?.dawRoom);}catch{}syncMixRevision();mirrorUi?.syncProject();flLive?.sync();mirrorUi?.repaint();flSelectionRoomChanged({reset:true});};
 // Issue #4: finalize answered "placed": the take shows at its engine start and length now; the project read that follows draws the saved row.
 engine.onTakePlaced=info=>{if(info.projectId!==engine.projectId)return;if(liveRecordingClip.place({startSec:info.startSec,durationSec:info.durationSec,clipId:info.clipId}))clientLog('recording-placed',{takeId:info.takeId,clipId:info.clipId,durationSec:info.durationSec});};
 // Issue #4: the background half of a placed take. A refusal means Freestyle removed the placed clip.
@@ -4840,7 +4885,7 @@ $('#piano').addEventListener('pointerdown',event=>{
 },true);
 document.addEventListener('pointerdown',e=>{if(e.target.closest('#desktop'))clipGestureDiagnostics.surface=clipPointerTarget(e);if(e.target.closest('#mixer input[type=range]')||e.target.closest('#piano-grid')&&(pianoZoomRequest(e)||pianoScrubRequest(e)))return;if(!rackClipboardBusy&&!rackGraph?.writing&&e.target.closest('#desktop .clip,#desktop .piano-note,#desktop input[type=range],#piano-grid,#velocity-grid'))engine.interacting=true;},true);
 function finishPointerInteraction(event){if(activePianoCancel||activeRackCancel||activePlaylistCancel||mixerView?.active)return;if(engine.interacting){engine.interacting=false;if(engine.pending)engine.update(engine.pending);}}
-document.addEventListener('pointerup',finishPointerInteraction,true);document.addEventListener('pointercancel',finishPointerInteraction,true);window.addEventListener('blur',()=>{activeRackCancel?.();activePlaylistCancel?.();finishPointerInteraction();});
+document.addEventListener('pointerup',finishPointerInteraction,true);document.addEventListener('pointercancel',finishPointerInteraction,true);window.addEventListener('blur',()=>{if(activeRackCancel)rackCancelWhy='window-blur';activeRackCancel?.();activePlaylistCancel?.();finishPointerInteraction();});
 for(const type of ['pointerup','pointercancel'])document.addEventListener(type,()=>{if(waveformPaintPending)queueCloudWaveforms();});
 window.addEventListener('pointerup',()=>{if(waveformPaintPending)queueCloudWaveforms();});
 window.addEventListener('beforeunload',()=>{activePianoCancel?.();clearTimeout(rackControlSyncTimer);for(const widget of rackControlWidgets)widget.destroy();clearTimeout(waveformTimer);engine.session.close();clipWaveforms.destroy();waveformPyramid.destroy();noteProperties?.destroy();playlistStroke.destroy();rackStepGesture.destroy();rackGraph.destroy();rackSelector.destroy();fileDrop.destroy();laneCreateDialog.destroy();laneCreate.destroy();emptyInstrument.destroy();mixerView.destroy();mixerRoutingDialog.destroy();mixerRouting.destroy();mixerPan.destroy();mixerMaster.destroy();mixerLive.destroy();mixerState.destroy();},{once:true});
@@ -4869,6 +4914,7 @@ Object.assign(window.vegetableStudio,{rackSampleUpload,samplePlacement,patternLe
 // PROTOCOL_DAW_MIRROR.md: with a desktop member's FL Studio in the project's live room, this page hears it (WebRTC data
 // channel), follows its view, shows its plug-in windows, plays notes and records into it. Mozart otherwise.
 var flLive=null;
+try{traceRoomReceive(freestyleHost()?.dawRoom);}catch{}
 try{flLive=installFlLive({getHost:freestyleHost,getBpm:()=>Number(project.bpm)||120,getProjectId:()=>engine.projectId,getPairedAudioKeys:()=>flAudioTracked.synced&&flAudioTracked.projectId===engine.projectId?new Set([...[...flAudioTracked.map.values()].map(entry=>entry.key),...flServerPairedKeys()]):null,getRoom:()=>freestyleHost()?.dawRoom,getRawProject:()=>project?.cloud?.rawProject,isFlProject:()=>project?.cloud?.rawProject?.dawView?.daw==='fl',$,esc,menu,toast,fail,textDialog,uid,getBarWidth:()=>barWidth,getBeatsPerBar:()=>project?.beatsPerBar||4,getSnapBeats:()=>+$('#snap').value||0,getPlayheadBeat:()=>automationPlayheadBeat(),canEdit:()=>!!engine.ready,openEffectWindow:(track,slot)=>{if(!mirrorUi?.openEffect?.(track,slot))toast('The plug-in window opens when FL Studio is mirrored in this session.');},onRoomChange:()=>{syncPlaylistTrackLeds();syncNativePlaybackMode();try{flRoomSoloChanged();}catch{}try{flCursors?.sync();}catch{}if(flLive?.mixerTrack(currentMixerRow())!=null)renderEffects();},log:(name,data)=>{try{clientLog(String(name),data instanceof Error?{error:String(data.message)}:data||{});}catch{}}});flLive.sync();}catch(error){console.warn('[fl-live] unavailable:',error?.message||error);}
 // Cursor dots: where this page points goes to the session's other members as an FL window position, and theirs are
 // drawn over the Playlist, Piano roll, Channel Rack and Mixer (fl-cursors.js).
@@ -4974,12 +5020,12 @@ function flRemoveDeletedPatterns(){
  if(done!==false){for(const pattern of gone)flPatternsRemoved.add(numberOf(pattern));toast(`${gone.map(pattern=>pattern.name).join(', ')} deleted in FL Studio.`);clientLog('fl-pattern-deleted-in-fl',{patterns:gone.length});}
 }
 function flQueueDeletedPatterns(){if(flPatternDeleteTimer==null)flPatternDeleteTimer=setTimeout(()=>{try{flRemoveDeletedPatterns();}catch(error){clientLog('fl-pattern-delete-failed',{error:String(error?.message||error).slice(0,160)});}},600);}
-try{flLive?.room.onChange(({ops,own,reset})=>{
+try{flLive?.room.onChange(({ops,own,reset,local})=>{
  if(reset)liveRackWrites.clear();
  else if(!own)for(const [key] of ops||[])liveRackWrites.delete(key);
  flQueueAudioClips();flQueueDeletedPatterns();
  if(reset)mirrorUi?.repaint();
- if(reset||(!own&&ops?.some(op=>op[0]==='pat/sel')))queueFlSelection();
+ if(reset||ops?.some(op=>op[0]==='pat/sel'))flSelectionRoomChanged({ops,own,reset,local});
 });}catch{}
 engine.session.onFlEdit=detail=>{
  if(!flLive?.active)return;
@@ -4998,7 +5044,7 @@ engine.session.addEventListener('placement-created',event=>{const id=event.detai
 var mirrorUi=null;
 let followedChannel=null;
 try{
- mirrorUi=installMirrorUi({isFlRoomLive:flRoomActive,onFollowChange:queueFlSelection,host:freestyleHost(),monitor:engine.monitor,getProject:()=>project,getProjectId:()=>{/* the host's project too: a project that failed to load (e.g. an empty FL project) can still be heard */let hosted='';try{hosted=String(freestyleHost()?.getProjectId?.()||'');}catch{}return engine.projectId||project?.cloud?.projectId||hosted;},
+ mirrorUi=installMirrorUi({cloudPlayPending:()=>!!(engine.playAttempt||currentPlayClockRead()),cancelCloudPlay:cancelCloudPlayForMirror,isFlRoomLive:flRoomActive,onFollowChange:()=>{flSelectionIntent.clear();queueFlSelection();},host:freestyleHost(),monitor:engine.monitor,getProject:()=>project,getProjectId:()=>{/* the host's project too: a project that failed to load (e.g. an empty FL project) can still be heard */let hosted='';try{hosted=String(freestyleHost()?.getProjectId?.()||'');}catch{}return engine.projectId||project?.cloud?.projectId||hosted;},
   anchor:$('.second-row .session-status'),dialog,decorate:(d,options)=>decoratePluginWindow(d,options),toast,playlistElement:$('#arrangement-scroll'),recordButton:$('#record'),
   setStatus:text=>{$('#status-message').textContent=text;$('#hint').textContent=text;},
   onPosition:pos=>{
@@ -5023,7 +5069,7 @@ try{
    // A mirror layout can predate a newer selection on the room channel.
    const number=flRoomActive()?flSelectedPattern(flLive.state()):null;
    const id=number==null?plan.patternId:patternIdForFlNumber(project.patterns,number,project.cloud.rawProject);
-   if(id&&id===plan.patternId&&id!==pattern()?.id)selectPattern(id,false);
+   if(id&&id===plan.patternId&&id!==pattern()?.id&&!flSelectionIntent.pending)selectPattern(id,false);
    // The host's channel may have no source in this pattern; the Piano roll then settles on one that has. That counts as
    // followed, or every further layout message would redraw the roll and cut off a held key.
    const followKey=`${pattern()?.id}|${plan.channelId}`,settled=followedChannel?.key===followKey&&followedChannel.selected===selectedChannel;

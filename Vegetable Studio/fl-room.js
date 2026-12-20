@@ -313,7 +313,8 @@ export function createFlRoom({getRoom,log=()=>{},later=setTimeout,cancel=clearTi
  const emit=detail=>{for(const cb of [...listeners]){try{cb(detail);}catch(error){log('fl room listener failed',error);}}};
  function bind(target){
   if(bound===target)return;stopOps?.();stopState?.();bound=target;
-  stopOps=target.onOps((ops,meta={})=>emit({ops,own:meta.own===true,reset:meta.reset===true,from:meta.from??null}));
+  // `local`: this page's own write as the host applied it at once; the server's echo of it comes without.
+  stopOps=target.onOps((ops,meta={})=>emit({ops,own:meta.own===true,local:meta.local===true,reset:meta.reset===true,from:meta.from??null}));
   stopState=typeof target.onState==='function'?target.onState(snapshot=>{const now=snapshot?.joined===true;if(now!==joined){joined=now;emit({ops:[],own:false,reset:true,from:null});}}):null;
  }
  let generation=0,retry=null,attempt=0;

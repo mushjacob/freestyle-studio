@@ -16,7 +16,7 @@ export function roomDawFor(project){
 }
 
 export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjectId=()=>'',anchor=null,document:doc=globalThis.document,dialog,decorate=null,toast=()=>{},
- isFlRoomLive=()=>false,onFollowChange=()=>{},setStatus=()=>{},onPosition=()=>{},applyFollow=()=>{},playlistElement=null,recordButton=null,createController=options=>new MirrorController(options),viewId='vegetable-studio',log=(...args)=>console.warn('[daw-mirror]',...args)}={}){
+ isFlRoomLive=()=>false,onFollowChange=()=>{},cloudPlayPending=()=>false,cancelCloudPlay=()=>false,setStatus=()=>{},onPosition=()=>{},applyFollow=()=>{},playlistElement=null,recordButton=null,createController=options=>new MirrorController(options),viewId='vegetable-studio',log=(...args)=>console.warn('[daw-mirror]',...args)}={}){
  const room=host?.dawRoom;
  if(!room||typeof room.join!=='function')return null;
  let controller=null,boundProject='';
@@ -138,6 +138,25 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   openPlugin(channel){if(!controller?.canOpenWindows)return false;const index=flChannelIndex(channel,getProject()?.patterns);return Number.isSafeInteger(index)&&controller.openPlugin(index);},
   /** Opens a mixer effect's window in FL (mixer track 0 = Master; slot as FL numbers it), streamed back as video. */
   openEffect(mixerTrack,slot){return !!controller?.canOpenWindows&&controller.openEffect(mixerTrack,slot);},
+  /** Stop while mirroring. A cloud Play begun before the mirror connected (the page was still on Mozart) may be
+   *  starting or rolling: Freestyle relays the engine's transport to the DAW, so letting it finish would start the
+   *  DAW after this Stop. It is cancelled first; Stop then goes to the DAW. */
+  stopPlayback(){
+   if(!controller?.connected)return false;
+   try{cancelCloudPlay('stop');}catch(error){log('cloud play cancel failed',error);}
+   return controller.transport('stop');
+  },
+  /** Play/Stop toggle while mirroring. A second press while that earlier cloud Play is still starting cancels it
+   *  (as it does without a mirror) and stops the DAW if it already rolls; it never starts a second playback. */
+  togglePlayback(mode){
+   if(!controller?.connected)return false;
+   let pending=false;try{pending=!!cloudPlayPending();}catch{}
+   if(pending){
+    try{cancelCloudPlay('play-toggle');}catch(error){log('cloud play cancel failed',error);}
+    return controller.requestedPlaying?controller.transport('stop'):false;
+   }
+   return controller.togglePlayback(mode);
+  },
   /** Record while mirroring: section 8. True when the mirror handled the press. */
   stopRecording(){
    if(!controller?.recording)return false;
