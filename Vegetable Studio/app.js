@@ -5044,7 +5044,7 @@ engine.session.addEventListener('placement-created',event=>{const id=event.detai
 var mirrorUi=null;
 let followedChannel=null;
 try{
- mirrorUi=installMirrorUi({cloudPlayPending:()=>!!(engine.playAttempt||currentPlayClockRead()),cancelCloudPlay:cancelCloudPlayForMirror,isFlRoomLive:flRoomActive,onFollowChange:()=>{flSelectionIntent.clear();queueFlSelection();},host:freestyleHost(),monitor:engine.monitor,getProject:()=>project,getProjectId:()=>{/* the host's project too: a project that failed to load (e.g. an empty FL project) can still be heard */let hosted='';try{hosted=String(freestyleHost()?.getProjectId?.()||'');}catch{}return engine.projectId||project?.cloud?.projectId||hosted;},
+ mirrorUi=installMirrorUi({trace:clientLog,cloudPlayPending:()=>!!(engine.playAttempt||currentPlayClockRead()),cancelCloudPlay:cancelCloudPlayForMirror,isFlRoomLive:flRoomActive,onFollowChange:()=>{flSelectionIntent.clear();queueFlSelection();},host:freestyleHost(),monitor:engine.monitor,getProject:()=>project,getProjectId:()=>{/* the host's project too: a project that failed to load (e.g. an empty FL project) can still be heard */let hosted='';try{hosted=String(freestyleHost()?.getProjectId?.()||'');}catch{}return engine.projectId||project?.cloud?.projectId||hosted;},
   anchor:$('.second-row .session-status'),dialog,decorate:(d,options)=>decoratePluginWindow(d,options),toast,playlistElement:$('#arrangement-scroll'),recordButton:$('#record'),
   setStatus:text=>{$('#status-message').textContent=text;$('#hint').textContent=text;},
   onPosition:pos=>{

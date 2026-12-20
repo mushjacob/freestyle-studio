@@ -16,7 +16,7 @@ export function roomDawFor(project){
 }
 
 export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjectId=()=>'',anchor=null,document:doc=globalThis.document,dialog,decorate=null,toast=()=>{},
- isFlRoomLive=()=>false,onFollowChange=()=>{},cloudPlayPending=()=>false,cancelCloudPlay=()=>false,setStatus=()=>{},onPosition=()=>{},applyFollow=()=>{},playlistElement=null,recordButton=null,createController=options=>new MirrorController(options),viewId='vegetable-studio',log=(...args)=>console.warn('[daw-mirror]',...args)}={}){
+ isFlRoomLive=()=>false,onFollowChange=()=>{},cloudPlayPending=()=>false,cancelCloudPlay=()=>false,trace=null,setStatus=()=>{},onPosition=()=>{},applyFollow=()=>{},playlistElement=null,recordButton=null,createController=options=>new MirrorController(options),viewId='vegetable-studio',log=(...args)=>console.warn('[daw-mirror]',...args)}={}){
  const room=host?.dawRoom;
  if(!room||typeof room.join!=='function')return null;
  let controller=null,boundProject='';
@@ -85,7 +85,10 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   call?.leave();
   if(controller){controller.stop();controller=null;}
   boundProject=pid;if(!pid||!room.available){paint();return null;}
-  controller=createController({room,monitor,hostAudio,shown,roomDaw:roomDawFor(getProject()),log,
+  // `mirror-send` (every Play, Stop and seek) is a diagnostics entry, not a warning: it goes to `trace` (the app's
+  // clientLog, as in the other two views), so the console stays quiet while the sync trace is off.
+  const controllerLog=(kind,...rest)=>{if(kind==='mirror-send'&&typeof trace==='function'){try{trace(kind,rest[0]);}catch{}return;}log(kind,...rest);};
+  controller=createController({room,monitor,hostAudio,shown,roomDaw:roomDawFor(getProject()),log:controllerLog,
    openWindow:typeof dialog==='function'?info=>createVideoWindow(info,{dialog,decorate}):null,
    onChange:()=>paint(),
    onPosition:pos=>{try{onPosition(pos);}catch(error){log('position failed',error);}},

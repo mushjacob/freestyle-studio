@@ -55,3 +55,21 @@ test('a Play the desktop never answered stops counting as playing: the next pres
  assert.equal(ctl.togglePlayback(),true);
  assert.deepEqual(sent,['play','play']);
 });
+
+test('every transport send is a diagnostics entry: nothing is printed to the console for it',t=>{
+ const traced=[],warned=[];let options=null;
+ const host={dawRoom:{available:true,join:async()=>({peerId:'web-1',peers:[]}),sendSignal(){},onSignal:()=>()=>{},onPresence:()=>()=>{},onState:()=>()=>{}}};
+ const pc={connectionState:'connected',iceConnectionState:'connected'};
+ const ui=installMirrorUi({host,document:null,getProjectId:()=>'project-1',getProject:()=>({patterns:[],channels:[]}),
+  trace:(kind,data)=>traced.push([kind,data]),log:(...args)=>warned.push(args),
+  createController:given=>{options=given;return Object.assign(Object.create(MirrorController.prototype),{
+   mirror:{connected:true,viewer:false,session:{pc},sendMessage:()=>true},shown:true,hello:{caps:{transport:true},ppq:96},now:()=>0,
+   onPosition(){},onNotice(){},log:given.log,start:async()=>{},stop(){},setShown(){},status:()=>({state:'connected'})});}});
+ t.after(()=>ui.stop());
+ assert.equal(ui.stopPlayback(),true);assert.equal(ui.controller.transport('seek',4),true);
+ assert.deepEqual(traced.map(([kind,data])=>[kind,data.action]),[['mirror-send','stop'],['mirror-send','seek']]);
+ assert.deepEqual(warned,[]);
+ // Everything else the controller reports still reaches the view's log.
+ options.log('mirror error','window_unavailable','gone');
+ assert.deepEqual(warned,[['mirror error','window_unavailable','gone']]);
+});
