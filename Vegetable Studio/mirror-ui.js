@@ -191,8 +191,10 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
    *  DAW after this Stop. It is cancelled first; Stop then goes to the DAW. */
   stopPlayback(){
    if(!controller?.connected)return false;
-   // Read before the send: afterwards the DAW counts as stopped.
-   const dawPlaying=!!controller.requestedPlaying;
+   // Read before the send: afterwards the DAW counts as stopped. A second Stop soon after the first finds the engine
+   // still rolling (it has not heard of the first yet): it follows the DAW then too, and is not stopped through the
+   // cloud, which would reach the DAW late and stop a Play pressed in between.
+   const dawPlaying=!!controller.requestedPlaying||!!controller.stopJustSent;
    try{cancelCloudPlay('stop',{dawPlaying});}catch(error){log('cloud play cancel failed',error);}
    return controller.transport('stop');
   },
@@ -202,7 +204,7 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   switchMode(sendMode){
    if(!controller?.connected||controller.recording)return false;
    const dawPlaying=!!controller.requestedPlaying;
-   try{cancelCloudPlay('mode',{dawPlaying});}catch(error){log('cloud play cancel failed',error);}
+   try{cancelCloudPlay('mode',{dawPlaying:dawPlaying||!!controller.stopJustSent});}catch(error){log('cloud play cancel failed',error);}
    if(dawPlaying&&!controller.transport('stop'))return false;
    const send=why=>{try{sendMode(why);}catch(error){log('mode send failed',error);}};
    if(typeof controller.afterStop==='function')controller.afterStop(send);else send('stopped');

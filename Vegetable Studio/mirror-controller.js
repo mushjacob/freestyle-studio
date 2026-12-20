@@ -71,7 +71,7 @@ export class MirrorController{
   this.recorder=createRecorder({mirror:this.mirror,player:this.player,streamerName:()=>this.mirror.status().streamer?.name||'the host',onStatus:status=>this.onRecordStatus(status),onTake:take=>this.onTake(take),log});
   this.notes=createNotes({send:(bytes,json)=>this.mirror.sendRec(bytes)||this.mirror.sendNotesSignal(json)});
   this.windows=openWindow?new MirrorWindows({openWindow,send:message=>this.mirror.sendMessage(message),isViewer:()=>this.mirror.viewer}):null;
-  this.hello=null;this.pos=null;this.playRequest=null;this.pendingSeek=null;this.layout=null;this.noteChannel=null;this.muted=false;this.hostMuted=false;this.smoother=new PlayheadSmoother();this.volume=1;
+  this.hello=null;this.pos=null;this.playRequest=null;this.stopSentAt=null;this.pendingSeek=null;this.layout=null;this.noteChannel=null;this.muted=false;this.hostMuted=false;this.smoother=new PlayheadSmoother();this.volume=1;
   const m=this.mirror;
   this.off=[
    m.on('state',()=>this.stateChanged()),
@@ -104,7 +104,7 @@ export class MirrorController{
  closed(){
   this.interruptBrowserTake?.();
   this.settleStop('closed');
-  this.recorder.abort();this.notes.reset();this.player.reset();this.track.reset();this.hello=null;this.pos=null;this.playRequest=null;this.pendingSeek=null;this.layout=null;this.noteChannel=null;this.smoother.reset();
+  this.recorder.abort();this.notes.reset();this.player.reset();this.track.reset();this.hello=null;this.pos=null;this.playRequest=null;this.stopSentAt=null;this.pendingSeek=null;this.layout=null;this.noteChannel=null;this.smoother.reset();
   this.windows?.clear();this.refreshMute();this.emitChange();try{this.onPosition(null);}catch{}
  }
  /** Mozart's monitor (standalone) and the host's engine output (inside Freestyle, `host.audio`) are muted exactly
@@ -184,6 +184,10 @@ export class MirrorController{
   if(this.playRequest?.playing&&this.now()-this.playRequest.at<PLAY_REQUEST_MS)return true;
   return this.playRequest&&this.now()-this.playRequest.at<STOP_REQUEST_MS?false:this.pos?.playing;
  }
+ /** A Stop this page sent over the mirror less than STOP_REQUEST_MS ago, confirmed by the DAW or not. A cloud engine
+  *  that follows the DAW hears of that Stop later than this page does (through the desktop and the project), so until
+  *  then it still rolls because the DAW did, not on its own (mirror-ui.js cloudStopPlan). */
+ get stopJustSent(){return Number.isFinite(this.stopSentAt)&&this.now()-this.stopSentAt<STOP_REQUEST_MS;}
  /** A Play or Stop this page sent that the DAW has neither confirmed nor outlived: the button shows it meanwhile. */
  get transportSettling(){
   const request=this.playRequest;
@@ -242,7 +246,7 @@ export class MirrorController{
   if(this.mirror.sendMessage(command)){
    this.log('mirror-send',{action,mode:command.mode??null,hostIntent:Number.isFinite(command.hostIntent)});
    if(action==='seek')this.pendingSeek=command.tick;
-   else this.playRequest={playing:action==='play',at:this.now()};
+   else{this.playRequest={playing:action==='play',at:this.now()};if(action==='stop')this.stopSentAt=this.now();}
    return true;
   }
   this.onNotice('FL Studio lost the playback connection');return false;

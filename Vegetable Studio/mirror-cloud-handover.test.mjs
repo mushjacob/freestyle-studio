@@ -119,6 +119,27 @@ test('Stop goes over the mirror and tells the cloud cancel whether the DAW was r
  assert.deepEqual(sent,['stop']);
  assert.deepEqual(cancelled,[['stop',{dawPlaying:true}]]);
 });
+test('a second Stop soon after the first does not stop the engine through the cloud: it still follows the DAW',t=>{
+ // Stop, Stop, Play: the engine hears of the DAW's stop later than this page (desktop, then the project), so at the
+ // second Stop it still rolls. A Stop through the engine would be relayed to the DAW after the Play.
+ let now=0;const {ui,ctl,sent,cancelled}=liveRig({now:()=>now});t.after(()=>ui.stop());
+ ctl.message({t:'pos',tick:96,playing:true,hostSent:10});
+ assert.equal(ui.stopPlayback(),true);
+ // Unconfirmed, then confirmed by the DAW: either way the engine may not have heard yet.
+ now=150;assert.equal(ui.stopPlayback(),true);
+ now=200;ctl.message({t:'pos',tick:100,playing:false,hostSent:10.2});
+ now=400;assert.equal(ui.stopPlayback(),true);
+ now=450;assert.equal(ui.switchMode(()=>{}),true);
+ assert.deepEqual(cancelled,[['stop',{dawPlaying:true}],['stop',{dawPlaying:true}],['stop',{dawPlaying:true}],['mode',{dawPlaying:true}]]);
+ assert.deepEqual(sent,['stop','stop','stop'],'every Stop still goes to the DAW; the mode change sends none to a stopped DAW');
+ // Long after, an engine that still rolls does so on its own and is stopped.
+ now=400+STOP_REQUEST_MS+1;assert.equal(ui.stopPlayback(),true);
+ assert.deepEqual(cancelled.at(-1),['stop',{dawPlaying:false}]);
+ assert.equal(ctl.stopJustSent,true);
+ // A reconnect forgets the Stop: nothing is known about the DAW then.
+ Object.assign(ctl,{recorder:{abort(){},active:false,state:'idle'},notes:{reset(){}},player:{reset(){},audibleSourceTime:()=>NaN},track:{reset(){},active:false},refreshMute(){},emitChange(){}});
+ ctl.closed();assert.equal(ctl.stopJustSent,false);
+});
 test('the Play button follows the press: a report sent before the command arrived does not flip it back',()=>{
  let now=0;const {ctl}=liveController({now:()=>now});
  ctl.message({t:'pos',tick:0,playing:false,hostSent:10});
