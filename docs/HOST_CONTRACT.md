@@ -79,7 +79,13 @@ host.dawRoom = {
   (`{"<track number>": "name"}`, renamed tracks only), channel solo `ch/<c>/solo` and insert solo `mx/<n>/solo`
   (1 or 0, beside FL's `ch/<c>/mute` and `mx/<n>/mute`), and an audio
   file dropped on the Playlist as `cs/<next free channel>` plus `pl/<track>/<id>`): see `fl-room.js` and
-  `fl-audio-drop.js`. The audio drop also uses `host.apiFetch` for `POST /api/v1/sync/projects/{id}/media` (with
+  `fl-audio-drop.js`. It also writes an FL plug-in's parameters (`fx/<track>/<slot-1>/plugin` then
+  `fx/<track>/<slot-1>/p/<i>`, or `gen/<channel>/…`, a bare number 0..1, at most 30 a second per key while a control
+  moves) and the mixer track's EQ bands (`mx/<track>/eq/<band 0-2>` = `[gain, frequency, bandwidth]`), asks a desktop
+  for a plug-in's parameter list while its panel is open (`px/pw/<ref>`), and reads the list and the display texts a
+  desktop answers with (`px/pp/<ref>`, `px/pd/<ref>/<id>`): see `fl-plugin-params.js`. Through `onSignal` it hears a
+  member's `{"freestyleLevel": 1, "unapplied": [key, …]}` (or `"over": 1`) and marks a key it wrote as not applied in
+  that member's DAW; a host that does not pass those signals to the view leaves only the view's own "no answer" hint. The audio drop also uses `host.apiFetch` for `POST /api/v1/sync/projects/{id}/media` (with
   `/api/v1/sync/blobs/{sha256}/uploads|commit` for a file the session does not hold yet) and
   `POST /api/v1/media/upload` with `daw_clip_key`. A host whose `dawRoom` lacks these three
   leaves those parts read-only or absent; nothing else depends on them. The standalone dev host and the

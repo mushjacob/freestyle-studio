@@ -29,3 +29,37 @@ header.toolbar .second-row > .mirror-follow.tool-square.lit,.mirror-follow.tool-
 #playlist .fl-automation-clip .fl-automation-trim-end{right:0}
 #playlist .fl-automation-clip .fl-automation-trim{background:rgba(255,255,255,.16);border-radius:1px}
 #playlist .fl-automation-clip .fl-automation-trim:hover{background:rgba(255,255,255,.4)}
+/* FL Studio plug-in parameters and the mixer-track EQ, live on the room (fl-plugin-panel.js). */
+#mixer .effects-title > .fl-eq-open{flex:none;height:20px;min-height:20px;padding:0 6px;border:1px solid #2e373c;border-radius:2px;background:transparent;color:#2c3338;font:400 11px/18px "Vegetable FL UI",Arial,sans-serif;cursor:pointer}
+#mixer .effects-title > .fl-eq-open:hover{background:#6a737a;color:#11171b}
+#mixer .effect-slot-loaded > button.effect-slot-led[data-fl-note="unapplied"]{outline:1px solid #e0a13c;outline-offset:-1px;border-radius:50%}
+dialog.studio-dialog.fl-param-dialog{width:min(430px,92vw)}
+.fl-param-panel{display:flex;flex-direction:column;gap:5px;min-width:0;font:11px/15px "Vegetable FL UI",Arial,sans-serif;color:#d6dde1}
+.fl-param-head{display:flex;align-items:center;gap:6px;min-width:0}
+.fl-param-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.fl-param-filter{flex:0 1 130px;min-width:60px;height:18px;font:inherit}
+dialog.studio-dialog .fl-param-panel button.fl-param-bypass{flex:none;box-sizing:border-box;width:14px;min-width:14px;height:14px;min-height:14px;padding:0;border:1px solid #304b34;border-radius:50%;background:radial-gradient(circle at 35% 30%,#d3ff99,#88cc40 65%,#456829);cursor:pointer}
+dialog.studio-dialog .fl-param-panel button.fl-param-bypass[aria-pressed="false"]{background:#4a5b53;border-color:#374b40}
+.fl-param-bypass:disabled{opacity:.5;cursor:default}
+.fl-param-bypass[data-fl-note="unapplied"]{outline:1px solid #e0a13c;outline-offset:1px}
+.fl-param-status{margin:0;padding:3px 6px;border-left:2px solid #7b878d;background:rgba(0,0,0,.16);color:#c3ced4}
+.fl-param-status[data-tone="warn"]{border-left-color:#e0a13c;color:#f0d9ad}
+.fl-param-list{display:flex;flex-direction:column;gap:1px;max-height:min(52vh,460px);overflow:hidden auto;scrollbar-width:thin}
+.fl-param-row{flex:none;display:grid;grid-template-columns:minmax(70px,32%) minmax(80px,1fr) minmax(58px,24%);align-items:center;column-gap:6px;min-height:20px;padding:0 2px}
+.fl-param-row[hidden]{display:none}
+.fl-param-row:hover{background:rgba(255,255,255,.05)}
+.fl-param-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fl-param-row .fl-param-range,.fl-eq-field .fl-param-range{width:100%;min-width:0;margin:0;accent-color:#f6a14b;touch-action:none}
+.fl-param-row .fl-param-choice{min-width:0;width:100%;height:18px;font:inherit}
+.fl-param-row .fl-param-switch{justify-self:start;margin:0}
+.fl-param-display{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right;color:#e9f3c5;font-variant-numeric:tabular-nums}
+.fl-param-row.unknown .fl-param-range,.fl-eq-band.unknown .fl-param-range{opacity:.55}
+.fl-param-note{grid-column:1 / -1;color:#f0c987;font-size:10px;line-height:12px}
+.fl-param-note:empty{display:none}
+.fl-param-row[data-fl-note],.fl-eq-band[data-fl-note]{box-shadow:inset 2px 0 0 #e0a13c}
+.fl-param-more{margin:0;color:#aabac3;font-size:10px}
+.fl-eq-bands{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.fl-eq-band{display:flex;flex-direction:column;gap:3px;min-width:0;margin:0;padding:4px 6px 6px;border:1px solid #344955;border-radius:2px}
+.fl-eq-band legend{padding:0 3px;font-weight:600}
+.fl-eq-band .fl-param-display{text-align:left;min-height:15px}
+.fl-eq-field{display:grid;grid-template-columns:34px minmax(0,1fr);align-items:center;column-gap:4px;color:#aabac3}
