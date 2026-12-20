@@ -196,7 +196,11 @@ test('a desktop that never lists the parameters: asking at first, then a hint; t
  assert.equal(session.model().status,null);assert.equal(session.model().params.length,4);
  // The slot's plug-in is replaced: the old list is not drawn for the new plug-in.
  remote([['mx/5/2',{n:'Fruity Reeverb 2',m:1}]]);
- assert.equal(session.model().params.length,0);assert.match(session.model().status.text,/has not listed/);
+ assert.equal(session.model().params.length,0);assert.match(session.model().status.text,/Asking FL Studio/,'the wait starts again for the new plug-in');
+ time.advance(FL_CATALOGUE_WAIT_MS+150);assert.match(session.model().status.text,/has not listed/);
+ // The desktop withdraws the list (`px/pp` = null) and lists the new plug-in.
+ remote([[`px/pp/${REF}`,null]]);remote([[`px/pp/${REF}`,{n:'Fruity Reeverb 2',i:'',by:'mac-1',more:0,p:[[0,'Decay','c',0,1,'']]}]]);
+ assert.equal(session.model().status,null);assert.deepEqual(session.model().params.map(item=>item.name),['Decay']);
  remote([['mx/5/2',null]]);
  assert.equal(session.model().status.text,'Slot 2 is empty.');
 });
@@ -252,7 +256,7 @@ test('the mixer-track EQ is three bands of [gain, frequency, bandwidth]; a band 
  assert.deepEqual(flEqBandOps(7,0,[.5,.2,.4],{gain:.61239}),[['mx/7/eq/0',[.6124,.2,.4]]]);
  assert.deepEqual(flEqBandOps(0,2,[.5,.2,.4],{frequency:2,bandwidth:.1}),[['mx/0/eq/2',[.5,1,.1]]]);
  assert.throws(()=>flEqBandOps(7,1,null,{gain:.5}),{code:'fl_eq_unknown'});
- assert.throws(()=>flEqBandOps(7,3,[.5,.5,.5],{gain:.5}));assert.throws(()=>flEqBandOps(127,0,[.5,.5,.5],{gain:.5}));assert.throws(()=>flEqBandOps(7,0,[.5,.5,.5],{gain:NaN}));
+ assert.throws(()=>flEqBandOps(7,3,[.5,.5,.5],{gain:.5}));assert.throws(()=>flEqBandOps(126,0,[.5,.5,.5],{gain:.5}));assert.throws(()=>flEqBandOps(7,0,[.5,.5,.5],{gain:NaN}));
 });
 test('an EQ band drag writes the whole band, coalesced, and keeps the values that did not move',()=>{
  const {session,sent,time,remote,state}=rig({target:{kind:'eq',mixerTrack:7},state:{'mx/7/eq/0':[.5,.2,.4],'mx/7/eq/1':[.5,.5,.3]}});

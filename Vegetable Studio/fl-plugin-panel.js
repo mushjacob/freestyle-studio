@@ -14,8 +14,9 @@
 import {FL_EQ_FIELDS,FL_WANT_REFRESH_MS,FlUnapplied,createFlLiveWriter,flCatalogue,flChoiceIndex,flChoiceValue,flDesktopPeer,flEqBandOps,flEqBands,flEqKey,flParamDisplay,flParamOps,flParamValue,flPluginName,flPluginPrefix,flPluginRef,flPluginTarget,flWantCloseOps,flWantOps} from './fl-plugin-params.js';
 import {flEffectSlots} from './fl-room.js';
 
-/** How long the panel waits for a desktop's parameter list (or EQ bands) before it says none came. */
-export const FL_CATALOGUE_WAIT_MS=3000;
+/** How long the panel waits for a desktop's parameter list (or EQ bands) before it says none came. FL Studio's
+ * script looks for a new or swapped plug-in every 3 s, so the list can take that long. */
+export const FL_CATALOGUE_WAIT_MS=5000;
 /** How long after a write without any answer from FL Studio (a display text or a value) the control says so. */
 export const FL_ANSWER_WAIT_MS=3000;
 const TICK_MS=100;
@@ -24,7 +25,7 @@ export function createFlPluginSession({target,getState=()=>({}),send,selfId=()=>
  now=()=>Date.now(),later=(fn,ms)=>setTimeout(fn,ms),cancel=id=>clearTimeout(id),onPaint=()=>{},onError=()=>{},log=()=>{}}={}){
  const t=flPluginTarget(target),ref=flPluginRef(t),eq=t.kind==='eq',prefix=eq?null:flPluginPrefix(t);
  const local=new Map(),answers=new Map();
- let open=false,openedAt=null,wantAt=null,wantTimer=null,tickTimer=null,reported=false;
+ let open=false,openedAt=null,wantAt=null,wantTimer=null,tickTimer=null,reported=false,listed=false;
  const state=()=>{try{return getState()||{};}catch{return{};}};
  const paint=()=>{try{onPaint();}catch(error){log('fl plugin panel paint failed',error);}};
  const report=error=>{if(reported)return;reported=true;try{onError(error);}catch{}};
@@ -37,6 +38,9 @@ export function createFlPluginSession({target,getState=()=>({}),send,selfId=()=>
  const memberName=id=>{try{const peer=(peers()||[]).find(item=>item?.id===id);return typeof peer?.name==='string'&&peer.name.trim()?peer.name.trim():'another member';}catch{return'another member';}};
  const slot=picture=>t.kind==='fx'?flEffectSlots(picture,t.mixerTrack)[t.slot-1]:null;
  const catalogueOf=picture=>eq?null:flCatalogue(picture,ref,{name:slot(picture)?.name??null});
+ // Whether the room has what the panel draws. The wait for a desktop starts again when it goes away (the plug-in in
+ // the slot was swapped, or the list was withdrawn).
+ const has=picture=>{if(eq)return flEqBands(picture,t.mixerTrack).some(band=>band.known);const catalogue=catalogueOf(picture);return !!catalogue&&!catalogue.stale;};
  // A key waits for something until then: its hold to end, FL's answer, or the 2 s of a reported key.
  function pending(){
   const at=now();
@@ -81,7 +85,7 @@ export function createFlPluginSession({target,getState=()=>({}),send,selfId=()=>
    if(t.kind==='fx'&&out.plugin.canToggle){const key=`${prefix}/enabled`,refused=unapplied.status(key,at);if(refused){out.plugin.note={kind:'unapplied',text:`Not applied in ${memberName(refused.from)}’s DAW`};flagged=out.plugin.note;}}
    out.title=label||(t.kind==='fx'?`${name||'Empty slot'} · ${t.mixerTrack===0?'Master':`Insert ${t.mixerTrack}`} slot ${t.slot}`:`${name||'Plug-in'} · Channel ${t.channel+1}`);
    if(out.plugin.empty)missing=`Slot ${t.slot} is empty.`;
-   else if(!catalogue||catalogue.stale)missing=waiting?'Asking FL Studio for this plug-in’s parameters…':'FL Studio has not listed this plug-in’s parameters. Its Freestyle app may need an update.';
+   else if(!catalogue||catalogue.stale)missing=waiting?'Asking FL Studio for this plug-in’s parameters…':t.kind==='gen'?'FL Studio has not listed parameters for this channel. It may have no plug-in, or the Freestyle app there may need an update.':'FL Studio has not listed this plug-in’s parameters. Its Freestyle app may need an update.';
    else{
     out.more=catalogue.more;out.canWrite=writable&&!!name;
     out.params=catalogue.params.map(param=>{
@@ -110,7 +114,7 @@ export function createFlPluginSession({target,getState=()=>({}),send,selfId=()=>
  return Object.freeze({
   ref,target:t,model,
   get open(){return open;},
-  start(){if(open)return;open=true;openedAt=now();reported=false;want();wake();paint();},
+  start(){if(open)return;open=true;openedAt=now();reported=false;listed=has(state());want();wake();paint();},
   /** A control was pressed: the room's values of its key wait until it is let go. */
   begin(id){if(!open)return;reported=false;writer.begin(controlKey(id));wake();},
   /** A parameter moved to `value` (0..1). */
@@ -141,6 +145,7 @@ export function createFlPluginSession({target,getState=()=>({}),send,selfId=()=>
     let control=key;if(key.startsWith(displayPrefix)){try{control=controlKey(key.slice(displayPrefix.length));}catch{continue;}}
     const answer=answers.get(control);if(answer)answer.answered=true;
    }
+   const present=has(state());if(listed&&!present)openedAt=now();listed=present;
    if(pending())wake();
    paint();
   },

@@ -12,7 +12,9 @@
  * | `px/pd/fl.eq.<track>/<band>` | that band's display `[dB, Hz]` | a desktop with FL Studio |
  *
  * `<ref>` is `fl.fx.<track>.<slot-1>` (a mixer effect slot), `fl.gen.<channel>` (a channel's plug-in) or
- * `fl.eq.<track>` (the mixer track's EQ; this page writes `px/pw` for it too, so a desktop knows somebody looks).
+ * `fl.eq.<track>` (the mixer track's EQ: it has no list, but a desktop answers its `px/pw` with the band values the
+ * room lacks and writes the `[dB, Hz]` texts only while that `px/pw` is there).
+ * For FL every list row is `[index, name, "c", 0, 1, ""]`: the text under a control comes from `px/pd`.
  *
  * A member that cannot apply a key says so with a `signal` `{freestyleLevel: 1, unapplied: [key, ...]}` (or
  * `{freestyleLevel: 1, over: 1}` when there are too many to list); the room's value is never put back.
@@ -37,11 +39,11 @@ const round4=value=>Math.round(value*10000)/10000;
 const fail=(message,code='fl_room_invalid')=>Object.assign(new Error(message),{code});
 const sameName=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.trim().toLowerCase()===b.trim().toLowerCase();
 
-/** A checked target: `{kind:'fx', mixerTrack 0-126, slot 1-10}`, `{kind:'gen', channel}` or `{kind:'eq', mixerTrack}`. */
+/** A checked target: `{kind:'fx', mixerTrack 0-126, slot 1-10}`, `{kind:'gen', channel}` or `{kind:'eq', mixerTrack 0-125}`. */
 export function flPluginTarget(target){
  if(target?.kind==='fx'&&int(target.mixerTrack)&&target.mixerTrack>=0&&target.mixerTrack<=126&&int(target.slot)&&target.slot>=1&&target.slot<=10)return{kind:'fx',mixerTrack:target.mixerTrack,slot:target.slot};
  if(target?.kind==='gen'&&int(target.channel)&&target.channel>=0&&target.channel<=9999)return{kind:'gen',channel:target.channel};
- if(target?.kind==='eq'&&int(target.mixerTrack)&&target.mixerTrack>=0&&target.mixerTrack<=126)return{kind:'eq',mixerTrack:target.mixerTrack};
+ if(target?.kind==='eq'&&int(target.mixerTrack)&&target.mixerTrack>=0&&target.mixerTrack<=125)return{kind:'eq',mixerTrack:target.mixerTrack};
  throw fail('Choose an FL Studio effect slot, channel or mixer track.');
 }
 /** `fl.fx.<track>.<slot-1>`, `fl.gen.<channel>` or `fl.eq.<track>`. */
@@ -116,7 +118,7 @@ export function flChoiceValue(param,index){const last=param.choices.length-1;ret
 // ---------------------------------------------------------------- mixer-track EQ
 export const FL_EQ_BANDS=Object.freeze(['Low','Mid','High']);
 export const FL_EQ_FIELDS=Object.freeze(['gain','frequency','bandwidth']);
-const eqTrack=value=>{if(!int(value)||value<0||value>126)throw fail('Choose an FL Studio mixer track (0 to 126).');return value;};
+const eqTrack=value=>{if(!int(value)||value<0||value>125)throw fail('Choose an FL Studio mixer track (Master or 1 to 125).');return value;};
 const eqBand=value=>{if(!int(value)||value<0||value>2)throw fail('The mixer EQ has three bands.');return value;};
 export const flEqKey=(mixerTrack,band)=>`mx/${eqTrack(mixerTrack)}/eq/${eqBand(band)}`;
 const eqValue=value=>Array.isArray(value)&&value.length>=3&&value.slice(0,3).every(finite)?value.slice(0,3).map(n=>clamp(n,0,1)):null;
