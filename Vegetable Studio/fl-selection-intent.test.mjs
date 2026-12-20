@@ -2,7 +2,7 @@
  *  must not move the page back unless the server had the pick and somebody changed it afterwards. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {FlSelectionIntent} from './fl-selection-intent.js';
+import {FlSelectionIntent,flPatternInRoom} from './fl-selection-intent.js';
 import {createFlRoom,flSelectedPattern,flSelectPatternOps} from './fl-room.js';
 import {createDawRoom} from './daw-room-client.js';
 
@@ -100,4 +100,39 @@ test('standalone room: a pattern picked into a dying socket is still selected af
  assert.equal(intent.pending,false);
  sockets[1].deliver({type:'ops',from:'desk-2',seq:8,ops:[['pat/sel',3]]});
  assert.deepEqual(followed,[3]);
+});
+
+// ---- a pattern made in the page: `pat/sel` after FL has the pattern (QA run 2026-12-20, B6) ----
+test('a pattern made in the page is published once it has an FL number and the room names it, not before',()=>{
+ const intent=new FlSelectionIntent();
+ intent.wait();
+ assert.equal(intent.awaiting,true);assert.equal(intent.pending,false);
+ // Saved: Freestyle answered with number 8, but its `pat/8/name` has not reached the room, so FL has no pattern 8.
+ assert.equal(intent.numbered({number:null,inRoom:false}),null);
+ assert.equal(intent.numbered({number:8,inRoom:flPatternInRoom({'pat/7/name':'Seven'},8)}),null);
+ // The room socket is down: nothing can be sent.
+ assert.equal(intent.numbered({number:8,inRoom:true,canSend:false}),null);
+ // The server's op arrived: now the pick goes out, and from here on it is an ordinary unconfirmed pick.
+ const state={'pat/7/name':'Seven','pat/8/name':'Pattern 8'};
+ assert.equal(intent.numbered({number:8,inRoom:flPatternInRoom(state,8)}),8);
+ intent.choose(8,{sent:true});
+ assert.equal(intent.awaiting,false);assert.equal(intent.pending,true);
+ assert.equal(intent.numbered({number:8,inRoom:true}),null,'published once');
+});
+test('while its number is awaited the page stays on the new pattern: a welcome does not pull it back',()=>{
+ const intent=new FlSelectionIntent();
+ intent.wait();
+ assert.deepEqual(intent.room({reset:true,selected:1,canSend:true}),{follow:false,resend:null});
+ assert.equal(intent.awaiting,true);
+ // Somebody else picks a pattern meanwhile: theirs is the room's, and nothing is owed any more.
+ assert.deepEqual(intent.room({ops:[['pat/sel',3]],own:false}),{follow:true,resend:null});
+ assert.equal(intent.awaiting,false);
+ intent.wait();intent.clear();assert.equal(intent.awaiting,false);
+});
+test('the room names a pattern by its name or notes, unless it is marked deleted',()=>{
+ assert.equal(flPatternInRoom({'pat/8/name':'Pattern 8'},8),true);
+ assert.equal(flPatternInRoom({'pn/8/2/s-1':{}},8),true);
+ assert.equal(flPatternInRoom({'pat/8/name':'Pattern 8','pat/8/del':1},8),false);
+ assert.equal(flPatternInRoom({'pat/80/name':'x','pn/81/0/a':{}},8),false);
+ assert.equal(flPatternInRoom(null,8),false);assert.equal(flPatternInRoom({},null),false);
 });

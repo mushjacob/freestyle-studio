@@ -15,6 +15,33 @@ export function roomDawFor(project){
  return null;
 }
 
+/** What a Stop (or a mode change) on the mirror does to the cloud engine. `reading`: a Play is still reading the
+ *  clock; `attempt`: the engine is starting; `playing` / `previewing`: it rolls; `dawPlaying`: the mirrored DAW rolls
+ *  (or was just told to). Returns `{cancel, stopEngine}`.
+ *
+ *  Freestyle keeps the cloud engine and the DAW on one transport: the desktop reports the DAW's Play and Stop to the
+ *  project, and the engine's own Play and Stop are relayed to the DAW (about half a second later). So:
+ *   - a cloud Play that has not started yet is cancelled and the engine stopped, or it would start the DAW after
+ *     this Stop;
+ *   - an engine that rolls while the DAW does not (it was started before the mirror connected) is stopped before the
+ *     DAW takes over the transport;
+ *   - an engine that rolls BECAUSE the DAW does is left alone: the mirror's Stop stops the DAW within a frame and the
+ *     desktop's report stops the engine. A second Stop through the engine would reach the DAW late and stop a Play
+ *     pressed in between. */
+export function cloudStopPlan({reading=false,attempt=false,playing=false,previewing=false,dawPlaying=false}={}){
+ const pendingPlay=!!(reading||attempt),alone=!!previewing||(!!playing&&!dawPlaying);
+ return{cancel:pendingPlay||alone,stopEngine:!!attempt||alone};
+}
+
+/** A press on the Playlist grid (not the ruler). It places the page's edit cursor; this says whether it also moves
+ *  playback. FL Studio's playhead moves from the ruler only, so while FL is mirrored a press on a clip (the start of
+ *  a move, a resize or a selection) never seeks FL; a press on an empty cell still places the song position, as the
+ *  cloud engine's stopped cursor does. Without a mirror the cloud rule is unchanged. */
+export function playlistPressSeeks({mirrored=false,onClip=false,clockUnknown=false,enginePlaying=false}={}){
+ if(mirrored)return !onClip;
+ return !clockUnknown&&!enginePlaying;
+}
+
 export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjectId=()=>'',anchor=null,document:doc=globalThis.document,dialog,decorate=null,toast=()=>{},
  isFlRoomLive=()=>false,onFollowChange=()=>{},cloudPlayPending=()=>false,cancelCloudPlay=()=>false,trace=null,setStatus=()=>{},onPosition=()=>{},applyFollow=()=>{},playlistElement=null,recordButton=null,createController=options=>new MirrorController(options),viewId='vegetable-studio',log=(...args)=>console.warn('[daw-mirror]',...args)}={}){
  const room=host?.dawRoom;
@@ -34,7 +61,7 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
  const chip=doc?.createElement?.('span'),followButton=doc?.createElement?.('button');
  if(chip&&anchor?.parentNode){
   chip.className='mirror-chip';chip.setAttribute('role','status');chip.setAttribute('aria-live','polite');
-  chip.style.cssText='display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;margin-right:8px;border-radius:11px;font:600 11px/1 inherit;white-space:nowrap;background:rgba(0,0,0,.28);color:#c9d3cf;align-self:center';
+  chip.style.cssText='display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;margin-right:8px;border-radius:11px;font:600 11px/1 inherit;white-space:nowrap;background:rgba(0,0,0,.28);color:#c9d3cf;align-self:center;max-width:220px;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto';
   followButton.type='button';followButton.className='mirror-follow tool-square';followButton.textContent='Follow';followButton.hidden=true;
   followButton.onclick=()=>{follow.toggle();if(follow.enabled&&controller?.layout)applyLayout(controller.layout);};
   anchor.parentNode.insertBefore(chip,anchor);anchor.parentNode.insertBefore(followButton,anchor);
@@ -123,6 +150,12 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
   if(channel&&roomDawFor(project)==='fl')return null;
   return controller.noteChannel??null;
  }
+ /** The FL channel whose window a rack row opens: its `fl-channel` binding (as live notes use), else its saved FL
+  *  reference. */
+ function pluginChannel(channel){
+  if(channel?.binding?.kind==='fl-channel'&&Number.isSafeInteger(channel.binding.channel))return channel.binding.channel;
+  return flChannelIndex(channel,getProject()?.patterns);
+ }
  syncProject();
  return {
   syncProject,follow,repaint:paint,
@@ -138,16 +171,44 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
    return target?controller.noteVoice(target.channel,pitch,velocity,target.name):null;
   },
   /** Clicking an FL channel while mirroring opens its plug-in window in FL (streamed back as video). */
-  openPlugin(channel){if(!controller?.canOpenWindows)return false;const index=flChannelIndex(channel,getProject()?.patterns);return Number.isSafeInteger(index)&&controller.openPlugin(index);},
+  openPlugin(channel){if(!controller?.canOpenWindows)return false;const index=pluginChannel(channel);return Number.isSafeInteger(index)&&controller.openPlugin(index);},
   /** Opens a mixer effect's window in FL (mixer track 0 = Master; slot as FL numbers it), streamed back as video. */
   openEffect(mixerTrack,slot){return !!controller?.canOpenWindows&&controller.openEffect(mixerTrack,slot);},
+  /** Why FL's own window cannot be opened for this FL channel (or, without one, for a mixer effect): a sentence for
+   *  the person, or null when it can. Null too when nothing is mirrored, so the page falls back as before. `always`
+   *  (the effect menu, which has no fallback) also explains the unmirrored case. It is traced as `mirror-open-refused`. */
+  pluginRefusal(channel,{always=false}={}){
+   if(!controller?.connected&&!always)return null;
+   let refusal=controller?controller.windowRefusal():{code:'not-connected',message:'The plug-in window opens when FL Studio is mirrored in this session.'};
+   // A row with no FL channel behind it (a cloud sample or instrument) keeps its own editor.
+   if(channel!==undefined&&!Number.isSafeInteger(pluginChannel(channel)))return null;
+   if(!refusal)refusal={code:'send-failed',message:'FL Studio lost the connection. Try again when it reconnects.'};
+   if(typeof trace==='function')try{trace('mirror-open-refused',{code:refusal.code,caps:controller?.hello?.caps??null});}catch{}
+   return refusal.message;
+  },
   /** Stop while mirroring. A cloud Play begun before the mirror connected (the page was still on Mozart) may be
    *  starting or rolling: Freestyle relays the engine's transport to the DAW, so letting it finish would start the
    *  DAW after this Stop. It is cancelled first; Stop then goes to the DAW. */
   stopPlayback(){
    if(!controller?.connected)return false;
-   try{cancelCloudPlay('stop');}catch(error){log('cloud play cancel failed',error);}
+   // Read before the send: afterwards the DAW counts as stopped. A second Stop soon after the first finds the engine
+   // still rolling (it has not heard of the first yet): it follows the DAW then too, and is not stopped through the
+   // cloud, which would reach the DAW late and stop a Play pressed in between.
+   const dawPlaying=!!controller.requestedPlaying||!!controller.stopJustSent;
+   try{cancelCloudPlay('stop',{dawPlaying});}catch(error){log('cloud play cancel failed',error);}
    return controller.transport('stop');
+  },
+  /** Song/Pattern while mirroring. A rolling DAW is stopped first (over the mirror), then `sendMode()` publishes the
+   *  mode: when the DAW reports it stopped, or STOP_REQUEST_MS after the Stop at the latest. A DAW that is not
+   *  rolling gets the mode at once. False (and nothing sent) when the Stop cannot be sent or a take is recording. */
+  switchMode(sendMode){
+   if(!controller?.connected||controller.recording)return false;
+   const dawPlaying=!!controller.requestedPlaying;
+   try{cancelCloudPlay('mode',{dawPlaying:dawPlaying||!!controller.stopJustSent});}catch(error){log('cloud play cancel failed',error);}
+   if(dawPlaying&&!controller.transport('stop'))return false;
+   const send=why=>{try{sendMode(why);}catch(error){log('mode send failed',error);}};
+   if(typeof controller.afterStop==='function')controller.afterStop(send);else send('stopped');
+   return true;
   },
   /** Play/Stop toggle while mirroring. A second press while that earlier cloud Play is still starting cancels it
    *  (as it does without a mirror) and stops the DAW if it already rolls; it never starts a second playback. */

@@ -241,6 +241,10 @@ body > .status-bar{flex:0 0 auto;}
  header.toolbar{height:auto;}
  header.toolbar .top-row,header.toolbar .second-row{height:auto;min-height:40px;flex-wrap:wrap;row-gap:3px;overflow:visible;}
  header.toolbar .top-row > .brand-title{display:none;}
+ /* The second row gains the mirror chip, Follow and Join call a few seconds after load. With the engine label on
+    it too the row wrapped at these widths and pushed the whole desktop down ~20 px under the pointer. The chip
+    names the engine already ("Mozart engine" / "Hearing ... FL Studio"), so the label goes, as it does at 1100 px. */
+ header.toolbar .second-row > .session-status{display:none;}
 
 
 }

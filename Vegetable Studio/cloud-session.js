@@ -1203,7 +1203,8 @@ export class CloudSession extends EventTarget {
       return this.action(name,args,{refresh:false,confirmedDestructive:confirmed,expectedContext,...requestOptions,
         ...(placementWrite?{ifMatch:JSON.stringify(placementRevision),idempotencyKey:requestOptions.idempotencyKey||uid()}:{}),
         ...(chained?{ifMatch:JSON.stringify(placementRevision)}:{}),
-        ...(studioApi?{onTimelineRevision:revision=>{placementRevision=revision;}}:{})}).then(result=>{writes.push({name,args,result});return result;});
+        // A receipt that names no timeline revision (the tempo write) leaves the held one as it is.
+        ...(studioApi?{onTimelineRevision:revision=>{if(revision!==undefined)placementRevision=revision;}}:{})}).then(result=>{writes.push({name,args,result});return result;});
     };
     // Acknowledged writes of this batch, used to project an in-place edit
     // without a full read while newer local edits are already queued.
@@ -1221,10 +1222,28 @@ export class CloudSession extends EventTarget {
       }
     };
     const changed=(a,b)=>JSON.stringify(a)!==JSON.stringify(b),idMap={};
+    // After a tempo write (`tempoRead`: the project as saved after it). A clip this edit left on its beats differs
+    // from the base only because its milliseconds follow the tempo. It is written only when the saved clip still
+    // holds the old milliseconds; when Freestyle moved it with the tempo, or somebody changed it meanwhile, it is
+    // left as saved.
+    let tempoRead=null;
+    const tempoAlreadySaved=(old,dto,beforeDto,wholeMs)=>{
+      if(!tempoRead||!old.cloudId)return false;
+      if(changed(wholeMs(serializeCloudPlacement(old,{...previous,bpm:next.bpm},idMap)),dto))return false;
+      const saved=tempoRead.clips.find(clip=>clip.cloudId===old.cloudId);
+      return !saved||changed(wholeMs(serializeCloudPlacement(saved,tempoRead)),beforeDto);
+    };
     const trackDeletion=removals.length?{projectId:expectedContext.projectId,trackIds:removals.map(removal=>removal.id),receipts:[],status:'prepared',canonicalConfirmed:false}:null;let deletionAttempted=false,deletionRefreshStarted=false;
     try {
       checkEditScope();if(next.title!==previous.title){if(studioApi&&this.projectedRevision!==undefined)await unproject();await this.call('rename_project',{project_id:expectedContext.projectId,title:next.title});checkEditScope();}
-      if(next.bpm!==previous.bpm){await run('set_project_tempo',{bpm:Number(next.bpm)});this.transportBpm=Number(next.bpm);}
+      if(next.bpm!==previous.bpm){
+        await run('set_project_tempo',{bpm:Number(next.bpm)});this.transportBpm=Number(next.bpm);
+        // The tempo receipt names no timeline revision, and Freestyle may already have moved every clip to its beat
+        // at the new tempo (it does for FL-shaped projects). Read once: the clips below are compared with what is
+        // saved now, and a write that is still needed carries the revision of this read. Without it every clip of
+        // the project was written again with no revision, which the save refused ("Not saved" on every tempo edit).
+        if(studioApi){checkEditScope();await this.refresh();checkEditScope();const fresh=this.project,revision=timelineRevisionValue(fresh?.cloud?.rawProject?.timelineRevision);if(fresh&&revision!==undefined){tempoRead=fresh;placementRevision=revision;}}
+      }
       // Model.loop is observed transport state, not an authored project field.
       // Intentional loop edits use the dedicated scoped loop-region controls.
       const timelineIds=previous.cloud.timelineLaneIds || [];
@@ -1317,7 +1336,7 @@ export class CloudSession extends EventTarget {
           if(batchOps){batchOps.push(createPlacementOp(placement));batchCreated.push(clip.id);continue;}
           const made=body(await run('create_pattern_placement',{placement})),ids=[made?.placement?.id,made?.placementId,made?.placement_id,made?.id].filter(value=>typeof value==='string'&&value.length);if(ids.length&&new Set(ids).size===1){this.lastApplyIdMap.placements[clip.id]=ids[0];emit(this,'placement-created',{...expectedContext,localId:clip.id,placementId:ids[0]});}
         }
-        else {const beforeDto=wholeMs(serializeCloudPlacement(old,previous));if(changed(beforeDto,dto)){
+        else {const beforeDto=wholeMs(serializeCloudPlacement(old,previous));if(changed(beforeDto,dto)&&!tempoAlreadySaved(old,dto,beforeDto,wholeMs)){
           // displayOrder is declared on updatePatternPlacement / batch update ops
           // (omitted = unchanged); only the legacy native action omits it. A read
           // that did not carry the stored order never sends a guessed 0.
@@ -1336,7 +1355,7 @@ export class CloudSession extends EventTarget {
         try{
           checkEditScope();
           if(placementRevision===undefined)throw Object.assign(new Error('Read a fresh saved timeline revision before continuing placement edits; the previous write will not be repeated.'),{dispatched:false});
-          sent=await this.applyPlacementBatch(batchOps,{expectedContext,ifMatch:JSON.stringify(placementRevision),onTimelineRevision:revision=>{placementRevision=revision;}});
+          sent=await this.applyPlacementBatch(batchOps,{expectedContext,ifMatch:JSON.stringify(placementRevision),onTimelineRevision:revision=>{if(revision!==undefined)placementRevision=revision;}});
         }catch(error){
           // Only a proven-missing route falls back; anything else (412, 400
           // invalid_op, uncertain) is the batch's answer and is not replayed.

@@ -131,11 +131,18 @@ export class DawMirror{
   this.retryTimer=this.set(()=>{this.retryTimer=null;if(!this.connected)this.want({retry:true});},WANT_RETRY_MS);
   return session;
  }
- /** `ready` from the streamer (its user just allowed this person): ask again now. It names our last `want`
-  *  session in `r` (or none, when the desktop no longer holds one); a `ready` for an older `want` is stale. */
+ /** `ready` from the streamer: ask again now.
+  *  - With `r` it names our last `want` (its user just allowed this person); one for an older `want` is stale, and
+  *    a session that is connected or already answering an offer goes on.
+  *  - Without `r` the desktop holds no session of ours at all: it refused and forgot the `want`, it closed a
+  *    connection that stayed down (`bye`, then `ready`), or it rejoined the room. Whatever this page still holds is
+  *    dead on the other side, also when its peer connection has not noticed yet: tear it down and send a fresh
+  *    `want` (the 2026-12-15 protocol). */
  ready(from,m){
-  if(from!==this.target||this.connected)return false;
-  if(m.r!=null&&m.r!==this.lastWant)return false;
+  if(from!==this.target)return false;
+  if(m.r==null){this.want();return true;}
+  if(this.connected)return false;
+  if(m.r!==this.lastWant)return false;
   // An offer for the current `want` is already being answered: that session goes on.
   if(this.session&&(this.session.pc||this.session.remote!=null))return false;
   this.want();return true;

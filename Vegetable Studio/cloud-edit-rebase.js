@@ -149,3 +149,48 @@ export function rebaseProjectedSamplerEdit(base,next,fresh){
  else for(const notes of Object.values(saved.notes)){const index=notes.indexOf(note);if(index>=0)notes.splice(index,1);}
  return rebased;
 }
+
+/** A Channel Rack step edit refused with 412 because the saved pattern moved under it.
+ *
+ * With FL Studio in the room a step click goes two ways: as a room op (`ch/<c>/g/<p>`), which Freestyle's bridge
+ * writes into the saved pattern itself, and as this page's pattern save. The bridge's write moves the timeline, so
+ * the save was refused; the saved pattern row then differs from the one the edit started from (it already holds
+ * the step), `editTargetsUnchanged` says "changed elsewhere", and the page rolled a step back that was saved and
+ * told FL to undo it (QA run 2026-12-20: three false "Not saved" toasts in seven clicks).
+ *
+ * When the edit is nothing but step cells (on, off or velocity) of patterns that still exist, those cells are put
+ * onto a clone of the fresh project: every other change in it stays. A fresh project that already holds them is
+ * returned unchanged, so the retry writes nothing and the edit counts as saved. Anything else returns null (no
+ * retry): another kind of edit, a pattern or channel the fresh project no longer has, or no step change at all. */
+export function rebaseRackStepEdit(base,next,fresh){
+ if(!object(base)||!object(next)||!object(fresh)||!base.id||base.id!==next.id||base.id!==fresh.id)return null;
+ const other=({patterns,selectedPattern,cloud,...rest})=>rest;
+ if(!Array.isArray(base.patterns)||!Array.isArray(next.patterns)||!Array.isArray(fresh.patterns)||base.patterns.length!==next.patterns.length||!same(other(base),other(next)))return null;
+ // The Piano roll shows rack steps as temporary notes that follow `steps`; only hand-drawn notes must be unchanged.
+ const drawn=notes=>Object.fromEntries(Object.entries(notes||{}).map(([channel,list])=>[channel,(Array.isArray(list)?list:[]).filter(note=>!isStepPianoNote(note))]));
+ const header=({steps,notes,cloudStepPiano,...rest})=>({...rest,notes:drawn(notes)});
+ const cells=[];
+ for(const [index,before] of base.patterns.entries()){
+  const after=next.patterns[index];
+  if(!object(before)||!object(after)||before.id!==after.id||!same(header(before),header(after)))return null;
+  const from=object(before.steps)?before.steps:{},to=object(after.steps)?after.steps:{};
+  if(!same(Object.keys(from).sort(),Object.keys(to).sort()))return null;
+  for(const channel of Object.keys(to)){
+   const a=Array.isArray(from[channel])?from[channel]:[],b=Array.isArray(to[channel])?to[channel]:[];
+   for(let step=0;step<Math.max(a.length,b.length);step++){
+    const was=a[step]??false,now=b[step]??false;
+    if(!same(was,now))cells.push({pattern:before.id,cloudId:before.cloudId,channel,step,value:now});
+   }
+  }
+ }
+ if(!cells.length)return null;
+ const rebased=clone(fresh);
+ for(const cell of cells){
+  const saved=rebased.patterns.find(row=>row.id===cell.pattern);
+  if(!saved||saved.cloudId!==cell.cloudId||!object(saved.steps)||!Array.isArray(saved.steps[cell.channel]))return null;
+  const row=saved.steps[cell.channel];
+  while(row.length<cell.step)row.push(false);
+  row[cell.step]=clone(cell.value);
+ }
+ return rebased;
+}

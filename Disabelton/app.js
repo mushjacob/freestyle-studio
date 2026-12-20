@@ -3566,7 +3566,7 @@ function updateTick(t){
  if(t?.mirror)liveSet?.tick(t);
  renderMetronome();updateSongPlayingFeedback(t);
  const dragging=windows.dragging,unknown=transportClockUnknown(t);
- const button=$('#play');if(engine.playAttempt||button.classList.contains('starting'))paintTransportBusy();if(button.classList.contains('playing')!==!!t.playing){button.classList.toggle('playing',!!t.playing);button.textContent=t.playing?'Ⅱ':'▶';}
+ const button=$('#play');if(engine.playAttempt||button.classList.contains('starting'))paintTransportBusy();/* Mirroring: the button shows this page's own Play or Stop from the press on (mirror-controller.js positionAt). */const lit=t.mirror?!!t.intentPlaying:!!t.playing;if(button.classList.contains('playing')!==lit){button.classList.toggle('playing',lit);button.textContent=lit?'Ⅱ':'▶';}
  button.dataset.transportState=unknown?'unknown':t.playing?'playing':'stopped';if(!engine.playAttempt&&!currentPlayClockRead()&&!modeSwitchPending&&!stopRequest){button.title=unknown?unknownPlaybackTitle:playButtonTitle;button.setAttribute('aria-label',button.title);}
  // Preview playback acknowledgement and its display clock are separate:
  // an unavailable audio-device position must not retain an old song counter.
@@ -3583,7 +3583,7 @@ function updateTick(t){
  $('#song-playhead').style.display=rolling&&mode==='song'?'block':'none';$('#song-playhead').dataset.timelineX=String(beat/4*barWidth);$('#song-playhead').style.transform=`translate3d(${beat/4*barWidth}px,0,0)`;syncPlaylistCursorViewport();
  $('#piano-playhead').style.display=phase.active?'block':'none';if(phase.active)$('#piano-playhead').style.transform=`translate3d(${phase.beat/4*pianoBarWidth}px,0,0)`;
 }
-function renderTransportFrame(at){playheadFrame=null;const tick=liveDaw?.positionAt(at)||engine.positionAt?.(at)||{beat:engine.beat,playing:engine.playing};updateTick(tick);if(tick.playing&&tick.clockAvailable!==false)playheadFrame=requestAnimationFrame(renderTransportFrame);}
+function renderTransportFrame(at){playheadFrame=null;const tick=liveDaw?.positionAt(at)||engine.positionAt?.(at)||{beat:engine.beat,playing:engine.playing};updateTick(tick);if((tick.playing||tick.settling)&&tick.clockAvailable!==false)playheadFrame=requestAnimationFrame(renderTransportFrame);}
 function startTransportFrames(){if(playheadFrame===null)playheadFrame=requestAnimationFrame(renderTransportFrame);}
 // Default primes its sink/receiver on pointer intent over the transport and rack : the first Space/Play is instant.
 document.addEventListener('pointerdown',event=>{if(!liveDaw?.connected&&event.target?.closest?.('#play,#mode,#stop,#rack'))engine.primeTransport?.('pointer-intent');},{passive:true,capture:true});
@@ -4439,6 +4439,8 @@ liveDaw=installLiveDaw({host:liveHost,monitor:engine.monitor,viewId:'disabelton'
  }});
 // Every room op this page sends, with the time since the input that caused it (sync trace, client-diagnostics.js).
 {const sendOps=liveDaw.sendOps.bind(liveDaw);liveDaw.sendOps=ops=>{const sent=sendOps(ops);syncTrace('room-send',()=>({n:ops?.length||0,keys:(ops||[]).map(op=>op?.[0]).slice(0,8),sent}));return sent;};}
+// A Play or Stop sent to the DAW is drawn on the next frame: the button shows the press, not the DAW's older report.
+{const transport=liveDaw.transport.bind(liveDaw);liveDaw.transport=(action,beat)=>{const sent=transport(action,beat);if(action!=='seek')startTransportFrames();return sent;};}
 // Live's tempo follows a drag or the wheel on the tempo field while it moves (abl-shell.js `abl:tempo-live`), at most
 // every 32 ms, last value wins; the field's `change` on release sends the final value. `tempo` is a plain set.
 {const liveTempo=throttleInput(bpm=>{if(liveDaw?.connected&&Number.isFinite(bpm)&&bpm>=20&&bpm<=999&&liveDaw.state().tempo!==bpm)liveDaw.sendOps([['tempo',bpm]]);},32);

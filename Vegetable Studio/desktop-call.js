@@ -256,9 +256,8 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
    b.style.background=call.live(kind)?'#116553':call.enabled(kind)?'#925318':'#424a50';
   }
  }
- // Serialize hardware opens, including the initial permissions request.
- // Each queued operation checks the original toggle token after waiting.
- let preview,opening;
+ // Serialize hardware opens. Each queued operation checks the original toggle token after waiting.
+ let opening;
  function open(operation){
   const result=opening?opening.then(operation,operation):operation();
   opening=result;
@@ -270,83 +269,21 @@ export function installDesktopCall({room,anchor,doc,desktop,toast,activeProject=
   if(!current())throw Error('Cancelled');
   return doc.defaultView.navigator.mediaDevices.getUserMedia(options);
  });
- const capture=(options,current)=>{
-  const kind=Object.keys(options)[0];
-  const request=preview;
-  if(request?.options[kind]&&request.project===activeProject()&&request.session===call.session){
-   // An explicit toggle during the prompt can use that very track.
-   return new Promise((resolve,reject)=>request.waiters.push({kind,current,resolve,reject}));
-  }
-  return openDevice(options,current);
- };
+ const capture=(options,current)=>openDevice(options,current);
  const call=desktopCall({room,eligible,display,remove,notify:paint,capture});
- let prompted=null,checking=null,optedOut=new Set(),disconnected=false,stopped=false;
+ let optedOut=new Set(),disconnected=false,stopped=false;
  // Losing the desktop, changing views and reconnecting the room close
  // the call too. Only a deliberate Leave opts out of muted auto-join.
  function leave(){optedOut.add(activeProject());call.leave();}
  function joinManually(){if(stopped||disconnected||!activeProject())return;optedOut.delete(activeProject());call.join();}
- // Request browser permissions once per visible group project. No microphone
- // or camera data leaves the browser until the corresponding control is on.
- async function permissions(project){
-  const session=call.session;
-  const nav=doc.defaultView?.navigator;
-  if(!nav?.mediaDevices?.getUserMedia)return;
-  async function needs(name){
-   try{return (await nav.permissions.query({name})).state==='prompt';}catch{return true;}
-  }
-  if(checking===session)return;
-  checking=session;
-  const [audio,video]=await Promise.all([needs('microphone'),needs('camera')]);
-  if(checking===session)checking=null;
-  const currentSession=()=>!stopped&&activeProject()===project&&call.session===session&&call.active&&eligible().length>0&&!doc.hidden;
-  if(!currentSession())return;
-  prompted=project;
-  if(!audio&&!video||['audio','video'].some(k=>call.pending(k)||call.enabled(k)))return;
-  const request=preview={options:{audio,video},project,session,waiters:[]};
-  const release=audio?duplex():null;
-  function retryDevice(waiter){
-   const current=()=>waiter.current()&&currentSession();
-   openDevice({[waiter.kind]:true},current).then(result=>{
-    if(current())waiter.resolve(result);
-    else{result.getTracks().forEach(t=>t.stop());waiter.reject(Error('Cancelled'));}
-   },waiter.reject);
-  }
-  try{
-   const devices=await open(async()=>{
-    if(!currentSession())throw Error('Cancelled');
-    return nav.mediaDevices.getUserMedia(request.options);
-   });
-   const available=new Set(devices.getTracks());
-   for(const waiter of request.waiters){
-    if(!currentSession()||!waiter.current()){waiter.reject(Error('Cancelled'));continue;}
-    // A permission preview can end before an explicit device tap is serviced.
-    // Retry only that pending toggle, once, through the serialized capture path.
-    const track=[...available].find(t=>t.kind===waiter.kind&&t.readyState!=='ended');
-    if(!track){retryDevice(waiter);continue;}
-    available.delete(track);waiter.resolve({getTracks:()=>[track]});
-   }
-   for(const t of available)t.stop();
-  }catch(error){
-   // getUserMedia({audio:true,video:true}) fails as a unit. A missing or
-   // busy camera must not discard an explicit Mic tap during the prompt.
-   // Never retry a denial, cancellation, or a prompt without a user tap.
-   const retrySeparate=audio&&video&&['NotFoundError','NotReadableError','OverconstrainedError'].includes(error?.name);
-   let retried=false;
-   for(const waiter of request.waiters){
-    if(!retrySeparate||!waiter.current()||!currentSession()){waiter.reject(error);continue;}
-    retried=true;
-    retryDevice(waiter);
-   }
-   if(!retried&&!stopped&&activeProject()===project&&call.session===session&&call.active)toast('Use Mic or Camera to allow each device separately.');
-  }finally{if(preview===request)preview=null;release?.();}
- }
+ // The page never asks for the microphone or the camera on its own: joining is muted and captures nothing.
+ // The browser's permission prompt appears when the person presses Mic or Camera, for that one device.
  const refresh=()=>{
   if(stopped||disconnected)return;
   const project=activeProject();
   if(!eligible().length)call.leave();
   else if(project&&!optedOut.has(project)&&!doc.hidden){
    if(!call.active)call.join();else call.sync();
-   if(project!==prompted)void permissions(project);
   }else call.sync();
   paint();
  };

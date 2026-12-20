@@ -118,3 +118,56 @@ test('a desktop restart clears the old stream and reconnects with a fresh channe
  log.pc.ondatachannel({channel:{label:'mirror',readyState:'open'}});
  assert.equal(r.mirror.connected,true);assert.equal(r.wants().length,1);
 });
+
+// ---- reconnect (desktop build after 2026-12-20): `bye` + `ready` for a dead connection, a session-less `ready` after a rejoin ----
+async function connected(){
+ const log={},r=rig({peer:fakePeer(log)});await r.mirror.start();
+ const closed=[];r.mirror.on('closed',info=>closed.push(info));
+ r.from({t:'sdp',s:'d1',r:'b1',kind:'offer',sdp:'offer'});await settle();
+ log.pc.ondatachannel({channel:{label:'mirror',readyState:'open'}});
+ assert.equal(r.mirror.connected,true);
+ return {...r,log,closed};
+}
+test('bye from the host tears the connection down; its ready is answered with a fresh want at once',async()=>{
+ const r=await connected();
+ r.from({t:'bye',s:'d1',r:'b1'});
+ assert.equal(r.mirror.connected,false);assert.deepEqual(r.closed,[{wasConnected:true}]);
+ assert.equal(r.mirror.status().state,'fallback');assert.equal(r.log.closed,true);
+ assert.equal(r.sent.filter(m=>m.t==='bye').length,0,'the host said bye: none is sent back');
+ assert.equal(r.wants().length,1,'nothing is asked before the host is ready or the retry is due');
+ r.from({t:'ready',s:'d2'});
+ assert.deepEqual(r.wants().map(m=>m.s),['b1','b2']);assert.equal(r.mirror.status().state,'connecting');
+ // The new offer connects on a fresh peer connection.
+ r.from({t:'sdp',s:'d2',r:'b2',kind:'offer',sdp:'offer'});await settle();
+ r.log.pc.ondatachannel({channel:{label:'mirror',readyState:'open'}});
+ assert.equal(r.mirror.connected,true);
+});
+test('a ready that names the old want after bye also asks again',async()=>{
+ const r=await connected();
+ r.from({t:'bye',s:'d1',r:'b1'});
+ r.from({t:'ready',s:'d2',r:'b1'});
+ assert.deepEqual(r.wants().map(m=>m.s),['b1','b2']);
+});
+test('a session-less ready is answered with a fresh want even while this page still believes it is connected',async()=>{
+ // The desktop rejoined the room and holds no session; this page's peer connection has not noticed the loss yet.
+ const r=await connected();
+ r.from({t:'ready',s:'d9'});
+ assert.deepEqual(r.closed,[{wasConnected:true}]);assert.equal(r.mirror.connected,false);
+ assert.deepEqual(r.sent.filter(m=>m.t==='bye').map(m=>m.s),['b1'],'the old session is closed on both sides');
+ assert.deepEqual(r.wants().map(m=>m.s),['b1','b2']);assert.equal(r.mirror.status().state,'connecting');
+});
+test('a session-less ready also restarts a want whose offer is being answered; one that names a want does not',async()=>{
+ const log={},r=rig({peer:fakePeer(log)});await r.mirror.start();
+ r.from({t:'sdp',s:'d1',r:'b1',kind:'offer',sdp:'offer'});await settle();
+ assert.equal(r.mirror.connected,false);
+ r.from({t:'ready',s:'d1',r:'b1'});
+ assert.equal(r.wants().length,1,'the session being answered goes on');
+ r.from({t:'ready',s:'d2'});
+ assert.deepEqual(r.wants().map(m=>m.s),['b1','b2']);
+});
+test('ready from anybody but the elected streamer is ignored, and a connected session ignores a ready that names a want',async()=>{
+ const r=await connected();
+ r.from({t:'ready',s:'z1'},'mac-2');
+ r.from({t:'ready',s:'d1',r:'b1'});
+ assert.equal(r.mirror.connected,true);assert.equal(r.wants().length,1);
+});

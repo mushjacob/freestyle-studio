@@ -148,7 +148,7 @@
 #mixer .effect-slot {height:20.5px;min-height:20.5px;}
 
 /* Retain the complete real controls on shorter displays as the Mixer compacts. */
-@media (max-height:800px) {
+@media (max-height:900px) {
  #mixer .mixer-strip {grid-template-rows:17px 91px 14px 32px 134px 18px 18px;}
  #mixer .strip-name,#mixer .mixer-strip .meter {height:87px;}
  #mixer .mixer-strip::before {top:122px;height:184px;}
@@ -207,7 +207,7 @@
 /* Eighth row: FL's routing arrow / cable row under every insert. */
 #mixer .mixer-strip {grid-template-rows:17px 101px 14px 32px 158px 18px 18px 22px;min-width:42px;width:42px;}
 #mixer .mixer-strip.master {width:47px;min-width:47px;}
-@media (max-height:800px) {#mixer .mixer-strip {grid-template-rows:17px 91px 14px 32px 134px 18px 18px 20px;}}
+@media (max-height:900px) {#mixer .mixer-strip {grid-template-rows:17px 91px 14px 32px 134px 18px 18px 20px;}}
 /* Condensed bold names, tighter tracking (FL's insert labels). */
 /* QA round 32 (sampled from FL 2026's own mixer window): names are a thin muted grey
    (#7c8082) and only the selected insert's name is light (#c7c9ca); header cells are
@@ -322,7 +322,7 @@
 #mixer .mixer-eq-slot {position:absolute;left:9px;top:0;bottom:0;width:4px;background:#50595e;box-shadow:inset 0 0 0 1px #3e474c;pointer-events:none;}
 #mixer .mixer-eq-level {position:absolute;left:10px;width:2px;top:min(var(--mid),var(--c));height:max(calc(var(--c) - var(--mid)),calc(var(--mid) - var(--c)));background:#febd5d;pointer-events:none;}
 /* Short windows: a shorter Equalizer, so the slots keep room (same layout, 84 px travel). */
-@media (max-height:800px) {#mixer .mixer-eq {--eqh:84px;padding-top:6px;}}
+@media (max-height:900px) {#mixer .mixer-eq {--eqh:84px;padding-top:6px;}}
 /* Metal cap: grey body, light trapezoid top, dark grip slit, dark-to-light concave bottom. */
 #mixer .mixer-eq-cap {position:absolute;left:4px;top:calc(var(--c) - 9px);width:14px;height:18px;box-sizing:border-box;border:.5px solid #2b3135;border-radius:2.5px;
  background:linear-gradient(#141617,#141617) 50% 8.25px/6px 1.25px no-repeat,linear-gradient(#83898e,#83898e) 50% 9.5px/6px .75px no-repeat,linear-gradient(90deg,#4f565b,#646b71 18%,#6b7278 50%,#646b71 82%,#4f565b);
@@ -390,7 +390,7 @@
 
 /* Mixer sends: FL's route arrow under every other insert (ninth row) with the send level knob and pre/post tap when routed. */
 #mixer .mixer-strip {grid-template-rows:17px 101px 14px 32px 158px 18px 18px 22px 46px;}
-@media (max-height:800px) {#mixer .mixer-strip {grid-template-rows:17px 91px 14px 32px 134px 18px 18px 20px 46px;}}
+@media (max-height:900px) {#mixer .mixer-strip {grid-template-rows:17px 91px 14px 32px 134px 18px 18px 20px 46px;}}
 #mixer .strip-send {grid-row:9;grid-column:1 / -1;width:100%;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:2px;min-width:0;}
 #mixer .strip-send[hidden] {display:none;}
 #mixer .strip-send button.send-route {width:22px;height:15px;padding:0;border:1px solid #20333e;border-radius:3px;background:#354e5c;color:#9eafb4;font:9px/1 Arial,sans-serif;cursor:pointer;}
@@ -402,3 +402,11 @@
 #mixer .strip-send button.send-tap:disabled {opacity:.4;cursor:default;}
 #mixer .strip-send input.send-level[hidden],#mixer .strip-send output[hidden],#mixer .strip-send button.send-tap[hidden] {display:none;}
 #mixer .strip-send output.send-level-text {position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);}
+
+/* An effect's on/off this page asked for and the live room has not confirmed yet (fl-live-ui.js): the lamp is dimmed
+   until the echo, then shows the room's value. */
+#mixer .effect-slot-loaded > button.effect-slot-led[data-pending]::after {opacity:.45;}
+
+/* The compact strip (fader 134 px, Mute and Solo ending 324 px down) now starts at 900 px of viewport height, not
+   800: between the two the docked Mixer was shorter than the full strip and Solo, the row under Mute, was cut off
+   (seen at 1237x868). */

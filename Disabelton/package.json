@@ -5,6 +5,6 @@
   "type": "module",
   "scripts": {
     "start": "python3 server.py",
-    "test": "node --test midi.test.mjs live-daw.test.mjs abl-launch-queue.test.mjs abl-live-wave.test.mjs live-input-throttle.test.mjs"
+    "test": "node --test midi.test.mjs live-daw.test.mjs abl-launch-queue.test.mjs abl-live-wave.test.mjs live-input-throttle.test.mjs daw-mirror-consent.test.mjs desktop-call-permissions.test.mjs"
   }
 }
