@@ -4,6 +4,7 @@ import {bindRoomRack} from './fl-rack-room.js';
 import './freestyle-standalone-host.js';
 import {buildHistoryRows,historyTitle,stepsToTarget} from './history-panel.js';
 import {syncProjectStepPiano,projectStepPiano,isStepPianoNote} from './step-piano.js';
+import {pyRound,flNoteKeyId,flNoteValue} from './fl-live-notes.js';
 import {STUDIO_VIEWS,activeStudioView,embeddedInFreestyle,openFreestyleMozart,openFreestyleShare,hostCan,importFreestyleYouTube,switchStudioView} from './freestyle-host-actions.js';
 import {rackZipKey,parseZipped,serializeZipped,zipRows,unzipAll} from './rack-zip.js';
 import {stepPitchColumns,barFraction,pitchFromY,setStepPitch} from './rack-keyboard-editor.js';
@@ -343,7 +344,7 @@ function changed(render=true,onAccepted){
  }
  if(render)renderAll();else renderSummary();
 }
-function edit(fn,render=true,onAccepted){if(workspaceBusy()){clientLog('edit-refused',{blockers:cloudBlockerReasons().map(reason=>({reason,forMs:Math.round(performance.now()-(cloudBlockerSince.get(reason)??performance.now()))}))});toast('Wait for the cloud operation to finish.');return false;}if(rackClipboardBusy){toast('Wait for the Channel Rack clipboard operation to finish.');return false;}if(rackGraph?.writing&&!rackGraphLocalCommit){toast('Wait for the step velocity edit to finish.');return false;}if(rangeBusy()){toast('Wait for the current audio range request to finish.');return false;}if(sliceBusy()){toast('Wait for the cloud pattern slice to finish.');return false;}if(cloudLibrary?.writeBusy){toast('Wait for the cloud library operation to finish.');return false;}if(engine.editBlocked){toast('Waiting for Freestyle to finish the previous edit…');return false;}if(!engine.ready){openCloudPanel().catch(fail);return false;}activePlaylistCancel?.();activePianoCancel?.();if(!rackEditKeepsGesture)activeRackCancel?.();checkpoint();const lengthsBefore=patternLengthsNow();fn();rackViewCache=null;/* edits mutate `project` in place: the identity-keyed rack view must be rebuilt */changed(render,onAccepted);followPatternLengths(lengthsBefore);return true;}
+function edit(fn,render=true,onAccepted){if(workspaceBusy()){clientLog('edit-refused',{blockers:cloudBlockerReasons().map(reason=>({reason,forMs:Math.round(performance.now()-(cloudBlockerSince.get(reason)??performance.now()))}))});toast('Wait for the cloud operation to finish.');return false;}if(rackClipboardBusy){toast('Wait for the Channel Rack clipboard operation to finish.');return false;}if(rackGraph?.writing&&!rackGraphLocalCommit){toast('Wait for the step velocity edit to finish.');return false;}if(rangeBusy()){toast('Wait for the current audio range request to finish.');return false;}if(sliceBusy()){toast('Wait for the cloud pattern slice to finish.');return false;}if(cloudLibrary?.writeBusy){toast('Wait for the cloud library operation to finish.');return false;}if(engine.editBlocked){toast('Waiting for Freestyle to finish the previous edit…');return false;}if(!engine.ready){openCloudPanel().catch(fail);return false;}activePlaylistCancel?.();activePianoCancel?.();if(!rackEditKeepsGesture)activeRackCancel?.();checkpoint();const lengthsBefore=patternLengthsNow(),notesBefore=flNotesSnapshot(),clipsBefore=flClipsSnapshot();fn();rackViewCache=null;/* edits mutate `project` in place: the identity-keyed rack view must be rebuilt */changed(render,onAccepted);followPatternLengths(lengthsBefore);try{publishPianoNotes(notesBefore);publishClipMoves(clipsBefore);}catch(error){clientLog('fl-notes-live-failed',{error:String(error?.message||error).slice(0,160)});}return true;}
 // Round 12: the rack's own step saves (source registration, queued-click
 // replay) must not cancel the click the user is holding; it commits per cell
 // against the rows it started on and queues behind them.
@@ -5175,6 +5176,97 @@ function flQueueDeletedPatterns(){if(flPatternDeleteTimer==null)flPatternDeleteT
 /** A step row another member set in the room (`ch/<c>/g/<pattern>`) is drawn at once on the selected pattern. The
  * saved read flScoreFollow asks for still follows and replaces it; before this the rack waited for that read
  * (stage 2026-12-21: FL step click -> browser 1.9-2.3 s, of which the room op took 0.6 s). Nothing is saved here. */
+// Piano notes reach FL Studio as room ops at once (`pn/<P>/<C>/<id>`), like steps, instead of waiting for the
+// saved pattern to reach the room (~1.4 s). The key and value are the ones the saved note gets in the room, so
+// the save changes nothing there afterwards.
+function flNotesSnapshot(){
+ if(!flRoomActive())return null;const selected=pattern();if(!selected?.notes)return null;
+ return {pattern:selected,notes:{...selected.notes}};
+}
+const liveNoteWrites=new Map();
+function publishPianoNotes(before){
+ if(!before||!flRoomActive()||!flLive.room.canSend)return;
+ const selected=before.pattern;if(selected!==pattern())return;
+ const number=flPatternNumber(selected.cloudRaw??{id:selected.cloudId??selected.id},project.cloud?.rawProject);
+ if(!Number.isSafeInteger(number)||number<1||number>9999)return;
+ const state=flLive.state();if(state['pat/'+number+'/del']===1)return;
+ const ppq=flRoomPpq(state),speaks=Object.keys(state).some(key=>key.startsWith('pn/')),ops=[];
+ const ids=new Set([...Object.keys(before.notes),...Object.keys(selected.notes||{})]);
+ for(const id of ids){
+  const prior=before.notes[id]||[],next=selected.notes?.[id]||[];if(prior===next)continue;
+  const c=project.channels.find(item=>item.id===id&&item.patternSource&&String(item.patternId)===String(selected.id));
+  const index=c?flChannelNumber(c):null;if(index===null)continue;
+  // A sample row FL Studio steps (its grid) gets notes from Freestyle only once the room speaks notes.
+  if(c.cloudSource?.kind==='sample'&&!speaks&&typeof state['ch/'+index+'/g/'+number]==='string')continue;
+  const values=list=>{const out=new Map();for(const note of list){if(isStepPianoNote(note))continue;const keyId=flNoteKeyId(note.cloudRaw?.id??note.id),value=keyId&&flNoteValue(note,ppq);if(value)out.set('pn/'+number+'/'+index+'/'+keyId,value);}return out;};
+  const was=values(prior),now=values(next);
+  for(const [key,value] of now){const current=state[key];if(!current||JSON.stringify(current)!==JSON.stringify(value))ops.push([key,value]);}
+  for(const key of was.keys())if(!now.has(key)&&state[key]!=null)ops.push([key,null]);
+ }
+ if(!ops.length)return;
+ const pid=engine.projectId,seq=engine.editSeq,base=new Map(ops.map(([key])=>[key,state[key]??null]));
+ try{flLive.send(ops);}catch(error){clientLog('fl-notes-live-failed',{code:error?.code??null});return;}
+ for(const [key,value] of ops)liveNoteWrites.set(key,value);
+ clientLog('fl-notes-live',{ops:ops.length,number});
+ // The save was refused: put back what the room held, while our value is still the room's.
+ Promise.resolve(engine.whenSaved?.(seq)).then(saved=>{
+  const current=flLive.state(),undo=[];
+  for(const [key,value] of ops){if(liveNoteWrites.get(key)===value)liveNoteWrites.delete(key);if(saved===false&&pid===engine.projectId&&JSON.stringify(current[key]??null)===JSON.stringify(value))undo.push([key,base.get(key)]);}
+  if(undo.length&&flRoomActive())flLive.send(undo);
+ }).catch(()=>{});
+}
+// A pattern clip moved along its Playlist track reaches FL Studio as its room op at once (`pl/<T>/<id>` with the
+// new start), as Freestyle would send it after the save; other clip edits still go through the save.
+function flClipsSnapshot(){
+ if(!flRoomActive()||!Array.isArray(project?.clips))return null;
+ return new Map(project.clips.map(clip=>[clip.id,{start:clip.start,length:clip.length,track:clip.track,patternId:clip.patternId,cloudId:clip.cloudId}]));
+}
+function publishClipMoves(before){
+ if(!before||!flRoomActive()||!flLive.room.canSend)return;
+ const state=flLive.state(),ppq=flRoomPpq(state),ops=[],used=new Set();
+ for(const clip of project.clips||[]){
+  const was=before.get(clip.id);if(!was||was.start===clip.start||was.length!==clip.length||was.track!==clip.track||String(was.patternId)!==String(clip.patternId))continue;
+  const target=project.patterns.find(p=>String(p.id)===String(clip.patternId));if(!target)continue;
+  const number=flPatternNumber(target.cloudRaw??{id:target.cloudId??target.id},project.cloud?.rawProject);if(!Number.isSafeInteger(number))continue;
+  const oldTick=Number(was.start)*ppq;
+  let key=was.cloudId?Object.keys(state).find(k=>/^pl\/\d+\/s-/.test(k)&&k.endsWith('/s-'+was.cloudId)):null;
+  if(!key){const found=Object.entries(state).filter(([k,v])=>k.startsWith('pl/')&&!used.has(k)&&v&&typeof v==='object'&&v.p===number&&Math.abs(Number(v.s)-oldTick)<=1);if(found.length===1)key=found[0][0];}
+  const current=key?state[key]:null;if(!current||typeof current!=='object'||current.p!==number)continue;
+  const s=Math.max(0,pyRound(Number(clip.start)*ppq));if(s===current.s)continue;
+  used.add(key);ops.push([key,{...current,s}]);
+ }
+ if(!ops.length)return;
+ try{flLive.send(ops);for(const [key,value] of ops)flClipShadow.set(key,value);clientLog('fl-clips-live',{ops:ops.length});}catch(error){clientLog('fl-clips-live-failed',{code:error?.code??null});}
+}
+// FL Studio moved / resized a pattern clip or renamed a pattern: drawn at once from the room op. The saved read
+// flScoreFollow asks for still follows and replaces it (it used to be the only update, ~2 s after FL's edit).
+const flClipShadow=new Map();
+function flShadowClips(){if(flClipShadow.size||!flLive)return;for(const [key,value] of Object.entries(flLive.state()))if(key.startsWith('pl/')&&value&&typeof value==='object'&&Number.isSafeInteger(value.p))flClipShadow.set(key,value);}
+function flDrawRoomPlaylist(ops){
+ if(!flRoomActive()||!Array.isArray(ops)||!ops.length)return 0;
+ const ppq=flRoomPpq(flLive.state()),numberOf=p=>flPatternNumber(p.cloudRaw??{id:p.cloudId??p.id},project.cloud?.rawProject);
+ let clips=0,names=0;
+ const removed=new Map(ops.filter(([key,value])=>/^pl\/\d+\/[^/]+$/.test(key)&&value==null&&flClipShadow.has(key)).map(([key])=>[key.split('/')[2],flClipShadow.get(key)]));
+ for(const [key,value] of ops){
+  const clip=/^pl\/(\d+)\/([^/]+)$/.exec(String(key)),name=/^pat\/(\d+)\/name$/.exec(String(key));
+  if(clip){
+   if(value==null)continue;
+   if(typeof value!=='object'||!Number.isSafeInteger(value.p)||!Number.isFinite(Number(value.s))){continue;}
+   const old=flClipShadow.get(key)??removed.get(clip[2]);flClipShadow.set(key,value);
+   if(!old||(old.s===value.s&&old.l===value.l&&Number(clip[1])===Number(old.track??clip[1])))continue;
+   const target=project.patterns.find(p=>numberOf(p)===old.p);if(!target)continue;
+   const found=(project.clips||[]).filter(item=>String(item.patternId)===String(target.id)&&Math.abs(item.start*ppq-Number(old.s))<=1);
+   if(found.length!==1)continue;
+   found[0].start=Number(value.s)/ppq;if(Number(value.l)>0)found[0].length=Number(value.l)/ppq;clips++;
+  }else if(name&&typeof value==='string'&&value.trim()){
+   const target=project.patterns.find(p=>numberOf(p)===Number(name[1]));
+   if(target&&target.name!==value){target.name=value.slice(0,255);for(const item of project.clips||[])if(String(item.patternId)===String(target.id))item.name=target.name;names++;}
+  }
+ }
+ for(const [key,value] of ops)if(/^pl\//.test(key)&&value==null)flClipShadow.delete(key);
+ if(clips||names){try{if(names)renderPatterns();renderPlaylist();}catch(error){clientLog('fl-room-playlist-draw-failed',{error:String(error?.message||error).slice(0,160)});}clientLog('fl-room-playlist-drawn',{clips,names});}
+ return clips+names;
+}
 function flDrawRoomSteps(ops){
  if(!flRoomActive()||!Array.isArray(ops)||!ops.length)return 0;
  const selected=pattern();if(!selected||!selected.steps)return 0;
@@ -5196,7 +5288,9 @@ function flDrawRoomSteps(ops){
 }
 try{flLive?.room.onChange(({ops,own,reset,local,refused})=>{
  try{flScoreFollow.room({ops,own,reset,local,refused});}catch{}
- if(!own&&!local&&!refused&&!reset)try{flDrawRoomSteps(ops);}catch{}
+ try{if(reset)flClipShadow.clear();flShadowClips();}catch{}
+ if(!own&&!local&&!refused&&!reset)try{flDrawRoomSteps(ops);flDrawRoomPlaylist(ops);}catch{}
+ else if(own||local)for(const [key,value] of ops||[])if(String(key).startsWith('pl/')){if(value==null)flClipShadow.delete(key);else if(value&&typeof value==='object')flClipShadow.set(key,value);}
  if(reset)liveRackWrites.clear();
  else if(!own)for(const [key] of ops||[])liveRackWrites.delete(key);
  flQueueAudioClips();flQueueDeletedPatterns();
