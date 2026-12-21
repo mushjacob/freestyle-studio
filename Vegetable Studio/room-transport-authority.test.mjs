@@ -52,3 +52,9 @@ test('the standalone room sends this page\'s transport frames when joined, never
  assert.equal(v.sendTransport({kind:'play'}),false);
  assert.equal(vws.sent.some(f=>f.type==='transport'),false);
 });
+
+test('a seek frame keeps the DAW rolling only when it rolls',()=>{
+ assert.deepEqual(roomTransportFrame('seek',{beat:4,playing:true}),{kind:'seek',play:1,pos:384,ppq:96,mode:'song'});
+ assert.equal(roomTransportFrame('seek',{beat:4}).play,0);
+ assert.equal(roomTransportFrame('stop',{playing:true}).play,0);
+});

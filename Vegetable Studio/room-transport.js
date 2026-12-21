@@ -32,10 +32,11 @@ export function transportAuthorityRoom(room){
 }
 /** The frame for this page's Play / Stop / Seek: `mode` 'song' | 'pattern' (FL's loop mode), `beat` in quarter notes
  *  (song position; a pattern plays from its start). */
-export function roomTransportFrame(kind,{mode='song',beat=0}={}){
+export function roomTransportFrame(kind,{mode='song',beat=0,playing=false}={}){
  if(kind!=='play'&&kind!=='stop'&&kind!=='seek')throw new TypeError('kind must be play, stop or seek.');
  const songBeat=Number.isFinite(beat)&&beat>0?beat:0;
- return{kind,play:kind==='play'?1:0,pos:mode==='pattern'?0:Math.round(songBeat*ROOM_TRANSPORT_PPQ),ppq:ROOM_TRANSPORT_PPQ,mode:mode==='pattern'?'pattern':'song'};
+ // A seek keeps the DAW rolling when it rolls (FL moves its song position and plays on).
+ return{kind,play:kind==='play'||kind==='seek'&&playing===true?1:0,pos:mode==='pattern'?0:Math.round(songBeat*ROOM_TRANSPORT_PPQ),ppq:ROOM_TRANSPORT_PPQ,mode:mode==='pattern'?'pattern':'song'};
 }
 
 export class RoomTransportFollower{

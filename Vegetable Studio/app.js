@@ -3261,7 +3261,20 @@ playlistMarkers=new PlaylistMarkerEditor({ruler:$('#timeline-ruler'),viewport:$(
 function markersEditable(){if(!cloudMarkers?.ready){toast('Markers need an open Freestyle project.');return false;}if(cloudMarkers.busy||engine.loading||engine.applying){toast('Wait for the current marker change to finish.');return false;}return true;}
 function seekPlayback(beat){
  const mirror=mirrorUi?.controller;
- if(!mirror?.connected)return engine.seek(beat);
+ if(!mirror?.connected){
+  // FL in the room without the mirror: the room moves FL's song position (stage 2026-12-21: a ruler click moved
+  // only the cloud engine, FL played on where it was). The engine follows the room as it does for Play / Stop.
+  const room=roomTransportAuthority();
+  if(room&&Number.isFinite(beat)&&beat>=0){
+   const playing=!!engine.playAttempt||(roomTransport.roomPlaying??!!engine.playing);
+   if(room.sendTransport(roomTransportFrame('seek',{mode:'song',beat,playing}))){
+    clientLog('room-transport-sent',{kind:'seek',beat:Math.round(beat*1000)/1000,playing});
+    if(mode!=='song')selectPlaybackMode('song');
+    return true;
+   }
+  }
+  return engine.seek(beat);
+ }
  if(engine.loading||!mirror.seekPlaylist(beat))return false;
  if(mode!=='song')selectPlaybackMode('song');
  return true;

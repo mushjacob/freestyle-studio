@@ -5159,8 +5159,31 @@ function flRemoveDeletedPatterns(){
  if(done!==false){for(const pattern of gone)flPatternsRemoved.add(numberOf(pattern));toast(`${gone.map(pattern=>pattern.name).join(', ')} deleted in FL Studio.`);clientLog('fl-pattern-deleted-in-fl',{patterns:gone.length});}
 }
 function flQueueDeletedPatterns(){if(flPatternDeleteTimer==null)flPatternDeleteTimer=setTimeout(()=>{try{flRemoveDeletedPatterns();}catch(error){clientLog('fl-pattern-delete-failed',{error:String(error?.message||error).slice(0,160)});}},600);}
+/** A step row another member set in the room (`ch/<c>/g/<pattern>`) is drawn at once on the selected pattern. The
+ * saved read flScoreFollow asks for still follows and replaces it; before this the rack waited for that read
+ * (stage 2026-12-21: FL step click -> browser 1.9-2.3 s, of which the room op took 0.6 s). Nothing is saved here. */
+function flDrawRoomSteps(ops){
+ if(!flRoomActive()||!Array.isArray(ops)||!ops.length)return 0;
+ const selected=pattern();if(!selected||!selected.steps)return 0;
+ const number=flPatternNumber(selected.cloudRaw??{id:selected.cloudId??selected.id},project.cloud?.rawProject);
+ if(!Number.isSafeInteger(number))return 0;
+ let drawn=0;
+ for(const [key,value] of ops){
+  const match=/^ch\/(\d+)\/g\/(\d+)$/.exec(String(key));if(!match||Number(match[2])!==number)continue;
+  if(value!=null&&(typeof value!=='string'||!/^[01]{0,64}$/.test(value)))continue;
+  const index=Number(match[1]),c=project.channels.find(item=>item.patternSource&&String(item.patternId)===String(selected.id)&&flChannelNumber(item)===index);
+  if(!c||c.cloudSource?.kind!=='sample'||liveRackWrites.has(key))continue;
+  const prior=selected.steps[c.id]||[],length=Math.max(prior.length,16,value?value.length:0);
+  const next=Array.from({length},(_,i)=>(value||'')[i]==='1');
+  if(next.length===prior.length&&next.every((on,i)=>on===!!prior[i]))continue;
+  selected.steps[c.id]=next;drawn++;
+ }
+ if(drawn){try{renderRack();}catch(error){clientLog('fl-room-steps-draw-failed',{error:String(error?.message||error).slice(0,160)});}clientLog('fl-room-steps-drawn',{rows:drawn,number});}
+ return drawn;
+}
 try{flLive?.room.onChange(({ops,own,reset,local,refused})=>{
  try{flScoreFollow.room({ops,own,reset,local,refused});}catch{}
+ if(!own&&!local&&!refused&&!reset)try{flDrawRoomSteps(ops);}catch{}
  if(reset)liveRackWrites.clear();
  else if(!own)for(const [key] of ops||[])liveRackWrites.delete(key);
  flQueueAudioClips();flQueueDeletedPatterns();
