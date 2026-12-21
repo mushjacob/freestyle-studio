@@ -36,6 +36,12 @@ export function transportAuthorityRoom(room){
  const daw=(Array.isArray(peers)?peers:[]).some(peer=>peer&&peer.id!==self&&peer.dawConnected===true&&peer.unsynced!==true&&desktopDawKind(peer.daw)==='fl');
  return daw?room:null;
 }
+/** True when an FL Studio desktop member (synced, DAW connected) is in the room: FL's Pattern mode (`loop` 0)
+ *  only means something then; Ableton / Logic frames with `loop` 0 are song transport. */
+export function roomHasFlMember(room){
+ let peers=[];try{peers=room?.peers?.()||[];}catch{}
+ return (Array.isArray(peers)?peers:[]).some(peer=>peer&&peer.dawConnected===true&&peer.unsynced!==true&&desktopDawKind(peer.daw)==='fl');
+}
 /** The frame for this page's Play / Stop / Seek: `mode` 'song' | 'pattern' (FL's loop mode), `beat` in quarter notes
  *  (song position; a pattern plays from its start). */
 export function roomTransportFrame(kind,{mode='song',beat=0,playing=false}={}){

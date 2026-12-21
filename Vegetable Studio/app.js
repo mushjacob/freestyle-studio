@@ -180,7 +180,7 @@ import {installFlLive} from './fl-live-ui.js';
 import {cacheFlWave} from './fl-live-wave.js';
 import {flSamplerNoteOps,flSamplerRefresh} from './fl-sampler-notes.js';
 import {createFlScoreFollow} from './fl-score-follow.js';
-import {RoomTransportFollower,transportAuthorityRoom,roomTransportFrame} from './room-transport.js';
+import {RoomTransportFollower,transportAuthorityRoom,roomTransportFrame,roomHasFlMember} from './room-transport.js';
 import {installSessionBanner,sessionNotices,roomNoticeText} from './session-notice.js';
 import {patternIdForFlNumber} from './mirror-view-follow.js';
 import {FlSelectionIntent,flPatternInRoom} from './fl-selection-intent.js';
@@ -3920,7 +3920,7 @@ let roomTransportBound=null,roomTransportOff=null;
 function onRoomTransport(frame,meta={}){
  const busy=!!mirrorUi?.drivesPlayhead||!!engine.playAttempt||!!currentPlayClockRead()||!!stopRequest||modeSwitchPending;
  const result=roomTransport.frame(frame,{replay:meta.replay===true,mirrorDrives:busy});
- if(!meta.replay&&!mirrorUi?.controller?.connected&&frame?.loop===0&&(frame.kind==='play'||frame.kind==='stop')){let self=null;try{self=freestyleHost()?.dawRoom?.selfId?.()||null;}catch{}if(frame.from!==self){if(frame.play===1)startRoomPatternAudio('room-play');else stopRoomPatternAudio('room-stop');}}
+ if(!meta.replay&&!mirrorUi?.controller?.connected&&frame?.loop===0&&(frame.kind==='play'||frame.kind==='stop')&&roomHasFlMember(freestyleHost()?.dawRoom)){let self=null;try{self=freestyleHost()?.dawRoom?.selfId?.()||null;}catch{}if(frame.from!==self){if(frame.play===1)startRoomPatternAudio('room-play');else stopRoomPatternAudio('room-stop');}}
  if(!result.changed&&!result.refresh)return;
  clientLog('room-transport',{from:frame?.from??null,kind:frame?.kind??null,play:frame?.play??null,replay:meta.replay===true,shown:result.changed});
  // A read of the engine's clock, so the playhead catches up without waiting for the next poll. Never a command.

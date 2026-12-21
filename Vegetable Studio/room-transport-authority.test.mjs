@@ -62,3 +62,11 @@ test('a seek frame keeps the DAW rolling only when it rolls',()=>{
  assert.equal(roomTransportFrame('seek',{beat:4}).play,0);
  assert.equal(roomTransportFrame('stop',{playing:true}).play,0);
 });
+
+test('FL Pattern mode on a relayed frame only counts with an FL member in the room',async()=>{
+ const {roomHasFlMember}=await import('./room-transport.js');
+ assert.equal(roomHasFlMember(room([{id:'mac-1',daw:'FL Studio',dawConnected:true}])),true);
+ assert.equal(roomHasFlMember(room([{id:'mac-2',daw:'Ableton Live',dawConnected:true}])),false);
+ assert.equal(roomHasFlMember(room([{id:'mac-1',daw:'FL Studio',dawConnected:true,unsynced:true}])),false);
+ assert.equal(roomHasFlMember(null),false);
+});
