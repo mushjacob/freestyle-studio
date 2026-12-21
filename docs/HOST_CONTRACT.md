@@ -63,7 +63,9 @@ host.dawRoom = {
   sendOps(ops),                   // [[key, value|null], ...] -> false when not joined, a viewer, or an op is invalid
   onError(cb),                    // optional: cb({code, message, key, id, reverted}) for a refused write -> unsubscribe
   onTransport(cb),                // optional: cb(frame, {replay}) for every relayed transport frame -> unsubscribe
-  transport()                     // optional: the last transport frame known (or null)
+  transport(),                    // optional: the last transport frame known (or null)
+  sendTransport(frame),           // optional: this page's Play / Stop / Seek to the room -> false when not sent
+  nudgeEngine()                   // optional: this page just sent the engine a transport command itself
 }
 ```
 
@@ -77,8 +79,18 @@ host.dawRoom = {
   at once (about 100 ms) instead of waiting for the engine clock: Vegetable Studio lights its Play button from a
   live `play` / `stop` frame (or a beacon that shows a change) until the engine clock reports the same, at most 3 s
   (`room-transport.js`), and only reads the clock again on a `replay`. A view never answers a frame with a
-  transport command, and the host offers no way to send one. A host without `onTransport` leaves the view on the
-  engine clock (the view checks `typeof dawRoom.onTransport === 'function'`).
+  transport command. A host without `onTransport` leaves the view on the engine clock (the view checks
+  `typeof dawRoom.onTransport === 'function'`).
+- **The room as the transport (optional).** While a desktop DAW member is in the room (`peers()`: `dawConnected`,
+  a desktop DAW, not `unsynced`, not this page) and the DAW mirror is not driving playback, the room is the
+  transport: Play / Stop goes to `sendTransport({kind: "play"|"stop"|"seek", play, pos, ppq, mode})` (`mode`
+  `"song"` | `"pattern"`, FL's loop mode, sent as `loop` 1 | 0; a pattern plays from its start, the selected one
+  is sent as `pat/sel` first) instead of the engine. The DAW and Freestyle's engine both follow the room, so
+  nothing starts twice; the room does not relay the frame back, and the view lights its own button at once. A
+  pattern is heard through the view's own pattern preview (also when a DAW member plays a pattern: a relayed
+  `play` with `loop: 0` starts it, its `stop` ends it). Without such a member, or a host without `sendTransport`,
+  the view drives the engine as before; after a transport command it sent the engine itself it calls
+  `nudgeEngine()` so the room hears it at once.
 - **Refused writes (optional).** The room refuses a whole `ops` frame when one entry is malformed (`invalid_op`,
   `invalid_value`) and any write of a view-only member (`editor_required`). The host puts the refused write back in
   `state()`, reports that through `onOps(ops, {refused: true})` (the old values, `own` false) and calls

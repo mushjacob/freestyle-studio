@@ -178,7 +178,7 @@ import {installFlLive} from './fl-live-ui.js';
 import {cacheFlWave} from './fl-live-wave.js';
 import {flSamplerNoteOps,flSamplerRefresh} from './fl-sampler-notes.js';
 import {createFlScoreFollow} from './fl-score-follow.js';
-import {RoomTransportFollower} from './room-transport.js';
+import {RoomTransportFollower,transportAuthorityRoom,roomTransportFrame} from './room-transport.js';
 import {installSessionBanner,sessionNotices,roomNoticeText} from './session-notice.js';
 import {patternIdForFlNumber} from './mirror-view-follow.js';
 import {FlSelectionIntent,flPatternInRoom} from './fl-selection-intent.js';
@@ -3744,6 +3744,58 @@ function cancelCloudPlayForMirror(reason,{dawPlaying=!!mirrorUi?.controller?.req
  paintTransportBusy();
  return true;
 }
+/** The engine reloaded its context while Play read the clock (cloud_scope_changed): read again once it settles,
+ * instead of leaving "Reading playback state…" up. `stillWanted()` false (another press, another project) gives up. */
+async function readTransportClockSettled(stillWanted){
+ for(let attempt=0;;attempt++){
+  try{return await engine.ensureTransportKnown();}
+  catch(error){
+   if(error?.code!=='cloud_scope_changed'||attempt>=2||!stillWanted())throw error;
+   clientLog('transport-read-retry',{attempt,code:error.code});
+   for(let waited=0;engine.loading&&waited<8000&&stillWanted();waited+=100)await new Promise(resolve=>setTimeout(resolve,100));
+   if(!stillWanted())throw error;
+  }
+ }
+}
+/** The live room when it is the transport authority (a desktop DAW member is in it, the mirror is not driving). */
+function roomTransportAuthority(){
+ if(mirrorUi?.controller?.connected)return null;
+ try{return transportAuthorityRoom(freestyleHost()?.dawRoom);}catch{return null;}
+}
+function roomTransportBeat(){try{const beat=engine.positionAt?.()?.beat;return Number.isFinite(beat)?beat:editCursorBeat;}catch{return editCursorBeat;}}
+/** Play / Stop through the room: the DAW and Freestyle's engine both follow it (a song plays on the engine; a
+ * pattern is heard through this page's own pattern preview, which is not the engine's transport). null: not sent. */
+async function roomTogglePlay(room){
+ const playing=!!engine.playAttempt||!!engine.previewing||(roomTransport.roomPlaying??!!engine.playing);
+ if(playing)return roomStop(room);
+ const selectedMode=mode,beat=selectedMode==='song'?editCursorBeat:0;
+ if(selectedMode==='pattern'&&isFlShapedProject()){const number=selectedFlPatternNumber();if(number!=null&&flSelectedPattern(flLive.state())!==number)sendFlSelection(number,'room-play');}
+ if(!room.sendTransport(roomTransportFrame('play',{mode:selectedMode,beat})))return null;
+ roomTransport.own(true);clientLog('room-transport-sent',{kind:'play',mode:selectedMode,beat:Math.round(beat*1000)/1000});
+ $('#play').classList.add('playing');$('#play').textContent='Ⅱ';
+ $('#status-message').textContent=`Playing ${selectedMode==='pattern'?pattern().name:'arrangement'} · ${project.bpm} BPM`;
+ startTransportFrames();paintTransportBusy();
+ if(selectedMode==='pattern')startRoomPatternAudio('own-play');
+ return true;
+}
+function roomStop(room){
+ const beat=mode==='song'?roomTransportBeat():0;
+ if(!room.sendTransport(roomTransportFrame('stop',{mode,beat})))return null;
+ roomTransport.own(false);clientLog('room-transport-sent',{kind:'stop',mode,beat:Math.round(beat*1000)/1000});
+ stopRoomPatternAudio('own-stop');
+ $('#play').classList.remove('playing');$('#play').textContent='▶';$('#status-message').textContent='Stopped';
+ startTransportFrames();paintTransportBusy();
+ return true;
+}
+/** A pattern the room plays (FL in Pattern mode): this page hears it through its own pattern preview. */
+function startRoomPatternAudio(why){
+ if(!engine.ready||engine.loading||engine.previewing||engine.playAttempt)return;
+ Promise.resolve().then(()=>engine.play(project,'pattern')).then(result=>{clientLog('room-pattern-audio',{why,started:result!==false});startTransportFrames();},error=>clientLog('room-pattern-audio-failed',{why,message:String(error?.message||error).slice(0,160)}));
+}
+function stopRoomPatternAudio(why){
+ if(!engine.previewing&&!engine.playAttempt?.previewPending)return;
+ Promise.resolve().then(()=>engine.pause()).catch(error=>clientLog('room-pattern-audio-stop-failed',{why,message:String(error?.message||error).slice(0,160)}));
+}
 async function togglePlay({stopInsteadOfPause=false}={}){
  roomTransport.local();
  if(stopInsteadOfPause&&mirrorUi?.controller?.recording)return stop();
@@ -3751,12 +3803,15 @@ async function togglePlay({stopInsteadOfPause=false}={}){
  if(mirror?.connected){const sent=!engine.loading&&!mirror.recording&&mirrorUi.togglePlayback(mode);/* the button shows the press on the next frame */startTransportFrames();return sent;}
  if(modeSwitchPending||stopRequest){toast('Wait for playback to stop before pressing Play.');return false;}
  if(currentPlayClockRead()){const cancelled=playClockRead;playClockRead=null;++transportUiVersion;if(cancelled.scope===playbackUiScope()&&$('#status-message').textContent===cancelled.message)$('#status-message').textContent='Playback request cancelled.';if($('#hint').textContent===cancelled.message)$('#hint').textContent='Playback request cancelled.';paintTransportBusy();return false;}
+ // A desktop DAW is in the room: the room is the transport (FL and Freestyle's engine both follow it).
+ const authority=roomTransportAuthority();
+ if(authority){const handled=await roomTogglePlay(authority);if(handled!==null)return handled;}
  if(engine.playAttempt)return stop();
  // Space and accessible button activation may have no pointerdown. Unlock before any clock read.
  if(transportClockUnknown())engine.primeTransport?.('play-intent');
  const version=++transportUiVersion,scope=playbackUiScope(),selectedMode=mode,current=()=>version===transportUiVersion&&scope===playbackUiScope()&&!engine.loading&&!modeSwitchPending&&!stopRequest;
- let reading=null;try{let playing=engine.playing;if(!engine.previewing&&transportClockUnknown()){reading={scope,version,message:'Reading playback state in Freestyle…',error:null};playClockRead=reading;$('#status-message').textContent=reading.message;$('#hint').textContent=reading.message;paintTransportBusy();let clock;try{clock=await engine.ensureTransportKnown();}catch(error){if(playClockRead!==reading||!current())return false;if($('#hint').textContent===reading.message)$('#hint').textContent=error.message||String(error);throw error;}if(playClockRead===reading)playClockRead=null;paintTransportBusy();if(!current())return false;playing=clock.playing;}if(playing){if(stopInsteadOfPause)return stop();await engine.pause();if(!current())return false;setPlaylistCursor(engine.positionAt().beat);$('#play').classList.remove('playing');$('#play').textContent='▶';$('#status-message').textContent='Paused';}
- else{const playing=engine.play(project,selectedMode,selectedMode==='song'?{startSeconds:editCursorBeat*60/project.bpm}:undefined);paintTransportBusy();if(engine.playAttempt)$('#status-message').textContent='Starting playback · click Play again to cancel';const result=await playing;if(result===false||!current())return false;$('#play').classList.add('playing');$('#play').textContent='Ⅱ';$('#status-message').textContent=`Playing ${selectedMode==='pattern'?pattern().name:'arrangement'} · ${project.bpm} BPM`;if(selectedMode==='song')rememberSongPlayingStatus($('#status-message').textContent,scope,version);startTransportFrames();}return true;}finally{if(playClockRead===reading)playClockRead=null;if(reading&&scope===playbackUiScope()&&$('#hint').textContent===reading.message)$('#hint').textContent=$('#status-message').textContent;paintTransportBusy();}
+ let reading=null;try{let playing=engine.playing;if(!engine.previewing&&transportClockUnknown()){reading={scope,version,message:'Reading playback state in Freestyle…',error:null};playClockRead=reading;$('#status-message').textContent=reading.message;$('#hint').textContent=reading.message;paintTransportBusy();let clock;try{clock=await readTransportClockSettled(()=>playClockRead===reading&&version===transportUiVersion&&scope===playbackUiScope());}catch(error){reading.error=error;if(playClockRead!==reading||!current())return false;if($('#hint').textContent===reading.message)$('#hint').textContent=error.message||String(error);throw error;}if(playClockRead===reading)playClockRead=null;paintTransportBusy();if(!current())return false;playing=clock.playing;}if(playing){if(stopInsteadOfPause)return stop();await engine.pause();if(!current())return false;setPlaylistCursor(engine.positionAt().beat);$('#play').classList.remove('playing');$('#play').textContent='▶';$('#status-message').textContent='Paused';}
+ else{const playing=engine.play(project,selectedMode,selectedMode==='song'?{startSeconds:editCursorBeat*60/project.bpm}:undefined);paintTransportBusy();if(engine.playAttempt)$('#status-message').textContent='Starting playback · click Play again to cancel';const result=await playing;if(result===false||!current())return false;$('#play').classList.add('playing');$('#play').textContent='Ⅱ';$('#status-message').textContent=`Playing ${selectedMode==='pattern'?pattern().name:'arrangement'} · ${project.bpm} BPM`;if(selectedMode==='song')rememberSongPlayingStatus($('#status-message').textContent,scope,version);startTransportFrames();}return true;}finally{if(playClockRead===reading)playClockRead=null;if(reading&&$('#status-message').textContent===reading.message)$('#status-message').textContent=reading.error?`Playback state unavailable: ${reading.error.message||reading.error}`:engine.loading?'Loading project…':'Ready';if(reading&&scope===playbackUiScope()&&$('#hint').textContent===reading.message)$('#hint').textContent=$('#status-message').textContent;paintTransportBusy();}
 }
 async function finishRecordingForStop(){
  mirrorUi?.stopRecording();
@@ -3775,6 +3830,7 @@ function stop(){
   const sent=!engine.loading&&mirrorUi.stopPlayback();startTransportFrames();
   return Promise.resolve(sent);
  }
+ {const authority=!engine.recordingContext&&!engine.recorder?.recording?roomTransportAuthority():null;if(authority){const handled=roomStop(authority);if(handled!==null){pianoScrubCancel?.();playClockRead=null;++transportUiVersion;return Promise.resolve(handled);}}}
  pianoScrubCancel?.();playClockRead=null;++transportUiVersion;if(stopRequest)return stopRequest;const scope=playbackUiScope();$('#status-message').textContent=engine.previewing||engine.playAttempt?.previewPending?'Stopping pattern preview in Freestyle…':'Stopping playback in Freestyle…';
  const request=(async()=>{try{await Promise.all([engine.stop(),finishRecordingForStop()]);if(scope!==playbackUiScope()||engine.loading)return false;$('#play').classList.remove('playing');$('#play').textContent='▶';if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;updateTick(engine.positionAt?.()||{beat:engine.beat,playing:false,mode});$('#status-message').textContent='Stopped';return true;}catch(error){if(scope===playbackUiScope()&&!engine.loading)fail(error);return false;}})();
  // Studio Pro: Stop takes effect locally on this frame (engine.stop has already
@@ -3789,6 +3845,7 @@ let roomTransportBound=null,roomTransportOff=null;
 function onRoomTransport(frame,meta={}){
  const busy=!!mirrorUi?.drivesPlayhead||!!engine.playAttempt||!!currentPlayClockRead()||!!stopRequest||modeSwitchPending;
  const result=roomTransport.frame(frame,{replay:meta.replay===true,mirrorDrives:busy});
+ if(!meta.replay&&!mirrorUi?.controller?.connected&&frame?.loop===0&&(frame.kind==='play'||frame.kind==='stop')){let self=null;try{self=freestyleHost()?.dawRoom?.selfId?.()||null;}catch{}if(frame.from!==self){if(frame.play===1)startRoomPatternAudio('room-play');else stopRoomPatternAudio('room-stop');}}
  if(!result.changed&&!result.refresh)return;
  clientLog('room-transport',{from:frame?.from??null,kind:frame?.kind??null,play:frame?.play??null,replay:meta.replay===true,shown:result.changed});
  // A read of the engine's clock, so the playhead catches up without waiting for the next poll. Never a command.
@@ -4819,6 +4876,8 @@ engine.onProject=next=>{if(windows.dragging){queuedProject=next;return;}applyPro
 // are repainted (a full renderAll per rapid ⌘Z press cost ~110 ms). The
 // confirmed model renders everything through onProject when the chain settles.
 engine.onProjectPreview=(next,areas=['playlist'])=>{if(windows.dragging){queuedProject=next;return;}if((next.cloud?.projectId||next.id)!==(project?.cloud?.projectId||project?.id)){applyProjectUi(next);return;}activePlaylistCancel?.();if(areas.includes('rack'))activeRackCancel?.();if(areas.includes('piano'))activePianoCancel?.();const selection=[...playlistSelection.ids];project=next;if(!project.channels.length)project.channels=[{id:'empty',name:'Add a cloud channel',type:'cloud',volume:1,pan:0,effects:{}}];if(!project.patterns.length)project.patterns=[{id:'empty',name:'New pattern',bars:1,steps:{},notes:{}}];if(!project.channels.find(c=>c.id===selectedChannel))selectedChannel=project.channels[0].id;playlistSelection.sync(project);playlistSelection.select(selection);if(areas.includes('patterns'))renderPatterns();if(areas.includes('rack'))renderRack();if(areas.includes('piano'))renderPiano();if(areas.includes('mixer'))renderMixer();renderPlaylist();};
+// A transport command this page sent the engine itself: the host tells the live room at once (optional host API).
+engine.onTransportCommand=command=>{try{freestyleHost()?.dawRoom?.nudgeEngine?.();}catch{}clientLog('engine-transport-sent',{command});};
 engine.onProjectLoaded=()=>{try{traceRoomReceive(freestyleHost()?.dawRoom);}catch{}try{bindRoomTransport();roomTransport.reset();}catch{}try{flScoreFollow.reset();}catch{}try{sessionBanner?.clearAlerts();paintSessionBanner();}catch{}syncMixRevision();mirrorUi?.syncProject();flLive?.sync();mirrorUi?.repaint();flSelectionRoomChanged({reset:true});};
 // Issue #4: finalize answered "placed": the take shows at its engine start and length now; the project read that follows draws the saved row.
 engine.onTakePlaced=info=>{if(info.projectId!==engine.projectId)return;if(liveRecordingClip.place({startSec:info.startSec,durationSec:info.durationSec,clipId:info.clipId}))clientLog('recording-placed',{takeId:info.takeId,clipId:info.clipId,durationSec:info.durationSec});};

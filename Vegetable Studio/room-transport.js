@@ -9,8 +9,34 @@
  *  It only listens: a frame never causes a transport command, here or in the caller. While the mirror drives the
  *  playhead its `pos` messages are faster and exact, and the caller ignores this hint (`mirrorDrives`).
  *
- *  Pure: no DOM, no I/O; the clock is injected. */
+ *  Pure: no DOM, no I/O; the clock is injected.
+ *
+ *  Transport authority (`transportAuthorityRoom`, `roomTransportFrame`): while a desktop DAW member is in the room,
+ *  this page's own Play / Stop goes to the room (`host.dawRoom.sendTransport`) instead of the cloud engine: the DAW
+ *  and Freestyle's engine both follow the room, so nothing starts twice. Without one the page drives the engine. */
+import {desktopDawKind} from './daw-mirror.js';
+
 export const ROOM_TRANSPORT_HOLD_MS=3000;
+/** Room positions this page sends are in this resolution (FL's default ppq). */
+export const ROOM_TRANSPORT_PPQ=96;
+
+/** `room` when it can take this page's transport and has a desktop DAW member (synced, not this page), else null. */
+export function transportAuthorityRoom(room){
+ if(!room||typeof room.sendTransport!=='function')return null;
+ let self=null,peers=[];
+ try{self=room.selfId?.()||null;}catch{}
+ if(!self)return null;
+ try{peers=room.peers?.()||[];}catch{}
+ const daw=(Array.isArray(peers)?peers:[]).some(peer=>peer&&peer.id!==self&&peer.dawConnected===true&&peer.unsynced!==true&&!!desktopDawKind(peer.daw));
+ return daw?room:null;
+}
+/** The frame for this page's Play / Stop / Seek: `mode` 'song' | 'pattern' (FL's loop mode), `beat` in quarter notes
+ *  (song position; a pattern plays from its start). */
+export function roomTransportFrame(kind,{mode='song',beat=0}={}){
+ if(kind!=='play'&&kind!=='stop'&&kind!=='seek')throw new TypeError('kind must be play, stop or seek.');
+ const songBeat=Number.isFinite(beat)&&beat>0?beat:0;
+ return{kind,play:kind==='play'?1:0,pos:mode==='pattern'?0:Math.round(songBeat*ROOM_TRANSPORT_PPQ),ppq:ROOM_TRANSPORT_PPQ,mode:mode==='pattern'?'pattern':'song'};
+}
 
 export class RoomTransportFollower{
  constructor({now=()=>performance.now(),holdMs=ROOM_TRANSPORT_HOLD_MS,selfId=()=>null}={}){
@@ -36,6 +62,10 @@ export class RoomTransportFollower{
  }
  /** This page's own Play or Stop: the person's press wins over a relayed frame. */
  local(){this.hint=null;}
+ /** This page sent Play or Stop to the room (its own frames are not relayed back): the button shows it at once. */
+ own(playing){this.lastPlay=!!playing;this.hint={playing:!!playing,at:this.now(),from:'self',pos:null,ppq:null};}
+ /** Whether the room's transport (the last relayed frame or this page's own) is playing; null before any. */
+ get roomPlaying(){return this.lastPlay;}
  /** The room is gone or another project: forget everything. */
  reset(){this.hint=null;this.lastPlay=null;this.last=null;}
  /** What the Play button shows: the hint while it holds, else `enginePlaying`. The hint ends as soon as the
