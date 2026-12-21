@@ -1,6 +1,7 @@
 import {flEntryPattern} from './fl-playlist-rows.js';
 /** UI-facing cloud controller. Every sound and project mutation is handled by Freestyle. */
 import {CloudSession,assertCompletePattern,cloudOperationError,hasCanonicalTruncation} from './cloud-session.js';
+import {staleContextTrack} from './context-track.js';
 import {assertPreviewScheduled,previewScheduleStatus,patternPreviewPosition} from './preview-clock.js';
 import {CloudMonitor} from './cloud-monitor.js';
 import {PlayheadSmoother} from './playhead-smoother.js';
@@ -68,7 +69,7 @@ const unconfirmedTransport=cause=>Object.assign(new Error(`Freestyle has not con
 export class CloudEngine{
  constructor({session=new CloudSession(),monitor=new CloudMonitor(),interactiveOptions={}}={}){this.session=session;this.monitor=monitor;this.liveControl=new CloudLiveControl({monitor,getProjectId:()=>this.projectId});this.historyPending=false;this.onPatternHistory=()=>{};this.patternHistory=new CloudPatternHistory({engine:this,onChange:state=>this.onPatternHistory(state)});this.liveIngest=new CloudLiveIngest({call:(name,args)=>this.session.call(name,args),publicContract:()=>this.session.rawState?.studioApi===true,getContext:()=>({projectId:this.projectId,trackId:this.session.trackId,loadVersion:this.loadVersion||0,contextVersion:this.session.contextVersion||0,ready:this.ready&&!this.loading})});this.recorder=new CloudRecorder({offerIngest:this.liveIngest.offerIngest,closeIngest:this.liveIngest.closeIngest});this.heldNotes=new Map();this.ready=false;this.projectId='';this.playing=false;this.beat=0;this.mode='song';this.snapshot=null;this.pending=null;this.applying=false;this.onProject=()=>{};this.onTick=()=>{};this.onError=()=>{};this.onStatus=()=>{};this.onEditSettled=()=>{};this.onEnded=()=>{};this.levels=new Map();this.meterFeed=new MixerMeterFeed();this.monitor.addEventListener('meters',e=>{const d=e.detail;this.acceptMeterFrame(d);if(d.master!=null)this.levels.set('master',Number(d.master)||0);for(const t of d.tracks||[]){if(Array.isArray(t)){this.levels.set(String(t[0]),Number(t[2])||0);if(t[1])this.levels.set(String(t[1]),Number(t[2])||0);}else this.levels.set(String(t.lane_id||t.track_id||t.id),Number(t.post_fader_peak??t.peak??t.level)||0);}for(const [id,value]of Object.entries(d.buses||{}))this.levels.set(id,Number(value)||0);});
  this.session.addEventListener('pattern-history-barrier',e=>this.patternHistory.invalidate(e.detail?.reason||'That direct pattern write is outside retained pattern history.',{force:true}));
- this.session.addEventListener('state',e=>{if(this.interactiveRefreshNeeded&&e.detail.interactiveGeneration===this.interactive?.generation&&e.detail.interactiveRevision===this.interactive?.revision)this.interactiveRefreshNeeded=false;this.playing=this.previewing?this.positionAt().playing:this.session.playing;if(!this.loading&&!this.applying&&!this.pending&&!this.interacting)this.accept(e.detail.project);});
+ this.session.addEventListener('state',e=>{if(this.interactiveRefreshNeeded&&e.detail.interactiveGeneration===this.interactive?.generation&&e.detail.interactiveRevision===this.interactive?.revision)this.interactiveRefreshNeeded=false;this.playing=this.previewing?this.positionAt().playing:this.session.playing;if(!this.loading&&!this.applying&&!this.pending&&!this.interacting)this.accept(e.detail.project);this.reopenIfContextTrackGone();});
  this.session.addEventListener('tick',e=>{const position=this.positionAt();this.playing=position.playing;if(position.beat!=null)this.beat=position.beat;this.onTick({...e.detail,...position,step:position.beat==null?-1:Math.floor(position.beat*4),mode:this.mode});if(this.interactiveRefreshNeeded)this.scheduleInteractiveRefresh();});
  this.session.addEventListener('error',e=>this.onStatus(e.detail.message));
  this.session.addEventListener('clip-batch-reload-required',e=>this.clipBatchReloadRequired(e.detail));
@@ -142,6 +143,16 @@ export class CloudEngine{
    // Preempted by a user request: still needed; the next idle tick runs it again.
    if(error?.code==='background_read_preempted'){this.interactiveRefreshNeeded=true;return false;}
    this.interactiveRefreshNeeded=false;throw error;}finally{this.interactiveRefreshing=false;}
+ }
+ /** The lane this page works on was removed (an FL Studio adoption replaces the web lane with FL's Track 1):
+  * reopen the project on its current first track, once per removed lane, as a project switch does. */
+ reopenIfContextTrackGone(){
+  if(this.loading||!this.ready||!this.projectId||this.session.projectId!==this.projectId)return false;
+  const gone=this.session.trackId,next=staleContextTrack(this.session.rawProject,gone);
+  if(!next||this.contextTrackReopened===`${this.projectId}:${gone}`)return false;
+  this.contextTrackReopened=`${this.projectId}:${gone}`;const projectId=this.projectId;
+  Promise.resolve().then(()=>this.projectId===projectId&&this.session.trackId===gone?this.load(projectId,next):null).catch(error=>this.onStatus?.(String(error?.message||error)));
+  return true;
  }
  toggleMetronome(){return this.metronome.toggle();}
  ensureTransportKnown({loop=false}={}){
