@@ -14,8 +14,8 @@ export function loopToggleRange(clock,bpm,remembered=null){
 
 /** FL ruler gestures edit the cloud loop; the transport clock supplies its bounds. */
 export class PlaylistLoopRegion {
- constructor({ruler,viewport,engine,getProject,getScale,getSnap=()=>.25,dialog,onChanged=()=>{},onError=()=>{},onGestureEnd=()=>{},onRulerClick=null,now=()=>performance.now(),raf=fn=>requestAnimationFrame(fn),caf=id=>cancelAnimationFrame(id)}){
-  Object.assign(this,{ruler,viewport,engine,getProject,getScale,getSnap,dialog,onChanged,onError,onGestureEnd,onRulerClick,now,raf,caf});this.document=ruler.ownerDocument;this.window=this.document.defaultView;this.draft=null;this.active=null;this.frame=null;ruler.title='Right-drag to set a loop; right-click for loop controls';this.busy=false;this.suppressUntil=0;
+ constructor({ruler,viewport,engine,getProject,getScale,getSnap=()=>.25,dialog,onChanged=()=>{},onCommit=()=>{},onFailed=()=>{},onError=()=>{},onGestureEnd=()=>{},onRulerClick=null,now=()=>performance.now(),raf=fn=>requestAnimationFrame(fn),caf=id=>cancelAnimationFrame(id)}){
+  Object.assign(this,{ruler,viewport,engine,getProject,getScale,getSnap,dialog,onChanged,onCommit,onFailed,onError,onGestureEnd,onRulerClick,now,raf,caf});this.document=ruler.ownerDocument;this.window=this.document.defaultView;this.draft=null;this.active=null;this.frame=null;ruler.title='Right-drag to set a loop; right-click for loop controls';this.busy=false;this.suppressUntil=0;
   this.down=event=>{
    if(event.button!==2||this.busy||engine.interacting)return;
    event.preventDefault();const rect=ruler.getBoundingClientRect(),scale=getScale(),scroll=viewport.scrollLeft;
@@ -58,7 +58,11 @@ export class PlaylistLoopRegion {
  }
  async apply(range,context=this.context()){
   if(this.busy)throw new Error('Wait for the current loop change to finish.');this.assertContext(context);this.busy=true;this.draft=range.enabled&&Number.isFinite(range.startBeat)&&Number.isFinite(range.endBeat)?{startBeat:range.startBeat,endBeat:range.endBeat}:null;this.render();
+  // onCommit runs before the engine answers (about a second on stage), so a live DAW follows the gesture at once;
+  // onFailed lets the caller put it back when the engine refuses the loop.
+  try{this.onCommit(range);}catch{}
   try{const result=await this.engine.setLoopRegion(range);this.assertContext(context);this.draft=null;this.onChanged(result,range);this.render();return result;}
+  catch(error){try{this.onFailed(range,error);}catch{}throw error;}
   finally{this.busy=false;this.draft=null;if(!this.active)this.render();}
  }
  open(){
