@@ -68,7 +68,7 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
  const applyOps=ops=>{for(const [key,value]of ops){if(value===null)picture.delete(key);else picture.set(key,value);}if(ops.length)pictureCopy=null;};
  const state={joined:false,peerId:null,role:null,peers:[],iceServers:[],iceExpiresAt:null,code:null,projectId:null,error:null};
  let socket=null,holds=0,pending=null,reconnectTimer=null,pingTimer=null,iceTimer=null,backoff=RECONNECT_MIN_MS,generation=0;
- let lastTransport=null,ownWrites=[],pongSeen=false,pingUnanswered=null,stopWake=null,dropSocket=null;
+ let lastTransport=null,ownWrites=[],pongSeen=false,pingUnanswered=null,stopWake=null,dropSocket=null,abortWelcome=null;
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  const emit=(set,...args)=>{for(const fn of [...set]){try{fn(...args);}catch(error){log('dawRoom listener failed',error);}}};
  const snapshot=()=>({joined:state.joined,peerId:state.peerId,role:state.role,code:state.code,projectId:state.projectId,error:state.error});
@@ -97,18 +97,31 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
  async function connect(){
   const projectId=String(getProjectId()||'');if(!projectId)throw failure('Open a project first.','no_project',{fatal:true});
   const mine=++generation;
-  const {socketTicket,code,socketUrl}=await ticket(projectId);
+  let ticketTimer,credentials;
+  try{
+   credentials=await Promise.race([ticket(projectId),new Promise((_,reject)=>{
+    ticketTimer=set(()=>reject(failure('Room ticket timed out.','ticket_timeout')),8000);
+   })]);
+  }catch(error){
+   if(mine!==generation)throw failure('The room request was replaced.','superseded');
+   throw error;
+  }finally{clear(ticketTimer);}
+  const {socketTicket,code,socketUrl}=credentials;
   if(mine!==generation)throw failure('The room request was replaced.','superseded');
   const url=`${socketUrl||`${socketOriginFor(await freestyleOrigin())}/api/ws/daw-sync`}?ticket=${encodeURIComponent(socketTicket)}`;
+  if(mine!==generation)throw failure('The room request was replaced.','superseded');
   return new Promise((resolve,reject)=>{
    let welcomed=false,lastError=null,welcomedAt=0;
    const ws=socket=new Socket(url);
+   const deadline=set(()=>{if(socket===ws&&!welcomed)dropSocket?.('welcome_timeout');},8000);
+   const settle=()=>{clear(deadline);abortWelcome=null;};
+   abortWelcome=()=>{settle();reject(failure('The room request was replaced.','superseded'));};
    ws.onopen=()=>{if(socket!==ws)return;send({type:'join',room:code,peerId:browserPeerId(deviceId()),daw:BROWSER_DAW,dawConnected:false});};
    ws.onmessage=event=>{
     if(socket!==ws)return;pingUnanswered=null;let m;try{m=JSON.parse(typeof event.data==='string'?event.data:'');}catch{return;}
     switch(m?.type){
      case 'welcome':{
-      welcomed=true;backoff=RECONNECT_MIN_MS;
+      settle();welcomed=true;backoff=RECONNECT_MIN_MS;
       Object.assign(state,{joined:true,peerId:m.peerId||browserPeerId(deviceId()),role:m.role||null,code,projectId,error:null});
       if(Array.isArray(m.iceServers))state.iceServers=m.iceServers;state.iceExpiresAt=m.iceExpiresAt??null;scheduleIce(m.iceExpiresAt);
       if(pingTimer!==null)stopEvery(pingTimer);pingUnanswered=null;pingTimer=every(ping,PING_MS);welcomedAt=now();
@@ -126,7 +139,7 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
      case 'ice':if(Array.isArray(m.iceServers))state.iceServers=m.iceServers;state.iceExpiresAt=m.iceExpiresAt??state.iceExpiresAt;scheduleIce(m.iceExpiresAt);return;
      case 'error':{
       const error=failure(m.message||m.code||'The room refused this page.',m.code||'error');
-      if(!welcomed){error.fatal=true;lastError=error;reject(error);try{ws.close();}catch{}}else{refused(m,error);state.error=error.code;emit(stateListeners,{...snapshot(),lastError:error.code});}
+      if(!welcomed){settle();error.fatal=true;lastError=error;reject(error);try{ws.close();}catch{}}else{refused(m,error);state.error=error.code;emit(stateListeners,{...snapshot(),lastError:error.code});}
       return;
      }
      default:return;
@@ -134,7 +147,7 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
    };
    ws.onerror=()=>{};
    ws.onclose=event=>{
-    if(socket!==ws)return;socket=null;dropSocket=null;stopTimers();
+    if(socket!==ws)return;settle();socket=null;dropSocket=null;stopTimers();
     const wasJoined=state.joined;state.joined=false;
     if(!welcomed){reject(lastError||failure('The room connection closed before it was joined.',event?.reason||'socket_closed',{closeCode:event?.code}));return;}
     if(wasJoined){setPeers([]);emit(stateListeners,{...snapshot(),closeCode:event?.code});}
@@ -166,7 +179,7 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
  function refused(m,error){
   const key=typeof m.key==='string'?m.key:null;
   ownWrites=ownWrites.filter(write=>now()-write.at<OWN_WRITE_MS);
-  const index=key?ownWrites.findIndex(write=>write.ops.some(op=>op[0]===key)):ownWrites.length===1?0:-1;
+  const index=m.id!=null?ownWrites.findIndex(write=>write.id===m.id):key?ownWrites.findIndex(write=>write.ops.some(op=>op[0]===key)):ownWrites.length===1?0:-1;
   let reverted=false;
   if(index>=0){
    const [write]=ownWrites.splice(index,1),undo=[];
@@ -190,7 +203,7 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
   });},wait);
  }
  function close(){
-  generation++;stopTimers();const ws=socket;socket=null;dropSocket=null;pending=null;ownWrites=[];lastTransport=null;
+  generation++;abortWelcome?.();stopTimers();const ws=socket;socket=null;dropSocket=null;pending=null;ownWrites=[];lastTransport=null;
   if(ws){ws.onclose=null;ws.onmessage=null;try{ws.close(1000,'leave');}catch{}}
   const was=state.joined;Object.assign(state,{joined:false,role:null,code:null,projectId:null});if(picture.size){setPicture(null);emit(opsListeners,[],{from:null,seq:null,reset:true});}
   if(was||state.peers.length)setPeers([]);emit(stateListeners,snapshot());
@@ -207,10 +220,18 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
    // with a fresh ticket twice (1 s, 2 s); anything else (a refused POST, a missing ticket, an error frame) rejects at once.
    const attempt=n=>connect().catch(error=>{
     if(error?.fatal||!error||!('closeCode' in error)||n>=2||holds<=0)throw error;
-    return new Promise(resolve=>{set(resolve,RECONNECT_MIN_MS*2**n);}).then(()=>attempt(n+1));
+    const mine=generation;
+    return new Promise(resolve=>{set(resolve,RECONNECT_MIN_MS*2**n);}).then(()=>{
+     if(generation!==mine||holds<=0)throw failure('The room request was replaced.','superseded');
+     return attempt(n+1);
+    });
    });
-   pending??=attempt(0).catch(error=>{pending=null;holds=Math.max(0,holds-1);throw error;});
-   return pending.then(result=>{pending=null;return result;});
+   const joining=pending??=attempt(0);
+   return joining.then(result=>{if(joining===pending)pending=null;return result;},error=>{
+    if(joining===pending)pending=null;
+    if(error?.code!=='superseded')holds=Math.max(0,holds-1);
+    throw error;
+   });
   },
   leave(){holds=Math.max(0,holds-1);if(holds===0)close();},
   /** The project changed: drop the membership (listeners stay; the next join() opens the new project's room). */
@@ -224,8 +245,8 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
   onOps(cb){opsListeners.add(cb);return()=>opsListeners.delete(cb);},
   /** Publish `[[key, value], ...]` (null removes). False when not joined, a viewer, or nothing valid to send. */
   sendOps(ops){
-   const valid=validOps(ops);if(!state.joined||state.role==='viewer'||!valid.length||valid.length!==(Array.isArray(ops)?ops.length:0))return false;if(!send({type:'ops',ops:valid}))return false;
-   ownWrites.push({keys:JSON.stringify(valid.map(op=>op[0])),ops:valid,previous:new Map(valid.map(op=>[op[0],picture.get(op[0])])),at:now()});if(ownWrites.length>OWN_WRITES_MAX)ownWrites.shift();
+   const valid=validOps(ops);if(!state.joined||state.role==='viewer'||!valid.length||valid.length!==(Array.isArray(ops)?ops.length:0))return false;const id=globalThis.crypto.randomUUID();if(!send({type:'ops',id,ops:valid}))return false;
+   ownWrites.push({id,keys:JSON.stringify(valid.map(op=>op[0])),ops:valid,previous:new Map(valid.map(op=>[op[0],picture.get(op[0])])),at:now()});if(ownWrites.length>OWN_WRITES_MAX)ownWrites.shift();
    applyOps(valid);emit(opsListeners,valid,{from:state.peerId,seq:null,own:true,local:true});return true;
   },
   /** cb({code, message, key, id, reverted}) when the room refused something this page sent after it had joined

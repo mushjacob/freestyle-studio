@@ -51,7 +51,7 @@ export function flStretchChannelKind(state,channel){const kind=state?.[`ch/${cha
 /** Whether FL can stretch the channel: a Sampler or an Audio Clip. A channel whose kind the room does not say is
  * taken as stretchable when it has a sample (`cs/<c>`) or Playlist audio clips; null when nothing says. */
 export function flStretchSupported(state,channel){
- const kind=flStretchChannelKind(state,channel);if(kind)return kind==='sampler'||kind==='audio';
+ const kind=flStretchChannelKind(state,channel);if(kind)return kind==='sampler'||kind==='audio'||kind==='audio_clip';
  if(record(state?.[`cs/${channel}`]))return true;
  return flRoomAudioClips(state).some(clip=>clip.channel===channel)?true:null;
 }

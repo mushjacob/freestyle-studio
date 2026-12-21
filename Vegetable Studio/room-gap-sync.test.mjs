@@ -270,3 +270,31 @@ test('the engine\'s interactive socket is opened again after it drops, and the p
  assert.deepEqual(calls,['connect','connect','refresh:true'],'patches were missed while it was down');
  engine.ready=false;status({status:'disconnected'});assert.equal(timers.length,0);
 });
+
+test('standalone op IDs let the room reject one of several pending writes',async()=>{
+ const r=clientRig(),ws=await r.joined({state:{tempo:120}});
+ r.room.sendOps([['tempo',128]]);
+ const id=ws.sent.at(-1).id;
+ r.room.sendOps([['mx/1/vol',.8]]);
+ assert.ok(id);assert.notEqual(ws.sent.at(-1).id,id);
+ ws.frame({type:'error',code:'invalid_value',id});
+ assert.deepEqual(r.room.state(),{tempo:120,'mx/1/vol':.8});
+ r.room.leave();
+});
+
+test('a silent handshake times out and a late welcome cannot revive it',async()=>{
+ const r=clientRig(),joining=r.room.join();await tick();
+ const stalled=r.sockets.at(-1);stalled.open();
+ await r.fire();
+ assert.equal(stalled.closed.reason,'welcome_timeout');
+ await r.fire();const current=r.sockets.at(-1);
+ assert.notEqual(current,stalled);
+ current.open();current.frame({type:'welcome',peerId:'web-dev',role:'editor',state:{tempo:110}});
+ await joining;stalled.frame({type:'welcome',state:{tempo:120}});
+ assert.equal(r.room.state().tempo,110);r.room.leave();
+});
+test('leaving during a handshake settles the caller and prevents retry',async()=>{
+ const r=clientRig(),joining=r.room.join();await tick();
+ r.room.leave();await assert.rejects(joining,{code:'superseded'});
+ await r.fire();assert.equal(r.sockets.length,1);
+});

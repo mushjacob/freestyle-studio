@@ -27,11 +27,11 @@ export function sessionNotices({mirror=null,room=null,hostName=null}={}){
  if(room?.active){
   const queued=Number(room.queued)||0;
   if(room.reconnecting)out.push({key:'room-reconnecting',tone:'wait',title:'Reconnecting to the live session…',
-   text:queued?`${queued} ${queued===1?'edit is':'edits are'} kept and will be sent as soon as it is back.`:'Edits you make now are kept and sent as soon as it is back.'});
+   text:queued?`${queued} ${queued===1?'edit is':'edits are'} kept temporarily on this page. Keep it open until the room confirms them.`:'Wait for the live session before editing. Changes may be lost.'});
   else if(room.waiting==='lost'||room.waiting==='retrying')out.push({key:'room-offline',tone:'warn',title:'The live session is offline',
-   text:`This page keeps trying to join it again. Until then your edits are saved to the project, but ${daw} does not get them live, and edits made in ${daw} do not show here.`});
+   text:`This page keeps trying to join it again. Edits may be replaced when ${daw} rejoins.`});
   else if(room.waiting==='unavailable')out.push({key:'room-unavailable',tone:'wait',title:'Waiting for the DAW host',
-   text:`The project’s live session is not open right now (it ends when the DAW host leaves). This page asks again every 15 seconds and joins as soon as it is back. Your edits are saved to the project meanwhile.`});
+   text:`The project’s live session is not open right now (it ends when the DAW host leaves). This page asks again every 15 seconds and joins as soon as it is back. Wait to edit until the DAW reconnects.`});
   else if(room.waiting==='refused')out.push({key:'room-refused',tone:'warn',title:'This page could not join the live session',
    text:`Freestyle refused it (sign in again, or ask the owner for access), so ${daw} does not get your edits live. Reload the page to try again.`});
  }
