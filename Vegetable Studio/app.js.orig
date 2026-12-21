@@ -3709,7 +3709,13 @@ const flLiveTempo=throttleInput(bpm=>{
 /** FL's Song/Pattern mode in the live room (`tp/loop`: 1 = song). True when it was sent or the room has no such key
  * (an FL-less project, an older desktop); false when the room refused it, with the reason shown. */
 function sendNativePlaybackMode(next,why){
- if(!flTrackMuteLive())return true;
+ if(!flTrackMuteLive()){
+  // Not FL-shaped (a project made in the web before FL opened it) but FL is in the room: its mode still follows.
+  let room=null;try{room=freestyleHost()?.dawRoom||null;}catch{}
+  let state={};try{state=room?.state?.()||{};}catch{}
+  if(room&&typeof room.sendOps==='function'&&Object.hasOwn(state,'tp/loop')){const sent=room.sendOps([['tp/loop',next==='song'?1:0]]);clientLog('fl-mode-sent',{mode:next,why,via:'room',sent});}
+  return true;
+ }
  if(!Object.hasOwn(flLive.state(),'tp/loop')){clientLog('fl-mode-not-sent',{mode:next,why,reason:'no-tp-loop-key'});return true;}
  try{flLive.send([['tp/loop',next==='song'?1:0]]);clientLog('fl-mode-sent',{mode:next,why});return true;}
  catch(error){clientLog('fl-mode-not-sent',{mode:next,why,reason:String(error?.code||error?.message||error).slice(0,80)});fail(error);return false;}
