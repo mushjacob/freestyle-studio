@@ -765,7 +765,24 @@ function selectPattern(id,publish=true){
 function nextPatternName(){const used=new Set(project.patterns.map(p=>p.name));let n=project.patterns.filter(p=>p.id!=='empty').length+1;while(used.has(`Pattern ${n}`))n++;return`Pattern ${n}`;}
 /** FL names a new pattern after its number; an FL-shaped project's next pattern gets FL's next free number. */
 function newPatternName(){if(project?.cloud?.rawProject?.dawView?.daw!=='fl')return nextPatternName();const name=`Pattern ${flNextPatternNumber(flPatternNumbers(project.cloud.rawProject,project.patterns,flLive?.state()||{}))}`;return project.patterns.some(p=>p.name===name)?nextPatternName():name;}
-function addPattern(){const applied=edit(()=>{const p={id:'local-'+uid(),name:newPatternName(),bars:1,steps:{},notes:{}};project.patterns=project.patterns.filter(p=>p.id!=='empty');project.patterns.push(p);project.selectedPattern=p.id;});if(applied){publishFlSelection();toast('New pattern. Add steps or draw notes.');}}
+function addPattern(){let made=null,flNext=null;try{if(project?.cloud?.rawProject?.dawView?.daw==='fl')flNext=flNextPatternNumber(flPatternNumbers(project.cloud.rawProject,project.patterns,flLive?.state()||{}));}catch{}const applied=edit(()=>{const p={id:'local-'+uid(),name:newPatternName(),bars:1,steps:{},notes:{}};made=p;project.patterns=project.patterns.filter(p=>p.id!=='empty');project.patterns.push(p);project.selectedPattern=p.id;});if(applied){publishNewFlPattern(made,flNext);publishFlSelection();toast('New pattern. Add steps or draw notes.');}}
+// A new pattern reaches FL Studio at once as FL's next pattern (`pat/<N>/name`, N = the highest number in use + 1,
+// as newPatternName chose it) instead of after the save (~1.4 s). Only while a desktop DAW member is in the room:
+// FL makes pattern N from the name and Freestyle gives the saved pattern that N. A refused save marks N deleted.
+function publishNewFlPattern(p,flNext){
+ if(!p||!flRoomActive()||!flLive.room.canSend)return;
+ let room=null;try{room=transportAuthorityRoom(freestyleHost()?.dawRoom);}catch{}
+ if(!room)return;
+ const match=/^Pattern (\d{1,4})$/.exec(String(p.name||''));if(!match)return;
+ const number=Number(match[1]),state=flLive.state(),key='pat/'+number+'/name';
+ if(number<1||number!==flNext||state[key]!=null||state['pat/'+number+'/del']===1)return;
+ const pid=engine.projectId,seq=engine.editSeq;
+ try{flLive.send([[key,p.name]]);clientLog('fl-pattern-live',{number});}catch(error){clientLog('fl-pattern-live-failed',{code:error?.code??null});return;}
+ Promise.resolve(engine.whenSaved?.(seq)).then(saved=>{
+  if(saved!==false||pid!==engine.projectId||!flRoomActive())return;
+  if(flLive.state()[key]===p.name)flLive.send([['pat/'+number+'/del',1],[key,null]]);
+ }).catch(()=>{});
+}
 let nextEmptyPatternPending=false;
 function emptyPatternScore(value){try{return serializeCloudPattern(value,project).pattern.events.length===0;}catch{return false;}}
 async function nextEmptyPattern({naming=true}={}){
