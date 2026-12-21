@@ -871,7 +871,7 @@ function activateRackRow(rowId,{direct=false}={}){
    attempt={source:clone(source),status:'sending',readSequence:engine.session.canonicalProjectReadRequested||0};rackMembershipAttempts.set(attemptKey,attempt);await engine.flush();if(engine.projectId!==context.project||pattern().id!==target)throw new Error('The cloud project changed while the channel score was added.');
    const confirmed=rackDisplayRows().find(row=>row.id===rowId);if(!confirmed?.channel||confirmed.model?.current?.membership?.sourceId!==source.id)throw new Error('Freestyle has not confirmed the new channel score. Reload before adding it again.');
    attempt.status='confirmed';selectedChannel=confirmed.channel.id;selectedRackRow=rowId;rackSelector.selection.focus(rowId);renderRack();renderPiano();d.close();toast('Channel ready in this pattern.');
-  }catch(error){if(attempt){attempt.status='uncertain';attempt.error=error.message;}fail(error);}finally{if(d.isConnected)button.disabled=attempt?.status==='uncertain';}
+  }catch(error){if(attempt){attempt.status='uncertain';attempt.error=error.message;scheduleUncertainReread();}fail(error);}finally{if(d.isConnected)button.disabled=attempt?.status==='uncertain';}
  };
  // FL: an instrument with one possible setting source needs no question: use it in this pattern at once.
  if(direct||templates.length===1&&!row.model.memberships.length)return useChannel();
@@ -880,6 +880,22 @@ function rackPatternChannels(){const sourceIds=Object.keys(pattern().cloudSource
 /** A rack row without a score in this pattern that still takes step clicks: a sampler, and in an FL Studio project
  * every instrument channel (FL's rack has step buttons on each of them, whatever the pattern holds). */
 function rackRowTakesSteps(model){return model?.kind==='sample'||model?.binding?.kind==='fl-channel'&&model.kind==='plugin'&&model.fl?.kind!=='audio'&&model.fl?.kind!=='automation';}
+/** A channel whose step save went unconfirmed (the network dropped) takes no steps until the project is read
+ * again. Nothing read it again by itself, so after a blip the channel stayed locked until a page reload (stage
+ * 2026-12-21). The project is re-read as soon as the browser is back online, and retried until a read lands. */
+let uncertainRereadTimer=null;
+function scheduleUncertainReread(delay=1500){
+ if(uncertainRereadTimer!=null)return;
+ uncertainRereadTimer=setTimeout(async()=>{
+  uncertainRereadTimer=null;
+  const read=engine.session.canonicalProjectReadCompleted||0,waiting=[...rackMembershipAttempts.values()].some(attempt=>attempt?.status==='uncertain'&&read<=attempt.readSequence);
+  if(!waiting)return;
+  if(!engine.ready||engine.loading||globalThis.navigator?.onLine===false){scheduleUncertainReread(3000);return;}
+  try{await engine.session.refresh();clientLog('uncertain-edit-reread',{ok:true});renderRack();}
+  catch(error){clientLog('uncertain-edit-reread',{ok:false,code:String(error?.code||error?.message||error).slice(0,80)});scheduleUncertainReread(4000);}
+ },delay);
+}
+try{window.addEventListener('online',()=>{if(uncertainRereadTimer!=null){clearTimeout(uncertainRereadTimer);uncertainRereadTimer=null;}scheduleUncertainReread(300);});}catch{}
 function rackMissingStepTemplate(row){
  if(row?.channel||!rackRowTakesSteps(row?.model))return{reason:'Choose this channel’s settings before entering steps.'};
  const key=JSON.stringify([engine.projectId,pattern().id,row.id]),prior=rackMembershipAttempts.get(key);
@@ -1019,7 +1035,7 @@ async function commitRackSteps(result){
   if(JSON.stringify(context)!==JSON.stringify(rackMembershipScope()))throw new Error('The cloud project changed while the new step score was saved.');
   for(const attempt of attempts){const confirmed=rackDisplayRows().find(row=>row.id===attempt.rowId),steps=confirmed?.channel&&pattern().steps[confirmed.channel.id];if(!confirmed?.channel||confirmed.model?.current?.membership?.sourceId!==attempt.source.id||!Array.isArray(steps)||steps.length!==attempt.steps.length||steps.some((value,index)=>{const want=attempt.steps[index];return want===true||value===true?!value!==!want:value!==want;}))throw new Error('Freestyle has not confirmed the new channel steps. Reload before trying this row again.');attempt.status='confirmed';}
   return true;
- }catch(error){for(const attempt of attempts)if(attempt.status==='sending'){attempt.status='uncertain';attempt.error=error.message;}throw error;}
+ }catch(error){for(const attempt of attempts)if(attempt.status==='sending'){attempt.status='uncertain';attempt.error=error.message;}if(attempts.some(attempt=>attempt.status==='uncertain'))scheduleUncertainReread();throw error;}
  finally{rackMembershipBusy=false;rackMembershipOverlay=[];renderRack();if(rackStepQueue.length)queueMicrotask(()=>replayRackSteps().catch(fail));}
 }
 function rackBaseEditable({allowMembership=false}={}){return !workspaceBusy({ignoreRackMembership:allowMembership})&&!rackClipboardBusy&&engine.ready&&!engine.loading&&!engine.editBlocked&&!rangeBusy()&&!sliceBusy()&&!cloudLibrary?.writeBusy&&!activePianoCancel&&!activePlaylistCancel;}
