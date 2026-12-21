@@ -58,7 +58,7 @@ export class PlaylistLoopRegion {
  }
  async apply(range,context=this.context()){
   if(this.busy)throw new Error('Wait for the current loop change to finish.');this.assertContext(context);this.busy=true;this.draft=range.enabled&&Number.isFinite(range.startBeat)&&Number.isFinite(range.endBeat)?{startBeat:range.startBeat,endBeat:range.endBeat}:null;this.render();
-  try{const result=await this.engine.setLoopRegion(range);this.assertContext(context);this.draft=null;this.onChanged(result);this.render();return result;}
+  try{const result=await this.engine.setLoopRegion(range);this.assertContext(context);this.draft=null;this.onChanged(result,range);this.render();return result;}
   finally{this.busy=false;this.draft=null;if(!this.active)this.render();}
  }
  open(){

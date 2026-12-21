@@ -3273,7 +3273,7 @@ let keyboardClipNodes=new Map(),keyboardClipTransforms=new Map();
 const playlistKeyboard=new PlaylistKeyboardGesture({getProject:()=>project,getSelectedIds:()=>playlistSelection.ids,getSnap:()=>+$('#snap').value,getMaxTrack:()=>$$('.track-lane').length-1,getScope:()=>({load:engine.loadVersion,context:engine.session.contextVersion}),getContext:()=>({pianoActive:activeEditor()==='piano',dialogOpen:shortcutDialogOpen(),playlistActive:activeEditor()==='playlist'}),canStart:()=>!engine.interacting&&!windows.dragging&&playlistEditable(),canContinue:()=>!rangeBusy()&&!sliceBusy()&&!engine.loading&&!engine.editBlocked&&!windows.dragging,onStart:({selectedIds})=>{keyboardClipNodes=new Map($$('#playlist .clip[data-clip]').filter(node=>selectedIds.has(node.dataset.clip)).map(node=>[node.dataset.clip,node]));keyboardClipTransforms=new Map([...keyboardClipNodes].map(([id,node])=>[id,node.style.transform]));engine.interacting=true;activePlaylistCancel=()=>playlistKeyboard.cancel();},paint:({initial,clips,selectedIds})=>{const before=new Map(initial.map(clip=>[String(clip.id),clip]));for(const clip of clips){const id=String(clip.id),node=keyboardClipNodes.get(id),original=before.get(id);if(!node||!selectedIds.has(id))continue;const rowHeight=node.closest('.track-lane')?.getBoundingClientRect().height||playlistLaneHeight;node.style.transform=`translate3d(${(clip.start-original.start)*barWidth/4}px,${(clip.track-original.track)*rowHeight}px,0)`;}},restore:()=>{for(const [id,node]of keyboardClipNodes)node.style.transform=keyboardClipTransforms.get(id);keyboardClipNodes.clear();keyboardClipTransforms.clear();},onFinish:()=>{activePlaylistCancel=null;engine.interacting=false;},commit:({clips,selectedIds})=>{for(const clip of clips){if(!selectedIds.has(String(clip.id)))continue;const original=findClip(clip.id);if(original)Object.assign(original,{start:clip.start,track:clip.track});}changed();},onBlocked:toast,onError:fail});
 window.addEventListener('beforeunload',()=>playlistKeyboard.destroy(),{once:true});window.addEventListener('beforeunload',()=>{try{flCursors?.stop();}catch{}},{once:true});
 
-playlistLoop=new PlaylistLoopRegion({ruler:$('#timeline-ruler'),viewport:$('#arrangement-scroll'),engine,getProject:()=>project,getScale:()=>barWidth,getSnap:()=>Number($('#snap').value),dialog,onError:fail,onGestureEnd:()=>{if(engine.pending)engine.update(engine.pending);},onRulerClick:markersRulerMenu,onChanged:()=>{lastLoopKey='';renderPlaylist();updateTick(engine.positionAt());toast('Loop change acknowledged by Freestyle.');}});
+playlistLoop=new PlaylistLoopRegion({ruler:$('#timeline-ruler'),viewport:$('#arrangement-scroll'),engine,getProject:()=>project,getScale:()=>barWidth,getSnap:()=>Number($('#snap').value),dialog,onError:fail,onGestureEnd:()=>{if(engine.pending)engine.update(engine.pending);},onRulerClick:markersRulerMenu,onChanged:(result,range)=>{lastLoopKey='';flSendLoop(range);renderPlaylist();updateTick(engine.positionAt());toast('Loop change acknowledged by Freestyle.');}});
 // FL Playlist time + loop markers (L09/P36): saved per project through Studio API getMarkers/setMarkers; a loop marker applies the existing Playlist loop.
 cloudMarkers=new CloudMarkers({engine,onChange:()=>renderMarkers()});
 playlistMarkers=new PlaylistMarkerEditor({ruler:$('#timeline-ruler'),viewport:$('#arrangement-scroll'),store:cloudMarkers,getScale:()=>barWidth,getSnap:()=>Number($('#snap').value),canEdit:markersEditable,seek:seekToMarkerBeat,applyLoop:range=>playlistLoop.apply(range).catch(fail),showMenu:menu,askName:textDialog,onError:fail,onChange:()=>historyNewStep('markers')});
@@ -3738,6 +3738,19 @@ const flLiveTempo=throttleInput(bpm=>{
  const state=flLive.state();if(!Object.hasOwn(state,'tempo')||state.tempo===bpm)return;
  try{flLive.send([['tempo',bpm]]);}catch(error){clientLog('fl-tempo-live-failed',{code:String(error?.code||error?.message||error).slice(0,80)});}
 },32);
+/** A loop drawn on the ruler reaches FL Studio at once as the room's `lp` key ({s, e} in FL ticks at the room's
+ * `ppq`; null = no loop), as FL's own loop does the other way. Without it FL heard of the loop only once the
+ * server had read it back from the engine (1.5 s). Nothing is sent for a room no FL Studio has published `ppq` to. */
+function flSendLoop(range){
+ try{
+  if(!flTrackMuteLive()||!flLive.room.canSend)return false;
+  const state=flLive.state(),ppq=Number(state.ppq);if(!Object.hasOwn(state,'ppq')||!(ppq>0))return false;
+  const value=range?.enabled===false?null:Number.isFinite(range?.startBeat)&&Number.isFinite(range?.endBeat)&&range.endBeat>range.startBeat&&range.startBeat>=0
+   ?{s:Math.round(range.startBeat*ppq),e:Math.round(range.endBeat*ppq)}:undefined;
+  if(value===undefined||JSON.stringify(state.lp??null)===JSON.stringify(value))return false;
+  flLive.send([['lp',value]]);clientLog('fl-loop-sent',{on:!!value});return true;
+ }catch(error){clientLog('fl-loop-not-sent',{code:String(error?.code||error?.message||error).slice(0,80)});return false;}
+}
 /** FL's Song/Pattern mode in the live room (`tp/loop`: 1 = song). True when it was sent or the room has no such key
  * (an FL-less project, an older desktop); false when the room refused it, with the reason shown. */
 function sendNativePlaybackMode(next,why){
