@@ -5194,12 +5194,17 @@ async function flPublishClipTrims(){
 // here too, as one edit, once the project is idle. A number is tried once per mark. Freestyle removes it itself
 // when the room has its studio peer, so this only acts on a pattern still there after that would have landed:
 // at 600 ms the view's own delete raced Freestyle's and was refused ("Not saved").
-const flPatternsRemoved=new Set();let flPatternDeleteTimer=null;const FL_PATTERN_DELETE_WAIT_MS=3000;
+// The wait counts from when this page first saw the mark: the timer is shared with every repaint, so a timer
+// queued just before FL's delete fired within ms of it and the view's delete raced Freestyle's again.
+const flPatternsRemoved=new Set(),flPatternDeleteSeen=new Map();let flPatternDeleteTimer=null;const FL_PATTERN_DELETE_WAIT_MS=3000;
 function flRemoveDeletedPatterns(){
  flPatternDeleteTimer=null;if(!flLive?.active||!flLive.room.joined||!flLive.room.canSend||project?.cloud?.projectId!==engine.projectId)return;
  const marked=flDeletedPatterns(flLive.state());for(const number of [...flPatternsRemoved])if(!marked.includes(number))flPatternsRemoved.delete(number);
  const numberOf=pattern=>{const imported=pattern?.cloudRaw?.pattern?.importSource??pattern?.cloudRaw?.importSource;return imported?.format==='flp'?imported.patternId:null;};
- const gone=project.patterns.filter(pattern=>pattern.cloudId&&marked.includes(numberOf(pattern))&&!flPatternsRemoved.has(numberOf(pattern)));if(!gone.length)return;
+ const now=Date.now();for(const number of marked)if(!flPatternDeleteSeen.has(number))flPatternDeleteSeen.set(number,now);for(const number of [...flPatternDeleteSeen.keys()])if(!marked.includes(number))flPatternDeleteSeen.delete(number);
+ const due=pattern=>now-(flPatternDeleteSeen.get(numberOf(pattern))??now)>=FL_PATTERN_DELETE_WAIT_MS;
+ const marks=project.patterns.filter(pattern=>pattern.cloudId&&marked.includes(numberOf(pattern))&&!flPatternsRemoved.has(numberOf(pattern))),gone=marks.filter(due);
+ if(gone.length<marks.length)flQueueDeletedPatterns();if(!gone.length)return;
  if(engine.pending||engine.inFlight||workspaceBusy()){flQueueDeletedPatterns();return;}
  if(project.patterns.length-gone.length<1)return;
  const ids=new Set(gone.map(pattern=>pattern.id)),done=edit(()=>{project.patterns=project.patterns.filter(pattern=>!ids.has(pattern.id));project.clips=project.clips.filter(clip=>!ids.has(clip.patternId));if(ids.has(project.selectedPattern))project.selectedPattern=project.patterns[0].id;});
