@@ -5177,8 +5177,10 @@ async function flPublishClipTrims(){
  }catch(error){clientLog('fl-clip-trim-failed',{id,error:String(error?.message||error).slice(0,160)});}}
 }
 // A pattern deleted in FL Studio (`pat/<N>/del` = 1): the Studio pattern with that FL number and its clips are removed
-// here too, as one edit, once the project is idle. A number is tried once per mark.
-const flPatternsRemoved=new Set();let flPatternDeleteTimer=null;
+// here too, as one edit, once the project is idle. A number is tried once per mark. Freestyle removes it itself
+// when the room has its studio peer, so this only acts on a pattern still there after that would have landed:
+// at 600 ms the view's own delete raced Freestyle's and was refused ("Not saved").
+const flPatternsRemoved=new Set();let flPatternDeleteTimer=null;const FL_PATTERN_DELETE_WAIT_MS=3000;
 function flRemoveDeletedPatterns(){
  flPatternDeleteTimer=null;if(!flLive?.active||!flLive.room.joined||!flLive.room.canSend||project?.cloud?.projectId!==engine.projectId)return;
  const marked=flDeletedPatterns(flLive.state());for(const number of [...flPatternsRemoved])if(!marked.includes(number))flPatternsRemoved.delete(number);
@@ -5189,7 +5191,7 @@ function flRemoveDeletedPatterns(){
  const ids=new Set(gone.map(pattern=>pattern.id)),done=edit(()=>{project.patterns=project.patterns.filter(pattern=>!ids.has(pattern.id));project.clips=project.clips.filter(clip=>!ids.has(clip.patternId));if(ids.has(project.selectedPattern))project.selectedPattern=project.patterns[0].id;});
  if(done!==false){for(const pattern of gone)flPatternsRemoved.add(numberOf(pattern));toast(`${gone.map(pattern=>pattern.name).join(', ')} deleted in FL Studio.`);clientLog('fl-pattern-deleted-in-fl',{patterns:gone.length});}
 }
-function flQueueDeletedPatterns(){if(flPatternDeleteTimer==null)flPatternDeleteTimer=setTimeout(()=>{try{flRemoveDeletedPatterns();}catch(error){clientLog('fl-pattern-delete-failed',{error:String(error?.message||error).slice(0,160)});}},600);}
+function flQueueDeletedPatterns(){if(flPatternDeleteTimer==null)flPatternDeleteTimer=setTimeout(()=>{try{flRemoveDeletedPatterns();}catch(error){clientLog('fl-pattern-delete-failed',{error:String(error?.message||error).slice(0,160)});}},FL_PATTERN_DELETE_WAIT_MS);}
 /** A step row another member set in the room (`ch/<c>/g/<pattern>`) is drawn at once on the selected pattern. The
  * saved read flScoreFollow asks for still follows and replaces it; before this the rack waited for that read
  * (stage 2026-12-21: FL step click -> browser 1.9-2.3 s, of which the room op took 0.6 s). Nothing is saved here. */
