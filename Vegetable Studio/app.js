@@ -177,6 +177,9 @@ import {setFlInsertMix,applyFlInsertAnswer} from './fl-insert-mix.js';
 import {installFlLive} from './fl-live-ui.js';
 import {cacheFlWave} from './fl-live-wave.js';
 import {flSamplerNoteOps,flSamplerRefresh} from './fl-sampler-notes.js';
+import {createFlScoreFollow} from './fl-score-follow.js';
+import {RoomTransportFollower} from './room-transport.js';
+import {installSessionBanner,sessionNotices,roomNoticeText} from './session-notice.js';
 import {patternIdForFlNumber} from './mirror-view-follow.js';
 import {FlSelectionIntent,flPatternInRoom} from './fl-selection-intent.js';
 import {flSelectedPattern,flSelectPatternOps,flDeletedPatterns,flRoomPpq,flPatternNumbers,flNextPatternNumber,flAudioClipSync,flSliceOps,flPlacementOffsetTicks,flPairedClipMoves,flAudioClipTrackOps,flMutedTracks,flTrackMuteOps,flSoloTracks,flTrackSoloOps,flTrackAudible,flTrackName,flTrackNameOps,flChannelSolo,flChannelSoloExclusiveOps,flSoloChannels,flInsertSolo,flInsertSoloOps,flInsertSoloExclusiveOps,flSoloInserts} from './fl-room.js';
@@ -336,7 +339,7 @@ function changed(render=true,onAccepted){
  // The engine only advances editSeq after accepting a local write. Dispatch
  // rack deltas here, before rendering, with the exact sequence for rollback.
  if(typeof onAccepted==='function'&&engine.editSeq>previousSeq){
-  try{onAccepted();}catch(error){clientLog('fl-rack-save-fallback',{code:error?.code??null});}
+  try{onAccepted();}catch(error){clientLog('fl-rack-save-fallback',{code:error?.code??null});rackLiveFailed(error);}
  }
  if(render)renderAll();else renderSummary();
 }
@@ -892,6 +895,11 @@ function rackGestureCommit(result){
 // A row is a single wire value, so merge onto the room's latest bits rather
 // than copying the browser's potentially older snapshot of the whole row.
 const liveRackWrites=new Map();
+// The step is saved to the project, but the live room did not take it: say so (it used to be a log line only).
+function rackLiveFailed(error){
+ const why=error?.code==='fl_room_viewer'||error?.code==='fl_room_not_joined'?error.message:'the live session did not take it';
+ toast(`The steps were saved to the project, but FL Studio did not get them live: ${why}`.replace(/[.\s]*$/,'.'));
+}
 function publishRackSteps(changed,before,registered=new Map()){
  if(!flRoomActive()||!flLive.room.canSend)return;
  const selected=pattern();if(!selected)return;
@@ -951,7 +959,7 @@ function publishRackSteps(changed,before,registered=new Map()){
     if(undo.length)flLive.send(undo);
    }).catch(error=>clientLog('fl-rack-settle-failed',{code:error?.code??null}));
   }
-  catch(error){clientLog('fl-rack-save-fallback',{code:error?.code??null});}
+  catch(error){clientLog('fl-rack-save-fallback',{code:error?.code??null});rackLiveFailed(error);}
  }
 }
 function editRackRows(changes){
@@ -3737,6 +3745,7 @@ function cancelCloudPlayForMirror(reason,{dawPlaying=!!mirrorUi?.controller?.req
  return true;
 }
 async function togglePlay({stopInsteadOfPause=false}={}){
+ roomTransport.local();
  if(stopInsteadOfPause&&mirrorUi?.controller?.recording)return stop();
  const mirror=mirrorUi?.controller;
  if(mirror?.connected){const sent=!engine.loading&&!mirror.recording&&mirrorUi.togglePlayback(mode);/* the button shows the press on the next frame */startTransportFrames();return sent;}
@@ -3756,6 +3765,7 @@ async function finishRecordingForStop(){
  if(context||engine.recorder.recording){const capture=toggleRecord({transportStop:true}),saving=context?.stopPromise;await capture;if(saving)await saving;if(engine.recorder.recording||engine.recordingContext)throw new Error('Finish saving the microphone take before changing playback mode.');}
 }
 function stop(){
+ roomTransport.local();
  stopBrowserTake();
  if(noteRec?.mirror)finishMirrorNotes();
  const mirror=mirrorUi?.controller;
@@ -3772,11 +3782,31 @@ function stop(){
  if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;try{if(engine.localStopHold)updateTick(engine.positionAt());}catch{}
  const pending=request.finally(()=>{if(stopRequest===pending){stopRequest=null;paintTransportBusy();}});stopRequest=pending;paintTransportBusy();return pending;
 }
+// Play and Stop as the session's room relays them (room-transport.js): the button follows a DAW member's or the
+// Freestyle engine's transport at once, before the engine clock reports it. Listen only: nothing is sent back.
+const roomTransport=new RoomTransportFollower({selfId:()=>{try{return freestyleHost()?.dawRoom?.selfId?.()||null;}catch{return null;}}});
+let roomTransportBound=null,roomTransportOff=null;
+function onRoomTransport(frame,meta={}){
+ const busy=!!mirrorUi?.drivesPlayhead||!!engine.playAttempt||!!currentPlayClockRead()||!!stopRequest||modeSwitchPending;
+ const result=roomTransport.frame(frame,{replay:meta.replay===true,mirrorDrives:busy});
+ if(!result.changed&&!result.refresh)return;
+ clientLog('room-transport',{from:frame?.from??null,kind:frame?.kind??null,play:frame?.play??null,replay:meta.replay===true,shown:result.changed});
+ // A read of the engine's clock, so the playhead catches up without waiting for the next poll. Never a command.
+ if(result.refresh&&engine.ready&&!engine.loading&&!mirrorUi?.drivesPlayhead)try{engine.session.refreshTransportClock?.()?.catch?.(()=>{});}catch{}
+ if(result.changed){lastTickKey='';updateTick(mirrorUi?.positionAt(performance.now())||engine.positionAt?.()||{beat:engine.beat,playing:engine.playing});startTransportFrames();}
+}
+function bindRoomTransport(){
+ let room=null;try{room=freestyleHost()?.dawRoom||null;}catch{}
+ if(room===roomTransportBound)return;
+ try{roomTransportOff?.();}catch{}roomTransportOff=null;roomTransportBound=room;roomTransport.reset();
+ // Optional host API: a host without it leaves the button on the engine clock, as before.
+ if(typeof room?.onTransport==='function')try{roomTransportOff=room.onTransport(onRoomTransport)||null;}catch{}
+}
 let playheadFrame=null,lastTimeText='',rulerScrubBeat=null;paintTimeReadout($('#time-value'),$('#time-value').textContent);
 function updateTick(t){
  renderMetronome();updateSongPlayingFeedback(t);
  const dragging=windows.dragging,unknown=transportClockUnknown(t);
- const button=$('#play');if(engine.playAttempt||button.classList.contains('starting'))paintTransportBusy();/* Mirroring: the button shows this page's own Play or Stop from the press on (mirror-controller.js positionAt). */const lit=t.mirror?!!t.intentPlaying:!!t.playing;if(button.classList.contains('playing')!==lit){button.classList.toggle('playing',lit);button.textContent=lit?'Ⅱ':'▶';}
+ const button=$('#play');if(engine.playAttempt||button.classList.contains('starting'))paintTransportBusy();/* Mirroring: the button shows this page's own Play or Stop from the press on (mirror-controller.js positionAt). */const lit=t.mirror?!!t.intentPlaying:roomTransport.lit(!!t.playing);if(button.classList.contains('playing')!==lit){button.classList.toggle('playing',lit);button.textContent=lit?'Ⅱ':'▶';}
  button.dataset.transportState=unknown?'unknown':t.playing?'playing':'stopped';if(!engine.playAttempt&&!currentPlayClockRead()&&!modeSwitchPending&&!stopRequest){button.title=unknown?unknownPlaybackTitle:playButtonTitle;button.setAttribute('aria-label',button.title);}
  // Preview playback acknowledgement and its display clock are separate:
  // an unavailable audio-device position must not retain an old song counter.
@@ -3794,7 +3824,7 @@ function updateTick(t){
  $('#song-playhead').style.display=rolling&&mode==='song'?'block':'none';$('#song-playhead').dataset.timelineX=String(beat/4*barWidth);$('#song-playhead').style.transform=`translate3d(${beat/4*barWidth}px,0,0)`;syncPlaylistCursorViewport();
  $('#piano-playhead').style.display=phase.active?'block':'none';if(phase.active)$('#piano-playhead').style.transform=`translate3d(${phase.beat/4*pianoBarWidth}px,0,0)`;
 }
-function renderTransportFrame(at){playheadFrame=null;const tick=mirrorUi?.positionAt(at)||engine.positionAt?.(at)||{beat:engine.beat,playing:engine.playing};updateTick(tick);if((tick.playing||tick.settling)&&tick.clockAvailable!==false)playheadFrame=requestAnimationFrame(renderTransportFrame);}
+function renderTransportFrame(at){playheadFrame=null;const tick=mirrorUi?.positionAt(at)||engine.positionAt?.(at)||{beat:engine.beat,playing:engine.playing};updateTick(tick);if((tick.playing||tick.settling||roomTransport.settling)&&tick.clockAvailable!==false)playheadFrame=requestAnimationFrame(renderTransportFrame);}
 function startTransportFrames(){if(playheadFrame===null)playheadFrame=requestAnimationFrame(renderTransportFrame);}
 // Default primes its sink/receiver on pointer intent over the transport and rack : the first Space/Play is instant.
 document.addEventListener('pointerdown',event=>{if(!mirrorUi?.controller?.connected&&event.target?.closest?.('#play,#mode,#stop,#rack'))engine.primeTransport?.('pointer-intent');},{passive:true,capture:true});
@@ -4789,7 +4819,7 @@ engine.onProject=next=>{if(windows.dragging){queuedProject=next;return;}applyPro
 // are repainted (a full renderAll per rapid ⌘Z press cost ~110 ms). The
 // confirmed model renders everything through onProject when the chain settles.
 engine.onProjectPreview=(next,areas=['playlist'])=>{if(windows.dragging){queuedProject=next;return;}if((next.cloud?.projectId||next.id)!==(project?.cloud?.projectId||project?.id)){applyProjectUi(next);return;}activePlaylistCancel?.();if(areas.includes('rack'))activeRackCancel?.();if(areas.includes('piano'))activePianoCancel?.();const selection=[...playlistSelection.ids];project=next;if(!project.channels.length)project.channels=[{id:'empty',name:'Add a cloud channel',type:'cloud',volume:1,pan:0,effects:{}}];if(!project.patterns.length)project.patterns=[{id:'empty',name:'New pattern',bars:1,steps:{},notes:{}}];if(!project.channels.find(c=>c.id===selectedChannel))selectedChannel=project.channels[0].id;playlistSelection.sync(project);playlistSelection.select(selection);if(areas.includes('patterns'))renderPatterns();if(areas.includes('rack'))renderRack();if(areas.includes('piano'))renderPiano();if(areas.includes('mixer'))renderMixer();renderPlaylist();};
-engine.onProjectLoaded=()=>{try{traceRoomReceive(freestyleHost()?.dawRoom);}catch{}syncMixRevision();mirrorUi?.syncProject();flLive?.sync();mirrorUi?.repaint();flSelectionRoomChanged({reset:true});};
+engine.onProjectLoaded=()=>{try{traceRoomReceive(freestyleHost()?.dawRoom);}catch{}try{bindRoomTransport();roomTransport.reset();}catch{}try{flScoreFollow.reset();}catch{}try{sessionBanner?.clearAlerts();paintSessionBanner();}catch{}syncMixRevision();mirrorUi?.syncProject();flLive?.sync();mirrorUi?.repaint();flSelectionRoomChanged({reset:true});};
 // Issue #4: finalize answered "placed": the take shows at its engine start and length now; the project read that follows draws the saved row.
 engine.onTakePlaced=info=>{if(info.projectId!==engine.projectId)return;if(liveRecordingClip.place({startSec:info.startSec,durationSec:info.durationSec,clipId:info.clipId}))clientLog('recording-placed',{takeId:info.takeId,clipId:info.clipId,durationSec:info.durationSec});};
 // Issue #4: the background half of a placed take. A refusal means Freestyle removed the placed clip.
@@ -4819,7 +4849,9 @@ async function pauseForHiddenView(){
  try{setPlaylistCursor(engine.positionAt().beat);}catch{}$('#play').classList.remove('playing');$('#play').textContent='▶';$('#status-message').textContent='Paused';
 }
 const samplerRefresh=flSamplerRefresh(engine);
-const embeddedStudio=startEmbeddedStudio({engine,onProjectUpdated:samplerRefresh.updated,stop:()=>stop(),pause:()=>pauseForHiddenView(),releaseInput:()=>{typingAudition.releaseAll();midiInput?.releaseAll();cloudLibrary?.stopPreview();},onLoaded:()=>requestMixerInspection(),onError:fail,repaint:()=>{animate();try{updateTick(engine.positionAt?.()||{beat:engine.beat,playing:engine.playing,mode});}catch{}},log:clientLog,
+// Steps and notes edited in FL Studio are drawn from the saved project: read it again when the room says so.
+const flScoreFollow=createFlScoreFollow({refresh:()=>engine.scheduleInteractiveRefresh(true),isActive:()=>!!engine.ready&&!engine.loading&&!!flLive?.active&&project?.cloud?.projectId===engine.projectId,log:(name,data)=>{try{clientLog(String(name),data instanceof Error?{error:String(data.message)}:data||{});}catch{}}});
+const embeddedStudio=startEmbeddedStudio({engine,onProjectUpdated:updated=>{samplerRefresh.updated(updated);if(updated?.id&&updated.id===engine.projectId)flScoreFollow.hostUpdated();},stop:()=>stop(),pause:()=>pauseForHiddenView(),releaseInput:()=>{typingAudition.releaseAll();midiInput?.releaseAll();cloudLibrary?.stopPreview();},onLoaded:()=>requestMixerInspection(),onError:fail,repaint:()=>{animate();try{updateTick(engine.positionAt?.()||{beat:engine.beat,playing:engine.playing,mode});}catch{}},log:clientLog,
  onStatus:({hint,status,session})=>{$('#hint').textContent=hint;$('#status-message').textContent=status;$('#session-status').textContent=session;}});
 animate();
 // Small read-only diagnostic surface for verifying the currently running workstation.
@@ -4956,6 +4988,7 @@ Object.assign(window.vegetableStudio,{rackSampleUpload,samplePlacement,patternLe
 // channel), follows its view, shows its plug-in windows, plays notes and records into it. Mozart otherwise.
 var flLive=null;
 try{traceRoomReceive(freestyleHost()?.dawRoom);}catch{}
+try{bindRoomTransport();}catch{}
 try{flLive=installFlLive({getHost:freestyleHost,getBpm:()=>Number(project.bpm)||120,getProjectId:()=>engine.projectId,getPairedAudioKeys:()=>flAudioTracked.synced&&flAudioTracked.projectId===engine.projectId?new Set([...[...flAudioTracked.map.values()].map(entry=>entry.key),...flServerPairedKeys()]):null,getRoom:()=>freestyleHost()?.dawRoom,getRawProject:()=>project?.cloud?.rawProject,isFlProject:()=>project?.cloud?.rawProject?.dawView?.daw==='fl',$,esc,menu,toast,fail,textDialog,dialog:(title,content,options)=>dialog(title,content,options),raiseWindow:element=>windows.raise(element),uid,getBarWidth:()=>barWidth,getBeatsPerBar:()=>project?.beatsPerBar||4,getSnapBeats:()=>+$('#snap').value||0,getPlayheadBeat:()=>automationPlayheadBeat(),canEdit:()=>!!engine.ready,openEffectWindow:(track,slot)=>{if(!mirrorUi?.openEffect?.(track,slot))toast(mirrorUi?.pluginRefusal?.(undefined,{always:true})||'The plug-in window opens when FL Studio is mirrored in this session.');},onRoomChange:()=>{syncPlaylistTrackLeds();syncNativePlaybackMode();try{flRoomSoloChanged();}catch{}try{flCursors?.sync();}catch{}if(flLive?.mixerTrack(currentMixerRow())!=null)renderEffects();},log:(name,data)=>{try{clientLog(String(name),data instanceof Error?{error:String(data.message)}:data||{});}catch{}}});flLive.sync();}catch(error){console.warn('[fl-live] unavailable:',error?.message||error);}
 // Cursor dots: where this page points goes to the session's other members as an FL window position, and theirs are
 // drawn over the Playlist, Piano roll, Channel Rack and Mixer (fl-cursors.js).
@@ -5061,7 +5094,8 @@ function flRemoveDeletedPatterns(){
  if(done!==false){for(const pattern of gone)flPatternsRemoved.add(numberOf(pattern));toast(`${gone.map(pattern=>pattern.name).join(', ')} deleted in FL Studio.`);clientLog('fl-pattern-deleted-in-fl',{patterns:gone.length});}
 }
 function flQueueDeletedPatterns(){if(flPatternDeleteTimer==null)flPatternDeleteTimer=setTimeout(()=>{try{flRemoveDeletedPatterns();}catch(error){clientLog('fl-pattern-delete-failed',{error:String(error?.message||error).slice(0,160)});}},600);}
-try{flLive?.room.onChange(({ops,own,reset,local})=>{
+try{flLive?.room.onChange(({ops,own,reset,local,refused})=>{
+ try{flScoreFollow.room({ops,own,reset,local,refused});}catch{}
  if(reset)liveRackWrites.clear();
  else if(!own)for(const [key] of ops||[])liveRackWrites.delete(key);
  flQueueAudioClips();flQueueDeletedPatterns();
@@ -5083,10 +5117,29 @@ engine.session.onFlEdit=detail=>{
 };
 engine.session.flRoomState=()=>flLive?.state()||{};
 engine.session.addEventListener('placement-created',event=>{const id=event.detail?.placementId;if(typeof id==='string')engine.session.onFlEdit({placement:id});});
+// The banner under the toolbar (session-notice.js): the host has not allowed sharing yet, view-only, room away.
+var sessionBanner=null;
+function paintSessionBanner(){
+ if(!sessionBanner)return;
+ try{
+  const room=flLive?.room,peers=(()=>{try{return freestyleHost()?.dawRoom?.peers?.()||[];}catch{return[];}})(),self=(()=>{try{return freestyleHost()?.dawRoom?.selfId?.()||null;}catch{return null;}})();
+  const host=peers.find(peer=>peer?.id!==self&&peer?.dawConnected===true&&peer?.name)||null;
+  sessionBanner.update(sessionNotices({mirror:mirrorUi?.controller?.status()||null,hostName:host?.name||null,
+   room:{active:!!flLive?.active,role:room?.role??null,reconnecting:!!room?.reconnecting,queued:room?.queued||0,waiting:room?.waiting??null}}));
+ }catch(error){console.warn('[session-banner]',error?.message||error);}
+}
+try{sessionBanner=installSessionBanner({below:$('header.toolbar')});}catch(error){console.warn('[session-banner] unavailable:',error?.message||error);}
+try{flLive?.room.onNotice(notice=>{
+ const text=roomNoticeText(notice);
+ clientLog('fl-room-notice',{kind:notice?.kind??null,reason:notice?.reason??null,code:notice?.code??null,keys:(notice?.keys||[]).slice(0,8),sent:notice?.sent??null});
+ if(text){sessionBanner?.alert(text,{title:notice.kind==='dropped'?'Not sent':'Not applied'});toast(text);}
+ else if(notice?.kind==='restored'&&notice.sent)toast(`Back in the live session: ${notice.sent} kept ${notice.sent===1?'edit was':'edits were'} sent.`);
+ paintSessionBanner();queueRackControlSync();
+});}catch{}
 var mirrorUi=null;
 let followedChannel=null;
 try{
- mirrorUi=installMirrorUi({trace:clientLog,cloudPlayPending:()=>!!(engine.playAttempt||currentPlayClockRead()),cancelCloudPlay:cancelCloudPlayForMirror,isFlRoomLive:flRoomActive,onFollowChange:()=>{flSelectionIntent.clear();queueFlSelection();},host:freestyleHost(),monitor:engine.monitor,getProject:()=>project,getProjectId:()=>{/* the host's project too: a project that failed to load (e.g. an empty FL project) can still be heard */let hosted='';try{hosted=String(freestyleHost()?.getProjectId?.()||'');}catch{}return engine.projectId||project?.cloud?.projectId||hosted;},
+ mirrorUi=installMirrorUi({trace:clientLog,onPaint:()=>paintSessionBanner(),cloudPlayPending:()=>!!(engine.playAttempt||currentPlayClockRead()),cancelCloudPlay:cancelCloudPlayForMirror,isFlRoomLive:flRoomActive,onFollowChange:()=>{flSelectionIntent.clear();queueFlSelection();},host:freestyleHost(),monitor:engine.monitor,getProject:()=>project,getProjectId:()=>{/* the host's project too: a project that failed to load (e.g. an empty FL project) can still be heard */let hosted='';try{hosted=String(freestyleHost()?.getProjectId?.()||'');}catch{}return engine.projectId||project?.cloud?.projectId||hosted;},
   anchor:$('.second-row .session-status'),dialog,decorate:(d,options)=>decoratePluginWindow(d,options),toast,playlistElement:$('#arrangement-scroll'),recordButton:$('#record'),
   setStatus:text=>{$('#status-message').textContent=text;$('#hint').textContent=text;},
   onPosition:pos=>{

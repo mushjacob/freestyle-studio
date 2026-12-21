@@ -1,0 +1,50 @@
+/** Play and Stop of the session as the room relays them (`host.dawRoom.onTransport`, docs/HOST_CONTRACT.md).
+ *
+ *  A DAW member's Play or Stop, and Freestyle's own engine (`server:studio`), reach the room about 100 ms after
+ *  the press. Without the DAW mirror this page otherwise learns of it from the cloud engine's clock, a second or
+ *  more later. `RoomTransportFollower` turns a relayed frame into a short-lived hint for the Play button: lit or
+ *  unlit at once, until the engine's own clock says the same (or `holdMs` passed, after which the clock decides
+ *  again, so a frame the engine never follows cannot latch the button).
+ *
+ *  It only listens: a frame never causes a transport command, here or in the caller. While the mirror drives the
+ *  playhead its `pos` messages are faster and exact, and the caller ignores this hint (`mirrorDrives`).
+ *
+ *  Pure: no DOM, no I/O; the clock is injected. */
+export const ROOM_TRANSPORT_HOLD_MS=3000;
+
+export class RoomTransportFollower{
+ constructor({now=()=>performance.now(),holdMs=ROOM_TRANSPORT_HOLD_MS,selfId=()=>null}={}){
+  Object.assign(this,{now,holdMs,selfId});this.hint=null;this.lastPlay=null;this.last=null;
+ }
+ /** A frame from the room. Returns what the caller should do: `{changed, playing, refresh}`; `changed` when the
+  *  button should be painted now, `refresh` when the engine clock should be read again (a read, never a command).
+  *  `replay` (the room's remembered frame at welcome or for a late subscriber) may be old: it never lights the
+  *  button, it only asks for a clock read. */
+ frame(frame,{replay=false,mirrorDrives=false}={}){
+  const none={changed:false,playing:null,refresh:false};
+  if(!frame||(frame.play!==0&&frame.play!==1))return none;
+  let self=null;try{self=this.selfId();}catch{}
+  if(self&&frame.from===self)return none;
+  const playing=frame.play===1,transition=this.lastPlay!==playing;
+  this.lastPlay=playing;this.last=frame;
+  if(replay)return{changed:false,playing,refresh:true};
+  // A beacon or a seek repeats the state: only a Play, a Stop or a change of state is news for the button.
+  if(frame.kind!=='play'&&frame.kind!=='stop'&&!transition)return none;
+  if(mirrorDrives){this.hint=null;return none;}
+  this.hint={playing,at:this.now(),from:frame.from??null,pos:frame.pos??null,ppq:frame.ppq??null};
+  return{changed:true,playing,refresh:true};
+ }
+ /** This page's own Play or Stop: the person's press wins over a relayed frame. */
+ local(){this.hint=null;}
+ /** The room is gone or another project: forget everything. */
+ reset(){this.hint=null;this.lastPlay=null;this.last=null;}
+ /** What the Play button shows: the hint while it holds, else `enginePlaying`. The hint ends as soon as the
+  *  engine reports the same state. */
+ lit(enginePlaying){
+  const hint=this.hint;if(!hint)return !!enginePlaying;
+  if(!!enginePlaying===hint.playing||this.now()-hint.at>=this.holdMs){this.hint=null;return !!enginePlaying;}
+  return hint.playing;
+ }
+ /** A hint is still waiting for the engine's clock (the caller keeps its frames running meanwhile). */
+ get settling(){return !!this.hint&&this.now()-this.hint.at<this.holdMs;}
+}
