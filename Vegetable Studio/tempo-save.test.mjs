@@ -65,3 +65,20 @@ test('a clip somebody else moved while the tempo was saved is left as they saved
  assert.equal(saved.placements[1].startMs,Math.round(9999*120/150));
  assert.equal(after.bpm,150);
 });
+
+test('the live room saves the whole tempo drag without a REST write or clip rewrite',async t=>{
+ const {scorePlan}=await import('./fl-score-room.js');
+ const {session,calls,saved}=fixture(t,{serverKeepsBeats:true});
+ saved.dawView={daw:'fl',patterns:[{patternId:'p1',number:2}]};
+ const before=await session.load('room'),next=structuredClone(before),sent=[];
+ session.saveRoomScore=(a,b)=>{
+  const plan=scorePlan(a,b,{tempo:120});
+  if(!plan)return false;
+  sent.push(...plan.ops);return true;
+ };
+ next.bpm=135;
+ const result=await session.applyProject(before,next);
+ assert.deepEqual(sent,[['tempo',135]]);
+ assert.deepEqual(calls,[]);
+ assert.deepEqual(result.clips.map(c=>c.start),[4,12]);
+});

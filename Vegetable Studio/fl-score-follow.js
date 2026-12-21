@@ -11,7 +11,7 @@
  *  the host says the project was updated. The read is the engine's idle-only background refresh; nothing is written.
  *
  *  Pure: timers and the refresh are injected. */
-export const SCORE_KEY=/^(?:ch\/\d+\/g\/\d+|pn\/\d+\/\d+\/.+)$/;
+export const SCORE_KEY=/^(?:tempo|cg\/\d+|pl\/\d+\/.+|pat\/\d+\/name|ch\/\d+\/g\/\d+|pn\/\d+\/\d+\/.+)$/;
 export const SCORE_REFRESH_DELAYS_MS=Object.freeze([500,2500]);
 
 export function createFlScoreFollow({refresh,isActive=()=>true,later=(fn,ms)=>globalThis.setTimeout(fn,ms),cancel=id=>globalThis.clearTimeout(id),delays=SCORE_REFRESH_DELAYS_MS,log=()=>{}}={}){

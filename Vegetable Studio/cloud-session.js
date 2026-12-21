@@ -1100,13 +1100,23 @@ export class CloudSession extends EventTarget {
   }
   isGenerativeAction(name){return this.generativeActions?.has(name)||MCP_ONLY_ACTIONS.has(name);}
   async applyProject(previous,next,{deferRefresh}={}) {
-    this.lastLaneMixPersistence=null;this.lastLaneMixRead=null;this.lastApplyIdMap={patterns:{},placements:{}};this.lastApplyProjected=false;
+    this.lastRoomScore=false;this.lastLaneMixPersistence=null;this.lastLaneMixRead=null;this.lastApplyIdMap={patterns:{},placements:{}};this.lastApplyProjected=false;
     previous={...previous,audioClips:array(previous.audioClips),channels:previous.channels.filter(c=>c.id!=='empty'),patterns:previous.patterns.filter(p=>p.id!=='empty')};
     next={...next,audioClips:Array.isArray(next.audioClips)?next.audioClips:previous.audioClips,channels:next.channels.filter(c=>c.id!=='empty'),patterns:next.patterns.filter(p=>p.id!=='empty')};
     for(const pattern of [...previous.patterns,...next.patterns]){if(pattern.cloudRaw)assertCompletePattern(pattern.cloudRaw);assertCompleteCanonicalData(pattern.steps);assertCompleteCanonicalData(pattern.notes);}
     if(next.clips.some(clip=>clip.patternId==='empty'))throw new Error('Create a cloud pattern before placing a clip.');
     if(!this.projectId || previous.cloud?.projectId!==this.projectId || next.cloud?.projectId!==this.projectId)throw new Error('The edit does not belong to the loaded cloud project. Reload it before editing.');
     const studioApi=previous.cloud?.rawState?.studioApi===true||this.rawState?.studioApi===true,mixFields=['volume','mute','solo',...(studioApi?['pan']:[])];
+    if(studioApi&&!this.closed&&this.saveRoomScore?.(previous,next)){
+      this.lastRoomScore=true;this.project=next;this.transportBpm=next.bpm;
+      return next;
+    }
+    // A room-created item does not yet have a REST id. Sending it as a
+    // creation again would duplicate the edit while the bridge is saving it.
+    if(previous.patterns.some(p=>p.roomNumber||Object.values(p.notes??{}).some(notes=>notes.some(note=>note.roomKey&&!note.cloudRaw)))||
+       previous.clips.some(clip=>clip.roomKey&&!clip.cloudId)){
+      throw new Error('Wait for the live session to finish saving the new notes, patterns or clips, then try this edit again.');
+    }
     const mixLaneIds=next.channels.filter(channel=>{const old=previous.channels.find(item=>item.id===channel.id);return old&&!channel.patternSource&&mixFields.some(field=>channel[field]!==old[field]);}).map(channel=>channelLane(channel));
     const withoutMix={...next,channels:next.channels.map(channel=>{const old=previous.channels.find(item=>item.id===channel.id);return old&&!channel.patternSource?{...channel,volume:old.volume,mute:old.mute,solo:old.solo,...(studioApi?{pan:old.pan}:{})}:channel;})};
     const laneMixOnly=mixLaneIds.length>0&&JSON.stringify(previous)===JSON.stringify(withoutMix);
