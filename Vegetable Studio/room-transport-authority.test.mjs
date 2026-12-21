@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {transportAuthorityRoom,roomTransportFrame,RoomTransportFollower,ROOM_TRANSPORT_PPQ} from './room-transport.js';
 import {createDawRoom} from './daw-room-client.js';
 
-const room=(peers,{self='web-1',sendTransport=()=>true}={})=>({selfId:()=>self,peers:()=>peers,sendTransport});
+const room=(peers,{self='web-1',sendTransport=()=>true,caps=['studio_transport']}={})=>({selfId:()=>self,peers:()=>peers,sendTransport,capabilities:()=>caps});
 
 test('a synced desktop DAW member makes the room the transport authority',()=>{
  const fl={id:'mac-1',daw:'FL Studio',dawConnected:true};
@@ -17,6 +17,10 @@ test('a synced desktop DAW member makes the room the transport authority',()=>{
  assert.equal(transportAuthorityRoom(room([fl],{self:null})),null,'not joined');
  assert.equal(transportAuthorityRoom({selfId:()=>'web-1',peers:()=>[fl]}),null,'a host without sendTransport');
  assert.equal(transportAuthorityRoom(null),null);
+ assert.equal(transportAuthorityRoom(room([fl],{caps:[]})),null,'the server does not drive the engine from the room');
+ assert.equal(transportAuthorityRoom({selfId:()=>'web-1',peers:()=>[fl],sendTransport:()=>true}),null,'a host without capabilities');
+ assert.equal(transportAuthorityRoom(room([{id:'mac-2',daw:'Ableton Live',dawConnected:true}])),null,'Ableton keeps the page driving');
+ assert.equal(transportAuthorityRoom(room([{id:'mac-3',daw:'Logic Pro',dawConnected:true}])),null,'Logic keeps the page driving');
 });
 
 test('frames: song plays from the beat in room ppq, a pattern from its start, mode names FL\'s loop mode',()=>{

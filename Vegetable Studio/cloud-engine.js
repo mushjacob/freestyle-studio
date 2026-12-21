@@ -148,6 +148,8 @@ export class CloudEngine{
   * reopen the project on its current first track, once per removed lane, as a project switch does. */
  reopenIfContextTrackGone(){
   if(this.loading||!this.ready||!this.projectId||this.session.projectId!==this.projectId)return false;
+  // Only when idle: never reload under playback, a recording, or an edit in flight.
+  if(this.playing||this.applying||this.pending||this.interacting||this.recordingContext||this.recorder?.recording)return false;
   const gone=this.session.trackId,next=staleContextTrack(this.session.rawProject,gone);
   if(!next||this.contextTrackReopened===`${this.projectId}:${gone}`)return false;
   this.contextTrackReopened=`${this.projectId}:${gone}`;const projectId=this.projectId;

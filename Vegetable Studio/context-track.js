@@ -7,6 +7,8 @@
  * nothing about the lane), and the replacement is picked the way the project is first opened. */
 export function staleContextTrack(project,trackId){
  if(!project||typeof trackId!=='string'||!trackId||!Array.isArray(project.lanes)||!project.lanes.length)return null;
+ // A pattern context or the backing is not a lane/take id: never stale (as savedHasTrack).
+ if(trackId.startsWith('pattern:')||trackId==='backing')return null;
  const live=item=>item&&typeof item.id==='string'&&!item.deleted;
  if(project.lanes.some(lane=>live(lane)&&lane.id===trackId))return null;
  if(Array.isArray(project.clips)&&project.clips.some(clip=>live(clip)&&clip.id===trackId))return null;

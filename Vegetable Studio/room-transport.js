@@ -20,14 +20,20 @@ export const ROOM_TRANSPORT_HOLD_MS=3000;
 /** Room positions this page sends are in this resolution (FL's default ppq). */
 export const ROOM_TRANSPORT_PPQ=96;
 
-/** `room` when it can take this page's transport and has a desktop DAW member (synced, not this page), else null. */
+/** The server capability that makes the room drive Freestyle's engine (server:studio follows room transport). */
+export const STUDIO_TRANSPORT_CAPABILITY='studio_transport';
+/** `room` when it can take this page's transport, else null: the server advertises studio_transport (else the
+ *  engine would not follow the room), and an FL Studio desktop member (synced, not
+ *  this page) is in the room. Other DAWs (Ableton, Logic) keep the page driving the engine, as before. */
 export function transportAuthorityRoom(room){
  if(!room||typeof room.sendTransport!=='function')return null;
+ let caps=[];try{caps=room.capabilities?.()||[];}catch{}
+ if(!Array.isArray(caps)||!caps.includes(STUDIO_TRANSPORT_CAPABILITY))return null;
  let self=null,peers=[];
  try{self=room.selfId?.()||null;}catch{}
  if(!self)return null;
  try{peers=room.peers?.()||[];}catch{}
- const daw=(Array.isArray(peers)?peers:[]).some(peer=>peer&&peer.id!==self&&peer.dawConnected===true&&peer.unsynced!==true&&!!desktopDawKind(peer.daw));
+ const daw=(Array.isArray(peers)?peers:[]).some(peer=>peer&&peer.id!==self&&peer.dawConnected===true&&peer.unsynced!==true&&desktopDawKind(peer.daw)==='fl');
  return daw?room:null;
 }
 /** The frame for this page's Play / Stop / Seek: `mode` 'song' | 'pattern' (FL's loop mode), `beat` in quarter notes

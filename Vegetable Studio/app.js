@@ -3833,6 +3833,8 @@ async function readTransportClockSettled(stillWanted){
 /** The live room when it is the transport authority (a desktop DAW member is in it, the mirror is not driving). */
 function roomTransportAuthority(){
  if(mirrorUi?.controller?.connected)return null;
+ // While a take records, Play / Stop / Space keep the recording path (finish the take first), as stop() does.
+ if(engine.recordingContext||engine.recorder?.recording)return null;
  try{return transportAuthorityRoom(freestyleHost()?.dawRoom);}catch{return null;}
 }
 function roomTransportBeat(){try{const beat=engine.positionAt?.()?.beat;return Number.isFinite(beat)?beat:editCursorBeat;}catch{return editCursorBeat;}}
