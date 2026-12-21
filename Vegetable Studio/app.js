@@ -1,6 +1,7 @@
 import {micMonitorEnabled,toggleMicMonitor} from './mic-monitor.js';
 import {startBrowserTake,stopBrowserTake} from './browser-take.js';
 import {bindRoomRack} from './fl-rack-room.js';
+import {roomTempoFrom,shownTempo} from './room-tempo.js';
 import './freestyle-standalone-host.js';
 import {buildHistoryRows,historyTitle,stepsToTarget} from './history-panel.js';
 import {syncProjectStepPiano,projectStepPiano,isStepPianoNote} from './step-piano.js';
@@ -814,7 +815,7 @@ function requireUiFeature(feature,options={}){return assertStudioApiFeature(feat
 function metronomeState(){return engine.metronome?.snapshot?.()??{status:'idle',actual:null,busy:false,available:null,error:null};}
 function renderMetronome(){const state=metronomeState(),button=$('#metronome'),availability=uiFeature('metronome'),key=JSON.stringify([state.actual,state.status,state.busy,state.error,engine.ready,engine.loading,availability.enabled]);if(key===metronomeRenderKey)return;metronomeRenderKey=key;button.classList.toggle('lit',state.actual===true);button.setAttribute('aria-pressed',state.actual===null?'mixed':String(state.actual===true));button.setAttribute('aria-busy',String(!!state.busy));button.dataset.metronomeStatus=state.status||'idle';button.disabled=!!state.busy||!engine.ready||!!engine.loading||!availability.enabled;button.title=!availability.enabled?availability.reason:!engine.ready?'Connect a Freestyle project to use the metronome':state.busy?'Updating metronome in Freestyle…':state.error?`Metronome: ${state.error}`:state.actual===null?'Metronome state is unknown; read and toggle in Freestyle':`Metronome ${state.actual?'on':'off'}`;}
 async function toggleMetronomeUi(){if(!engine.ready||engine.loading)return toast('Select or create a Freestyle project first.');if(engine.interacting||engine.applying||rangeBusy()||sliceBusy()||cloudLibrary?.writeBusy)return toast('Finish the current edit before changing the metronome.');try{requireUiFeature('metronome');const pending=engine.toggleMetronome();renderMetronome();const state=await pending;renderMetronome();return state;}catch(error){renderMetronome();fail(error);return null;}}
-function renderSummary(){$('#project-title').textContent=project.title;$('#project-summary').textContent=`${countLabel(rackChannelCount(),'channel')} · ${countLabel(projectPatternCount(),'pattern')} · ${countLabel(allClips().length,'clip')}`;if(!$('#tempo').dataset.dragging)$('#tempo').value=project.bpm;$('#tempo').disabled=project.cloud?.rawProject?.timingMap?.isConstantTempo===false;$('#tempo').title=$('#tempo').disabled?'Tempo map active · Options → Tempo and time signatures':'Tempo (BPM)';document.title=`${project.title} — Vegetable Studio`;renderMetronome();renderHistoryControls();}
+function renderSummary(){$('#project-title').textContent=project.title;$('#project-summary').textContent=`${countLabel(rackChannelCount(),'channel')} · ${countLabel(projectPatternCount(),'pattern')} · ${countLabel(allClips().length,'clip')}`;if(!$('#tempo').dataset.dragging)$('#tempo').value=shownTempo(project.bpm,flRoomTempoHeld);$('#tempo').disabled=project.cloud?.rawProject?.timingMap?.isConstantTempo===false;$('#tempo').title=$('#tempo').disabled?'Tempo map active · Options → Tempo and time signatures':'Tempo (BPM)';document.title=`${project.title} — Vegetable Studio`;renderMetronome();renderHistoryControls();}
 function patternSvg(p,color='currentColor',clip){return patternPreviewSvg(p,{color,clip,bpm:project.bpm});}
 function renderPatterns(){const p=pattern();$('#pattern-select').innerHTML=project.patterns.map(p=>`<option value="${esc(p.id)}" ${p.id===project.selectedPattern?'selected':''}>${esc(flPatternLabel(p,project))}</option>`).join('');$('#playlist-pattern-title').textContent='▸ '+flPatternLabel(p,project);
  $('#pattern-picker').innerHTML=project.patterns.map((p,i)=>`<div draggable="true" class="pattern-tile ${p.id===project.selectedPattern?'selected':''}" data-pattern="${esc(p.id)}" style="--clip-color:${colors[i%colors.length]}">▸ ${esc(flPatternLabel(p,project))}${patternSvg(p)}</div>`).join('')+(()=>{const audio=[],names=new Set();for(const c of project.audioClips||[]){const name=c.name||'Audio';if(!names.has(name)){names.add(name);audio.push(c);}}const auto=automationStore.persisted().map(envelope=>({envelope,host:automationHostClip(project,envelope.clipId,envelope)})).filter(item=>item.host);$('#pattern-picker').onclick=e=>{const audioEl=e.target.closest?.('[data-picker-audio]'),autoEl=e.target.closest?.('[data-picker-auto]');if(audioEl){const clip=(project.audioClips||[]).find(c=>c.id===audioEl.dataset.pickerAudio);if(!clip)return;playlistSelection.sync(project);playlistSelection.select([clip.id]);selectedClip=clip.id;paintPlaylistSelection();[...document.querySelectorAll('#playlist .clip[data-clip]')].find(el=>el.dataset.clip===clip.id)?.scrollIntoView?.({block:'nearest',inline:'nearest'});}else if(autoEl){const item=auto[Number(autoEl.dataset.pickerAuto)];if(item)openAutomation(item.host.clip,item.envelope).catch(fail);}};const group=(title,rows)=>rows.length?`<div class="picker-group-label">${title}</div>${rows.join('')}`:'';return group('Audio clips',audio.map(c=>`<div class="picker-item" data-picker-audio="${esc(c.id)}" title="${esc(c.name||'Audio')}">≋ ${esc(c.name||'Audio')}</div>`))+group('Automation clips',auto.map((item,i)=>`<div class="picker-item" data-picker-auto="${i}" title="${esc(item.host.clip.name||'Automation')}">⌁ ${esc(item.host.clip.name||'Automation')}</div>`));})();
@@ -5286,6 +5287,19 @@ function flDrawRoomPlaylist(ops){
  if(clips||names){try{if(names)renderPatterns();renderPlaylist();}catch(error){clientLog('fl-room-playlist-draw-failed',{error:String(error?.message||error).slice(0,160)});}clientLog('fl-room-playlist-drawn',{clips,names});}
  return clips+names;
 }
+/** A tempo another member set in the room is shown at once (room-tempo.js); the saved project follows and takes
+ * over (2026-12-21 run: a DAW tempo change reached this field after 1.2 s, of which the room op took 0.25 s). Nothing is saved here. */
+var flRoomTempoHeld=null;
+function flDrawRoomTempo(ops){
+ const bpm=roomTempoFrom(ops);if(bpm===null||!flRoomActive())return 0;
+ const field=$('#tempo');if(!field||field.disabled||field.dataset.dragging)return 0;
+ // Somebody typing a tempo of their own keeps it.
+ if(field.ownerDocument?.activeElement===field&&String(field.value)!==String(shownTempo(project.bpm,flRoomTempoHeld)))return 0;
+ flRoomTempoHeld={bpm,at:Date.now()};
+ if(String(field.value)===String(bpm))return 0;
+ field.value=String(bpm);clientLog('fl-room-tempo-drawn',{bpm});
+ return 1;
+}
 function flDrawRoomSteps(ops){
  if(!flRoomActive()||!Array.isArray(ops)||!ops.length)return 0;
  const selected=pattern();if(!selected||!selected.steps)return 0;
@@ -5308,7 +5322,7 @@ function flDrawRoomSteps(ops){
 try{flLive?.room.onChange(({ops,own,reset,local,refused})=>{
  try{flScoreFollow.room({ops,own,reset,local,refused});}catch{}
  try{if(reset)flClipShadow.clear();flShadowClips();}catch{}
- if(!own&&!local&&!refused&&!reset)try{flDrawRoomSteps(ops);flDrawRoomPlaylist(ops);}catch{}
+ if(!own&&!local&&!refused&&!reset)try{flDrawRoomSteps(ops);flDrawRoomPlaylist(ops);flDrawRoomTempo(ops);}catch{}
  else if(own||local)for(const [key,value] of ops||[])if(String(key).startsWith('pl/')){if(value==null)flClipShadow.delete(key);else if(value&&typeof value==='object')flClipShadow.set(key,value);}
  if(reset)liveRackWrites.clear();
  else if(!own)for(const [key] of ops||[])liveRackWrites.delete(key);
