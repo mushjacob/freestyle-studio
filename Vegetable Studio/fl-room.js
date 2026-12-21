@@ -335,69 +335,252 @@ export function flPlacementOffsetTicks(placement,{bpm=120,ppq=96}={}){
  return cycle>0&&offset>=cycle?offset%cycle:offset;
 }
 
+/** How long edits made while the room is briefly not joined are kept for the rejoin, and how many. */
+export const FL_ROOM_GAP_MS=20_000,FL_ROOM_QUEUE_MAX=512;
+/** How often an unconnected room is asked for again once the quick attempts are used up. */
+export const FL_ROOM_RETRY_MS=15_000;
+export const FL_ROOM_VIEWER_MESSAGE='You can view this project but not edit it: ask the owner for edit access.';
+const STEP_ROW_KEY=/^ch\/\d+\/g\/\d+$/,STEP_ROW=/^[01]{0,64}$/;
+
+/** What a room key is, in words for the person ("the steps of channel 3 in pattern 2"). */
+export function flRoomKeyLabel(key){
+ const text=String(key??''),insert=n=>Number(n)===0?'the Master track':`mixer track ${n}`;
+ let m;
+ if((m=/^ch\/(\d+)\/g\/(\d+)$/.exec(text)))return `the steps of channel ${Number(m[1])+1} in pattern ${m[2]}`;
+ if((m=/^pn\/(\d+)\/(\d+)\//.exec(text)))return `a note of channel ${Number(m[2])+1} in pattern ${m[1]}`;
+ if((m=/^ch\/(\d+)\/(vol|pan|mute|solo|name)$/.exec(text)))return `channel ${Number(m[1])+1}'s ${({vol:'volume',pan:'pan',mute:'mute',solo:'solo',name:'name'})[m[2]]}`;
+ if((m=/^mx\/(\d+)\/(vol|pan|mute|solo)$/.exec(text)))return `the ${({vol:'volume',pan:'pan',mute:'mute',solo:'solo'})[m[2]]} of ${insert(m[1])}`;
+ if((m=/^mx\/(\d+)\/eq\//.exec(text)))return `the EQ of ${insert(m[1])}`;
+ if((m=/^mx\/(\d+)\/(\d+)$/.exec(text)))return `effect slot ${m[2]} of ${insert(m[1])}`;
+ if((m=/^fx\/(\d+)\/(\d+)\/enabled$/.exec(text)))return `the on/off switch of effect slot ${Number(m[2])+1} of ${insert(m[1])}`;
+ if((m=/^fx\/(\d+)\/(\d+)\//.exec(text)))return `a plug-in control in effect slot ${Number(m[2])+1} of ${insert(m[1])}`;
+ if((m=/^gen\/(\d+)\//.exec(text)))return `a plug-in control of channel ${Number(m[1])+1}`;
+ if((m=/^pl\/(\d+)\//.exec(text)))return `a clip on Playlist track ${m[1]}`;
+ if((m=/^pat\/(\d+)\/name$/.exec(text)))return `the name of pattern ${m[1]}`;
+ if((m=/^pat\/(\d+)\/del$/.exec(text)))return `the removal of pattern ${m[1]}`;
+ if(text==='pat/sel')return 'the selected pattern';
+ if((m=/^a[tm]\/(\d+)$/.exec(text)))return `the automation clip on channel ${Number(m[1])+1}`;
+ if((m=/^ct\/(\d+)$/.exec(text)))return `the time stretching of channel ${Number(m[1])+1}`;
+ if((m=/^cs\/(\d+)$/.exec(text)))return `the audio file on channel ${Number(m[1])+1}`;
+ if(text==='pt/muted')return 'the Playlist track mutes';
+ if(text==='pt/solo')return 'the Playlist track solos';
+ if(text==='pt/names')return 'the Playlist track names';
+ if(text==='tempo')return 'the tempo';
+ return text?`"${text}"`:'an edit';
+}
+/** The keys of a batch in words: the first two, then "and N more". */
+export function flRoomKeysLabel(keys){
+ const labels=[...new Set((Array.isArray(keys)?keys:[]).map(flRoomKeyLabel))];
+ if(!labels.length)return 'an edit';
+ const shown=labels.slice(0,2).join(' and ');
+ return labels.length>2?`${shown} and ${labels.length-2} more`:shown;
+}
+/** A Channel Rack row written while the room was away, put onto the row the room holds now: only the steps this
+ *  page changed (`ours` against `base`) are taken, every other step stays as the room has it. Non-rows: `ours`. */
+export function flMergeStepRow(base,ours,theirs){
+ const row=value=>value==null?'':value;
+ if(![base,ours,theirs].every(value=>value==null||typeof value==='string'&&STEP_ROW.test(value)))return ours;
+ const b=row(base),o=row(ours),t=row(theirs);let out='';
+ for(let i=0;i<64;i++){const mine=o[i]==='1',was=b[i]==='1';out+=mine!==was?(mine?'1':'0'):(t[i]==='1'?'1':'0');}
+ return out.replace(/0+$/,'')||null;
+}
+
 /**
  * The page's membership of the FL room. `host.dawRoom` must offer `state`, `onOps` and `sendOps` (the standalone host
  * does; an older host does not, and then `available` is false and nothing is sent).
  *
- *  - `start()` joins (keeps the membership until `stop()`); safe to call again after a project change.
+ *  - `start()` joins (keeps the membership until `stop()`); safe to call again after a project change. A room that
+ *    cannot be joined now (no live session, the network) is asked for again: 1 s doubling five times, then every
+ *    15 s; only a refusal of this person (401, 403, a fatal error) ends it.
  *  - `state()` the room's keys; `{}` until joined.
- *  - `send(ops)` publishes; throws `fl_room_unavailable` / `fl_room_not_joined` with words for the person.
- *  - `onChange(cb)` cb({ops, own, reset}) after the picture changed.
+ *  - `send(ops)` publishes; throws `fl_room_unavailable` / `fl_room_not_joined` / `fl_room_viewer` with words for
+ *    the person.
+ *  - `onChange(cb)` cb({ops, own, reset, refused}) after the picture changed.
+ *  - `onNotice(cb)` cb({kind, ...}) for what the person must hear of: 'reconnecting', 'restored' ({sent}),
+ *    'dropped' ({keys, reason: 'timeout'|'viewer'|'overflow'|'left'}), 'refused' ({code, message, keys, reverted}),
+ *    'status' (role or connection changed).
+ *
+ * A gap. The host's socket drops now and then and is joined again within seconds. Through such a gap (up to
+ * `gapMs`) this membership stays `joined` for its callers: `state()` is the last picture with the edits made
+ * meanwhile on top, and `send()` keeps them, in order, and publishes them on the rejoin (a Channel Rack row is put
+ * onto the row the room holds by then). When the room is not back in time, or this member is a viewer by then, they
+ * are dropped and a 'dropped' notice names them; nothing is lost silently. `connected` is the socket's own state.
  */
-export function createFlRoom({getRoom,log=()=>{},later=setTimeout,cancel=clearTimeout}={}){
- const listeners=new Set();let joined=false,holding=false,stopOps=null,stopState=null,bound=null;
+export function createFlRoom({getRoom,log=()=>{},later=setTimeout,cancel=clearTimeout,gapMs=FL_ROOM_GAP_MS,queueMax=FL_ROOM_QUEUE_MAX,retryMs=FL_ROOM_RETRY_MS}={}){
+ const listeners=new Set(),noticeListeners=new Set();
+ let linked=false,everJoined=false,holding=false,role=null,stopOps=null,stopState=null,stopError=null,bound=null,lastState=null,waiting=null;
+ // gap: {timer, retry, queue: [{ops, base: Map}], count, overlay}
+ let gap=null;
  const room=()=>{try{return getRoom?.()||null;}catch{return null;}};
  const capable=target=>!!target&&typeof target.join==='function'&&typeof target.state==='function'&&typeof target.onOps==='function'&&typeof target.sendOps==='function';
  const emit=detail=>{for(const cb of [...listeners]){try{cb(detail);}catch(error){log('fl room listener failed',error);}}};
+ const notify=detail=>{for(const cb of [...noticeListeners]){try{cb(detail);}catch(error){log('fl room notice failed',error);}}};
+ const resetDetail=()=>({ops:[],own:false,reset:true,from:null});
+ const read=target=>{try{return target.state()||{};}catch{return{};}};
+ const hostRole=target=>{try{const self=target.selfId?.(),peer=self&&target.peers?.().find(entry=>entry?.id===self);return peer?.role||null;}catch{return null;}};
+ const queuedKeys=()=>gap?[...new Set(gap.queue.flatMap(batch=>batch.ops.map(op=>op[0])))]:[];
+ function beginGap(){
+  if(gap)return;
+  gap={queue:[],count:0,overlay:null,timer:null,retry:null};
+  gap.timer=later(()=>{if(gap){gap.timer=null;endGap('timeout');}},gapMs);
+  log('fl-room-gap',{linked});notify({kind:'reconnecting'});
+ }
+ /** Leaves the gap. 'flushed': everything was sent. Any other reason drops what is still queued, with a notice. */
+ function endGap(reason){
+  const was=gap;if(!was)return;gap=null;
+  if(was.timer!==null)cancel(was.timer);if(was.retry!==null)cancel(was.retry);
+  const keys=[...new Set(was.queue.flatMap(batch=>batch.ops.map(op=>op[0])))];
+  log('fl-room-gap-end',{reason,dropped:keys.length,sent:was.sent||0});
+  if(keys.length)notify({kind:'dropped',keys,reason});
+  else if(reason==='flushed')notify({kind:'restored',sent:was.sent||0});
+  else notify({kind:'status'});
+  // The picture the callers saw (the last one plus their queued edits) is over either way: draw the room's own.
+  emit(resetDetail());
+ }
+ function enqueue(ops,base){
+  const before=new Map();
+  for(const [key]of ops){
+   // The value under this page's first queued write of the key: what a row merge starts from.
+   let known=false;
+   for(const batch of gap.queue){if(batch.base.has(key)){before.set(key,batch.base.get(key));known=true;break;}}
+   if(!known)before.set(key,base[key]);
+   // A later write of a key replaces the queued one: one value a key, in the order of the last write.
+   for(const batch of gap.queue){const kept=batch.ops.filter(op=>op[0]!==key);gap.count-=batch.ops.length-kept.length;batch.ops=kept;}
+  }
+  gap.queue=gap.queue.filter(batch=>batch.ops.length);
+  gap.queue.push({ops:ops.map(op=>[op[0],op[1]]),base:before});gap.count+=ops.length;gap.overlay=null;
+  const lost=[];
+  while(gap.count>queueMax&&gap.queue.length>1){const oldest=gap.queue.shift();gap.count-=oldest.ops.length;lost.push(...oldest.ops.map(op=>op[0]));}
+  if(lost.length){log('fl-room-queue-overflow',{dropped:lost.length});notify({kind:'dropped',keys:lost,reason:'overflow'});}
+  log('fl-room-queued',{ops:ops.length,queued:gap.count});
+ }
+ /** Sends what is queued, oldest first. False when the host still does not take it. */
+ function flush(target){
+  if(!gap||!linked)return false;
+  if(role==='viewer'){endGap('viewer');return true;}
+  while(gap.queue.length){
+   const batch=gap.queue[0],fresh=read(target);
+   const ops=batch.ops.map(([key,value])=>STEP_ROW_KEY.test(key)?[key,flMergeStepRow(batch.base.get(key),value,fresh[key])]:[key,value])
+    // A merged row that is what the room already holds needs no write.
+    .filter(([key,value])=>!(STEP_ROW_KEY.test(key)&&(fresh[key]??null)===value));
+   let sent=!ops.length;
+   if(!sent)try{sent=target.sendOps(ops)===true;}catch(error){log('fl room flush failed',error);}
+   if(!sent){
+    if(hostRole(target)==='viewer'){role='viewer';endGap('viewer');return true;}
+    if(gap.retry===null)gap.retry=later(()=>{if(!gap)return;gap.retry=null;const now=room();if(capable(now))flush(now);},1000);
+    return false;
+   }
+   gap.queue.shift();gap.count-=batch.ops.length;gap.sent=(gap.sent||0)+ops.length;gap.overlay=null;
+  }
+  lastState=read(target);endGap('flushed');return true;
+ }
  function bind(target){
-  if(bound===target)return;stopOps?.();stopState?.();bound=target;
+  if(bound===target)return;stopOps?.();stopState?.();stopError?.();bound=target;
   // `local`: this page's own write as the host applied it at once; the server's echo of it comes without.
-  stopOps=target.onOps((ops,meta={})=>emit({ops,own:meta.own===true,local:meta.local===true,reset:meta.reset===true,from:meta.from??null}));
-  stopState=typeof target.onState==='function'?target.onState(snapshot=>{const now=snapshot?.joined===true;if(now!==joined){joined=now;emit({ops:[],own:false,reset:true,from:null});}}):null;
+  // `refused`: the room did not take a write of this page and the host put the old values back.
+  stopOps=target.onOps((ops,meta={})=>{
+   if(linked){lastState=read(target);if(gap)gap.overlay=null;}
+   if(meta.refused===true&&typeof target.onError!=='function')notify({kind:'refused',code:meta.code??null,message:null,keys:(ops||[]).map(op=>op[0]),reverted:true});
+   // During a gap the callers keep the picture they have; the rejoin draws the room's.
+   if(gap&&!linked)return;
+   emit({ops,own:meta.own===true,local:meta.local===true,reset:meta.reset===true,refused:meta.refused===true,from:meta.from??null});
+  });
+  stopState=typeof target.onState==='function'?target.onState(snapshot=>{
+   if(typeof snapshot?.role==='string'&&snapshot.role!==role){role=snapshot.role;notify({kind:'status'});}
+   const next=snapshot?.joined===true?null:snapshot?.unavailable===true?'unavailable':snapshot?.retrying===true?'retrying':snapshot?.error?'refused':null;
+   if(next!==waiting){waiting=next;notify({kind:'status'});}
+   const now=snapshot?.joined===true;if(now===linked)return;
+   linked=now;
+   if(now){everJoined=true;lastState=read(target);if(gap)flush(target);else{notify({kind:'status'});emit(resetDetail());}return;}
+   if(holding&&everJoined&&role!=='viewer'&&gapMs>0){if(!gap){lastState??={};beginGap();}return;}
+   notify({kind:'status'});emit(resetDetail());
+  }):null;
+  // A whole frame the room refused (`invalid_op`, `invalid_value`, `editor_required`): never silent.
+  stopError=typeof target.onError==='function'?target.onError(error=>{
+   if(error?.code==='editor_required'&&role!=='viewer'){role='viewer';if(gap)endGap('viewer');}
+   log('fl-room-refused',{code:error?.code??null,key:error?.key??null,reverted:error?.reverted===true});
+   notify({kind:'refused',code:error?.code??null,message:typeof error?.message==='string'?error.message:null,keys:typeof error?.key==='string'?[error.key]:[],reverted:error?.reverted===true});
+  }):null;
  }
  let generation=0,retry=null,attempt=0;
  function reset(){
   generation++;if(retry!==null)cancel(retry);retry=null;attempt=0;
-  holding=false;joined=false;stopOps?.();stopState?.();bound=stopOps=stopState=null;
+  holding=false;if(gap)endGap('left');
+  linked=false;everJoined=false;role=null;lastState=null;waiting=null;stopOps?.();stopState?.();stopError?.();bound=stopOps=stopState=stopError=null;
  }
- // The host reconnects established sockets. Before the first welcome, the
- // host or its ticket endpoint may still be starting when the project loads.
+ // The host reconnects established sockets. Before the first welcome, the host or its ticket endpoint may still be
+ // starting when the project loads, and the room itself may not be there (its session ended): keep asking.
  function retryStart(){
-  if(retry!==null||attempt>=5)return;
-  const mine=generation;
-  retry=later(()=>{if(mine!==generation)return;retry=null;void start();},1000*2**attempt++);
+  if(retry!==null)return;
+  const mine=generation,wait=attempt<5?1000*2**attempt:retryMs;attempt++;
+  retry=later(()=>{if(mine!==generation)return;retry=null;void start();},wait);
  }
  async function start(){
-  if(holding||retry!==null)return joined;
-  const target=room();if(!capable(target)||target.available===false){retryStart();return false;}
+  if(holding||retry!==null)return linked;
+  const target=room();if(!capable(target)||target.available===false){if(attempt<5)retryStart();return false;}
   const mine=generation;bind(target);holding=true;
   try{
    const welcome=await target.join();
    if(mine!==generation)return false;
-   attempt=0;joined=true;emit({ops:[],own:false,reset:true,from:null});return welcome?.role!=='viewer';
+   attempt=0;role=welcome?.role||hostRole(target)||role;waiting=null;
+   if(!linked){linked=true;everJoined=true;lastState=read(target);if(gap)flush(target);}
+   notify({kind:'status'});emit(resetDetail());return role!=='viewer';
   }catch(error){
    if(mine!==generation)return false;
-   holding=false;joined=false;log('fl room join failed',error?.code||error);
-   if(!error?.fatal&&error?.code!=='superseded'&&![401,403,404].includes(error?.status))retryStart();
+   holding=false;linked=false;log('fl room join failed',error?.code||error);
+   const refusal=error?.fatal===true||[401,403].includes(error?.status);
+   waiting=refusal?'refused':error?.unavailable===true||error?.status===404?'unavailable':'retrying';notify({kind:'status'});
+   if(!refusal&&error?.code!=='superseded')retryStart();
    return false;
   }
  }
+ const overlay=()=>{
+  if(!gap.overlay){const picture={...(lastState||{})};for(const batch of gap.queue)for(const [key,value]of batch.ops){if(value===null)delete picture[key];else picture[key]=value;}gap.overlay=Object.freeze(picture);}
+  return gap.overlay;
+ };
  return Object.freeze({
   get available(){return capable(room());},
-  get joined(){return joined;},
-  get canSend(){const target=room();return capable(target)&&joined;},
+  /** Joined, or briefly away with the edits kept (see "A gap"). */
+  get joined(){return linked||!!gap;},
+  /** The host's socket is joined right now. */
+  get connected(){return linked;},
+  /** Away for a moment: edits are kept for the rejoin. */
+  get reconnecting(){return !!gap&&!linked;},
+  /** How many edits wait for the rejoin. */
+  get queued(){return gap?gap.count:0;},
+  /** This member's role in the room ('owner', 'editor', 'viewer'), null until known. */
+  get role(){return role;},
+  get viewer(){return role==='viewer';},
+  /** Why the room is not joined although the view wants it: 'unavailable' (no live session now: asked for again),
+   *  'retrying' (not reachable: asked for again), 'refused' (this person may not join), 'lost' (it was joined and
+   *  the gap ran out) or null. */
+  get waiting(){return linked||gap?null:waiting||(holding&&everJoined?'lost':null);},
+  get canSend(){const target=room();return capable(target)&&(linked||!!gap)&&role!=='viewer';},
   start,
   stop(){const target=holding?bound:null;reset();try{target?.leave();}catch{}},
   reset,
-  state(){const target=room();if(!capable(target)||!joined)return{};try{return target.state()||{};}catch{return{};}},
+  state(){const target=room();if(!capable(target))return{};if(gap&&(!linked||gap.queue.length))return overlay();if(!linked)return{};return lastState=read(target);},
   send(ops){
    const target=room();
    if(!capable(target))throw fail('This Freestyle host does not pass FL Studio edits from the browser yet.','fl_room_unavailable');
-   if(!joined)throw fail('FL Studio’s live room is not connected. Try again in a moment.','fl_room_not_joined');
-   if(!target.sendOps(ops))throw fail('The live room did not take the change (a viewer cannot edit).','fl_room_refused');
+   if(role==='viewer')throw fail(FL_ROOM_VIEWER_MESSAGE,'fl_room_viewer');
+   if(!linked&&!gap)throw fail('FL Studio’s live room is not connected. Try again in a moment.','fl_room_not_joined');
+   if(!Array.isArray(ops)||ops.some(op=>!Array.isArray(op)||op.length!==2||typeof op[0]!=='string'||!op[0]||op[0].length>512||op[1]===undefined))throw fail('That edit is not one the live room takes.','fl_room_invalid_op');
+   if(!ops.length)return true;
+   if(linked&&!gap){
+    if(target.sendOps(ops)){lastState=read(target);return true;}
+    if(hostRole(target)==='viewer'){role='viewer';notify({kind:'status'});throw fail(FL_ROOM_VIEWER_MESSAGE,'fl_room_viewer');}
+    // The host did not take it although it says it is joined: its socket is closing. Keep the edit for the rejoin.
+    if(!(gapMs>0))throw fail('The live room did not take the change.','fl_room_refused');
+    lastState=read(target);beginGap();
+   }
+   // Everything waits behind what is already queued, so the order holds.
+   enqueue(ops,overlay());
+   if(linked)flush(target);
    return true;
   },
   onChange(cb){listeners.add(cb);return()=>listeners.delete(cb);},
+  onNotice(cb){noticeListeners.add(cb);return()=>noticeListeners.delete(cb);},
  });
 }
 

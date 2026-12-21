@@ -43,7 +43,7 @@ export function playlistPressSeeks({mirrored=false,onClip=false,clockUnknown=fal
 }
 
 export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjectId=()=>'',anchor=null,document:doc=globalThis.document,dialog,decorate=null,toast=()=>{},
- isFlRoomLive=()=>false,onFollowChange=()=>{},cloudPlayPending=()=>false,cancelCloudPlay=()=>false,trace=null,setStatus=()=>{},onPosition=()=>{},applyFollow=()=>{},playlistElement=null,recordButton=null,createController=options=>new MirrorController(options),viewId='vegetable-studio',log=(...args)=>console.warn('[daw-mirror]',...args)}={}){
+ isFlRoomLive=()=>false,onFollowChange=()=>{},onPaint=()=>{},cloudPlayPending=()=>false,cancelCloudPlay=()=>false,trace=null,setStatus=()=>{},onPosition=()=>{},applyFollow=()=>{},playlistElement=null,recordButton=null,createController=options=>new MirrorController(options),viewId='vegetable-studio',log=(...args)=>console.warn('[daw-mirror]',...args)}={}){
  const room=host?.dawRoom;
  if(!room||typeof room.join!=='function')return null;
  let controller=null,boundProject='';
@@ -89,6 +89,8 @@ export function installMirrorUi({host,monitor=null,getProject=()=>null,getProjec
    if(owned||controller?.recording)recordButton.classList.toggle('recording',controller?.recorder?.state==='recording');
    recordButton.classList.toggle('mirror-recording',!!controller?.recording);
   }
+  // The banner (session-notice.js) says the same states in full.
+  try{onPaint(status);}catch(error){log('paint hook failed',error);}
  }
  function applyLayout(layout){
   if(!follow.enabled||!controller)return;

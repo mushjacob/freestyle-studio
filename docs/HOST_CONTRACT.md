@@ -60,9 +60,38 @@ host.dawRoom = {
   selfId(),                       // this page's peer id in the room (string), null before the first join
   state(),                        // the room's keys as a frozen object ({} before join); same object until a change
   onOps(cb),                      // cb(ops, {from, seq, own, reset, local}) on every change -> unsubscribe
-  sendOps(ops)                    // [[key, value|null], ...] -> false when not joined, a viewer, or an op is invalid
+  sendOps(ops),                   // [[key, value|null], ...] -> false when not joined, a viewer, or an op is invalid
+  onError(cb),                    // optional: cb({code, message, key, id, reverted}) for a refused write -> unsubscribe
+  onTransport(cb),                // optional: cb(frame, {replay}) for every relayed transport frame -> unsubscribe
+  transport()                     // optional: the last transport frame known (or null)
 }
 ```
+
+- **Relayed transport (optional, listen only).** The room relays each member's
+  `{"type":"transport","from","kind":"play"|"stop"|"seek"|"beacon","play":0|1,"pos":<ticks>,"ppq","loop"?,"t":<sender's session clock, s>}`
+  to everyone but its sender (`from` is a DAW member's peer id, or `server:studio` for Freestyle's own engine) and
+  remembers the last one for `welcome.transport`. `onTransport(cb)` passes each on as
+  `cb({from, kind, play, pos, ppq, loop, t, receivedAt}, {replay})`: `receivedAt` is the page clock (`Date.now()`)
+  when it arrived, `replay: true` marks the remembered frame (given at every welcome, and once to a subscriber
+  that comes late), which may be old. `transport()` returns the last frame. A view uses it to show Play and Stop
+  at once (about 100 ms) instead of waiting for the engine clock: Vegetable Studio lights its Play button from a
+  live `play` / `stop` frame (or a beacon that shows a change) until the engine clock reports the same, at most 3 s
+  (`room-transport.js`), and only reads the clock again on a `replay`. A view never answers a frame with a
+  transport command, and the host offers no way to send one. A host without `onTransport` leaves the view on the
+  engine clock (the view checks `typeof dawRoom.onTransport === 'function'`).
+- **Refused writes (optional).** The room refuses a whole `ops` frame when one entry is malformed (`invalid_op`,
+  `invalid_value`) and any write of a view-only member (`editor_required`). The host puts the refused write back in
+  `state()`, reports that through `onOps(ops, {refused: true})` (the old values, `own` false) and calls
+  `onError(cb)` listeners with `{code, message, key, id, reverted}`. The view shows it (a notice that names what was
+  not applied) and never drops it silently. A host without `onError` but with `meta.refused` is handled too.
+- **Gaps.** The socket drops now and then. `onState(cb)` must report `{joined: false}` when it does and
+  `{joined: true, role}` after the rejoin (before or with the `reset` of `onOps`), and `sendOps` must answer `false`
+  while it is not joined. The view keeps the edits made meanwhile (in order, one value a key, at most 512, for up
+  to 20 s), sends them after the rejoin and tells the person when it had to drop them (`fl-room.js`, "A gap"); it
+  shows "Reconnecting…" meanwhile. When the snapshot also carries `retrying: true` (the host keeps trying) and
+  `unavailable: true` (the room is not there now: its session ended when the DAW host left), the view says
+  "Waiting for the DAW host" instead of looking live. A host should rejoin at once after an established connection
+  drops, keep asking for a room that is not there (slowly), and stop only when this person is refused (401, 403).
 
 - `join()` POSTs `/api/v1/realtime/daw-sync-sessions {project_id, origin}`, opens
   `wss://<Freestyle origin>/api/ws/daw-sync?ticket=<socket_ticket>` (the ticket is single-use, lasts 60 s and is
@@ -119,14 +148,20 @@ host.dawRoom = {
   `id` and `name`. The DAW mirror reads `selfId()` the same way, so it never elects this page as the streamer.
 - Never send edits through the room: Studio data and edits stay on the Studio API. A viewer's `ops` / `snapshot` /
   `transport` / `status.file` are refused with `editor_required`.
-- A dropped socket reconnects with a fresh ticket (1 s doubling to 15 s); switching project or unloading the view
-  leaves the room.
+- A dropped socket reconnects with a fresh ticket: at once when an established connection (5 s or older) drops,
+  then 1 s doubling to 15 s, and at once when the page is shown again or the network is back. A `404` for the
+  ticket (no live session now) is tried again at that pace for as long as the view holds the room; `401` / `403`
+  end it. Switching project or unloading the view leaves the room.
 - Inside Freestyle there is one membership per tab, shared with the host itself (it joins while a desktop DAW member
   is live): a view's `join()` resolves with that membership and its `leave()` only drops the view's hold, so presence
   may already be flowing before a view calls `join()`.
 - Standalone (`daw-room-client.js`): the ticket POST goes through the bridge (`/fs/api/v1/...`), the socket opens
   directly from the page to the Freestyle origin that `/api/status` names (`freestyleOrigin`); the bridge never
   relays the socket. The page pings every 5 s and asks for fresh ICE (`{"type":"ice"}`) a minute before it expires.
+  A hidden tab's timers are throttled (down to one tick a minute), so the page also pings when it is shown again;
+  once the server has answered a ping with `pong`, 12 s without any frame after a ping count as a dead socket,
+  which is closed and joined again. A server that pings the page itself (protocol-level ping) is not affected by
+  timer throttling.
 
 ## Standalone mapping onto the public API
 

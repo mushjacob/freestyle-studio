@@ -97,7 +97,7 @@ export class CloudEngine{
  if(interactiveOptions!==false&&origin&&typeof Socket==='function'){
   this.interactive=new CloudInteractiveSession({...interactiveOptions,origin,WebSocket:Socket,call:(name,args)=>this.session.call(name,args),getScope:()=>this.interactiveScope(),
    onClock:frame=>{if(this.ready&&!this.loading&&this.projectId===this.session.projectId)this.session.acceptInteractiveClock?.(frame,{projectId:this.projectId,trackId:this.session.trackId,generation:this.interactive.generation});},
-   onPatch:()=>this.scheduleInteractiveRefresh(true),onSnapshot:()=>this.scheduleInteractiveRefresh(true),onResync:()=>this.scheduleInteractiveRefresh(true),onStatus:state=>this.onInteractive(state)});
+   onPatch:()=>this.scheduleInteractiveRefresh(true),onSnapshot:()=>this.scheduleInteractiveRefresh(true),onResync:()=>this.scheduleInteractiveRefresh(true),onStatus:state=>{this.onInteractive(state);this.interactiveStatus(state);}});
   this.session.interactive=this.interactive;
  }
  }
@@ -105,6 +105,25 @@ export class CloudEngine{
  connectInteractive(){
   if(!this.interactive||!this.ready||this.loading||!this.projectId||!this.session.trackId)return Promise.resolve(null);this.interactiveLoadVersion=this.loadVersion||0;const scope=JSON.stringify(this.interactiveScope());this.interactiveConnectError=null;
   return this.interactive.connect({projectId:this.projectId,trackId:this.session.trackId}).catch(error=>{if(this.ready&&scope===JSON.stringify(this.interactiveScope())){const state=this.interactive.snapshot();this.interactiveConnectError={message:state.error||'Interactive connection failed.',code:state.errorCode||'interactive_connect_failed',stage:state.errorStage||'open-session',closeCode:state.closeCode,reason:state.reason};try{this.onInteractive({...state,connectError:structuredClone(this.interactiveConnectError)});}catch{}}throw error;});
+ }
+ /** The interactive socket is how this page hears that the project changed elsewhere (`state_patch`). It used to be
+  *  opened once per project load: after a drop nothing was heard again until a reload. A socket that ends on its
+  *  own (not by this page's close, a newer connection or a project change) is opened again, 1 s doubling to 60 s,
+  *  and the project is read once it is back, because patches were missed meanwhile. */
+ interactiveStatus(state){
+  const later=this.interactiveLater||((fn,ms)=>setTimeout(fn,ms));
+  if(state?.status==='ready'){this.interactiveReadyAt??=Date.now();if(this.interactiveWasDown){this.interactiveWasDown=false;this.scheduleInteractiveRefresh(true);}return;}
+  if(!['disconnected','closed','error'].includes(state?.status)||['interactive_closed','interactive_superseded','interactive_scope_changed'].includes(state?.errorCode))return;
+  if(this.interactiveReconnectTimer||!this.ready||this.loading||this.session.closed||!this.projectId||!this.session.trackId)return;
+  // Only a connection that held for a while starts the wait over (two pages that close each other must not spin).
+  if(this.interactiveReadyAt&&Date.now()-this.interactiveReadyAt>=30_000)this.interactiveRetries=0;
+  this.interactiveReadyAt=null;this.interactiveWasDown=true;
+  const wait=Math.min(60_000,1000*2**(this.interactiveRetries||0));this.interactiveRetries=(this.interactiveRetries||0)+1;
+  this.interactiveReconnectTimer=later(()=>{
+   this.interactiveReconnectTimer=null;
+   if(!this.ready||this.loading||this.session.closed||!this.projectId||!this.session.trackId||this.interactive?.ready)return;
+   this.connectInteractive().catch(()=>{});
+  },wait);
  }
  scheduleInteractiveRefresh(changed=false){
   if(changed){this.interactiveRefreshNeeded=true;this.interactiveRefreshScope=JSON.stringify(this.interactiveScope());}
