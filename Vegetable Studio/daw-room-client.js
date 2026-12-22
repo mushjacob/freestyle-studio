@@ -7,6 +7,8 @@
  *  `{"type":"join","room":<code>,"peerId":"web-<device>","daw":"Freestyle Studio","dawConnected":false}` and resolve on
  *  `welcome`. A dropped socket reconnects with a fresh ticket: at once when an established connection drops, then
  *  1 s doubling to 15 s; also at once when the page is shown again or the network is back. Lazy: nothing until join().
+ *  An attempt has 8 s to get its ticket and 8 s from there to `welcome`: a server that answers neither is a failed
+ *  attempt, not an endless one. leave() and reset() end an attempt under way (`superseded`).
  *
  *  Keeping it up: the page pings every 5 s. A hidden tab's timers are throttled (down to one a minute), so a ping
  *  is also sent when the page is shown again; once the server has answered a ping with `pong`, three unanswered
@@ -30,6 +32,8 @@
  *  (`{kind, play, pos, ppq, loop?, mode?}`; the room does not relay it back). */
 export const BROWSER_DAW='Freestyle Studio';
 const PING_MS=5000,RECONNECT_MIN_MS=1000,RECONNECT_MAX_MS=15_000;
+/** How long an attempt to join waits for its ticket (and the socket's address), and then for `welcome`. */
+export const JOIN_STEP_MS=8000;
 /** Silence after a ping that means the socket is dead (only once the server has shown that it answers pings). */
 export const PONG_TIMEOUT_MS=12_000;
 /** A connection that lived at least this long is joined again at once when it drops; a shorter one waits 1 s. */
@@ -69,7 +73,7 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
  const applyOps=ops=>{for(const [key,value]of ops){if(value===null)picture.delete(key);else picture.set(key,value);}if(ops.length)pictureCopy=null;};
  const state={joined:false,peerId:null,role:null,peers:[],iceServers:[],iceExpiresAt:null,code:null,projectId:null,error:null};
  let socket=null,holds=0,pending=null,reconnectTimer=null,pingTimer=null,iceTimer=null,backoff=RECONNECT_MIN_MS,generation=0;
- let lastTransport=null,ownWrites=[],pongSeen=false,pingUnanswered=null,stopWake=null,dropSocket=null;
+ let lastTransport=null,ownWrites=[],pongSeen=false,pingUnanswered=null,stopWake=null,dropSocket=null,abandon=null;
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  const emit=(set,...args)=>{for(const fn of [...set]){try{fn(...args);}catch(error){log('dawRoom listener failed',error);}}};
  const snapshot=()=>({joined:state.joined,peerId:state.peerId,role:state.role,code:state.code,projectId:state.projectId,error:state.error});
@@ -94,22 +98,35 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
   return {socketTicket:String(socketTicket),code:String(code),socketUrl};
  }
 
- /** One connection attempt; resolves on welcome, rejects on a refusal or a close before welcome. */
+ const replaced=()=>failure('The room request was replaced.','superseded');
+ /** Where to connect: the ticket, and the Freestyle origin when the ticket's answer does not name the socket. */
+ async function address(projectId){
+  const {socketTicket,code,socketUrl}=await ticket(projectId);
+  return{code,url:`${socketUrl||`${socketOriginFor(await freestyleOrigin())}/api/ws/daw-sync`}?ticket=${encodeURIComponent(socketTicket)}`};
+ }
+ /** One connection attempt; resolves on welcome, rejects on a refusal, a close before welcome or a step that takes
+  *  longer than JOIN_STEP_MS. `abandon()` ends the one under way at once; whatever it still hears is ignored. */
  async function connect(){
   const projectId=String(getProjectId()||'');if(!projectId)throw failure('Open a project first.','no_project',{fatal:true});
-  const mine=++generation;
-  const {socketTicket,code,socketUrl}=await ticket(projectId);
-  if(mine!==generation)throw failure('The room request was replaced.','superseded');
-  const url=`${socketUrl||`${socketOriginFor(await freestyleOrigin())}/api/ws/daw-sync`}?ticket=${encodeURIComponent(socketTicket)}`;
+  abandon?.();const mine=++generation;
+  const {code,url}=await new Promise((resolve,reject)=>{
+   const stop=()=>end(reject,replaced()),timer=set(()=>end(reject,failure('Freestyle did not answer the room request in time.','ticket_timeout')),JOIN_STEP_MS);
+   const end=(settle,value)=>{clear(timer);if(abandon===stop)abandon=null;settle(value);};
+   abandon=stop;address(projectId).then(value=>end(resolve,value),error=>end(reject,error));
+  });
+  if(mine!==generation)throw replaced();
   return new Promise((resolve,reject)=>{
    let welcomed=false,lastError=null,welcomedAt=0;
-   const ws=socket=new Socket(url);
+   const ws=socket=new Socket(url),deadline=set(()=>dropSocket?.('welcome_timeout'),JOIN_STEP_MS);
+   const stop=()=>{answered();ws.onmessage=null;ws.onclose=null;if(socket===ws){socket=null;dropSocket=null;}try{ws.close(1000,'leave');}catch{}reject(replaced());};
+   const answered=()=>{clear(deadline);if(abandon===stop)abandon=null;};
+   abandon=stop;
    ws.onopen=()=>{if(socket!==ws)return;send({type:'join',room:code,peerId:browserPeerId(deviceId()),daw:BROWSER_DAW,dawConnected:false});};
    ws.onmessage=event=>{
     if(socket!==ws)return;pingUnanswered=null;let m;try{m=JSON.parse(typeof event.data==='string'?event.data:'');}catch{return;}
     switch(m?.type){
      case 'welcome':{
-      welcomed=true;backoff=RECONNECT_MIN_MS;
+      answered();welcomed=true;backoff=RECONNECT_MIN_MS;
       Object.assign(state,{joined:true,peerId:m.peerId||browserPeerId(deviceId()),role:m.role||null,code,projectId,error:null});
       if(Array.isArray(m.iceServers))state.iceServers=m.iceServers;state.iceExpiresAt=m.iceExpiresAt??null;scheduleIce(m.iceExpiresAt);
       if(pingTimer!==null)stopEvery(pingTimer);pingUnanswered=null;pingTimer=every(ping,PING_MS);welcomedAt=now();
@@ -127,7 +144,7 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
      case 'ice':if(Array.isArray(m.iceServers))state.iceServers=m.iceServers;state.iceExpiresAt=m.iceExpiresAt??state.iceExpiresAt;scheduleIce(m.iceExpiresAt);return;
      case 'error':{
       const error=failure(m.message||m.code||'The room refused this page.',m.code||'error');
-      if(!welcomed){error.fatal=true;lastError=error;reject(error);try{ws.close();}catch{}}else{refused(m,error);state.error=error.code;emit(stateListeners,{...snapshot(),lastError:error.code});}
+      if(!welcomed){answered();error.fatal=true;lastError=error;reject(error);try{ws.close();}catch{}}else{refused(m,error);state.error=error.code;emit(stateListeners,{...snapshot(),lastError:error.code});}
       return;
      }
      default:return;
@@ -135,7 +152,7 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
    };
    ws.onerror=()=>{};
    ws.onclose=event=>{
-    if(socket!==ws)return;socket=null;dropSocket=null;stopTimers();
+    if(socket!==ws)return;answered();socket=null;dropSocket=null;stopTimers();
     const wasJoined=state.joined;state.joined=false;
     if(!welcomed){reject(lastError||failure('The room connection closed before it was joined.',event?.reason||'socket_closed',{closeCode:event?.code}));return;}
     if(wasJoined){setPeers([]);emit(stateListeners,{...snapshot(),closeCode:event?.code});}
@@ -191,7 +208,7 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
   });},wait);
  }
  function close(){
-  generation++;stopTimers();const ws=socket;socket=null;dropSocket=null;pending=null;ownWrites=[];lastTransport=null;
+  generation++;abandon?.();stopTimers();const ws=socket;socket=null;dropSocket=null;pending=null;ownWrites=[];lastTransport=null;
   if(ws){ws.onclose=null;ws.onmessage=null;try{ws.close(1000,'leave');}catch{}}
   const was=state.joined;Object.assign(state,{joined:false,role:null,code:null,projectId:null});if(picture.size){setPicture(null);emit(opsListeners,[],{from:null,seq:null,reset:true});}
   if(was||state.peers.length)setPeers([]);emit(stateListeners,snapshot());
@@ -208,10 +225,19 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
    // with a fresh ticket twice (1 s, 2 s); anything else (a refused POST, a missing ticket, an error frame) rejects at once.
    const attempt=n=>connect().catch(error=>{
     if(error?.fatal||!error||!('closeCode' in error)||n>=2||holds<=0)throw error;
-    return new Promise(resolve=>{set(resolve,RECONNECT_MIN_MS*2**n);}).then(()=>attempt(n+1));
+    const mine=generation;
+    return new Promise(resolve=>{set(resolve,RECONNECT_MIN_MS*2**n);}).then(()=>{if(mine!==generation)throw replaced();return attempt(n+1);});
    });
-   pending??=attempt(0).catch(error=>{pending=null;holds=Math.max(0,holds-1);throw error;});
-   return pending.then(result=>{pending=null;return result;});
+   if(!pending){
+    // This request takes over from a reconnect that is due, and hands back when it fails and another caller still
+    // holds the room. After leave() or reset() it is nobody's: they dropped the holds, and a newer one may be `pending`.
+    clear(reconnectTimer);reconnectTimer=null;
+    const joining=pending=attempt(0).then(result=>{if(pending===joining)pending=null;return result;},error=>{
+     if(pending===joining){pending=null;holds=Math.max(0,holds-1);if(state.projectId&&!error?.fatal)scheduleReconnect();}
+     throw error;
+    });
+   }
+   return pending;
   },
   leave(){holds=Math.max(0,holds-1);if(holds===0)close();},
   /** The project changed: drop the membership (listeners stay; the next join() opens the new project's room). */

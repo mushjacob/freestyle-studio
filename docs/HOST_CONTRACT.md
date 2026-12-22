@@ -110,7 +110,8 @@ host.dawRoom = {
   bound to the page origin; loopback is allowed) and sends
   `{"type":"join","room":<code>,"peerId":"web-<device>","daw":"Freestyle Studio","dawConnected":false}`. It resolves
   on `welcome`; an `error` before it (e.g. `project_access_denied`, `origin_mismatch`) or a refused POST (`404`,
-  `403`) rejects with `error.code`.
+  `403`) rejects with `error.code`. A `join()` must settle when nothing answers, or the view waits for ever on
+  "Connecting…": it rejects, not `fatal`, and the view asks again.
 - `state()` / `onOps` / `sendOps` are the room's stored picture (`welcome.state`, then every `ops` frame, and `reset`):
   the keys FL Studio members publish (`pn/…`, `ch/…`, `pl/…`, `mx/…`, `fx/…`, `at/…`, `am/…`, `pat/…`, `tempo`, `ppq`).
   `sendOps` sends `{"type":"ops","ops":[…]}`; the server relays it to the other members and keeps it. The Vegetable
@@ -169,7 +170,10 @@ host.dawRoom = {
 - Inside Freestyle there is one membership per tab, shared with the host itself (it joins while a desktop DAW member
   is live): a view's `join()` resolves with that membership and its `leave()` only drops the view's hold, so presence
   may already be flowing before a view calls `join()`.
-- Standalone (`daw-room-client.js`): the ticket POST goes through the bridge (`/fs/api/v1/...`), the socket opens
+- Standalone (`daw-room-client.js`): an attempt has 8 s to get the ticket and the socket's address
+  (`ticket_timeout`) and 8 s from there to `welcome` (`welcome_timeout`; like a socket that closes before
+  `welcome`, tried twice more before `join()` rejects). `leave()` by the last holder and `reset()` reject a `join()`
+  under way with `superseded`. The ticket POST goes through the bridge (`/fs/api/v1/...`), the socket opens
   directly from the page to the Freestyle origin that `/api/status` names (`freestyleOrigin`); the bridge never
   relays the socket. The page pings every 5 s and asks for fresh ICE (`{"type":"ice"}`) a minute before it expires.
   A hidden tab's timers are throttled (down to one tick a minute), so the page also pings when it is shown again;
