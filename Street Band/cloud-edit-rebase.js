@@ -75,6 +75,9 @@ export function rebaseLocalEdits(local,base,confirmed,ids={}){
  * differs means someone changed the target: no retry, a clear refusal.
  * Returns {ok:true} or {ok:false, ids, label}. */
 const VOLATILE=new Set(['updatedAt','updated_at','timelineRevision']);
+// A saved clip row repeats its pattern's content (`pattern`, `notes`). A step
+// someone else put in that pattern does not change the clip itself, so it must not refuse a clip move.
+const ownFields=(key,row)=>key==='clips'&&object(row?.cloudRaw)?{...row,cloudRaw:(({pattern,notes,...own})=>own)(row.cloudRaw)}:row;
 const stripVolatile=value=>Array.isArray(value)?value.map(stripVolatile):object(value)?Object.fromEntries(Object.entries(value).filter(([key])=>!VOLATILE.has(key)).map(([key,item])=>[key,stripVolatile(item)])):value;
 export function editTargetsUnchanged(base,next,fresh){
  if(!object(base)||!object(next)||!object(fresh))return{ok:false,ids:[],label:'The project'};
@@ -84,7 +87,9 @@ export function editTargetsUnchanged(base,next,fresh){
   for(const [id,row]of before){
    if(after.has(id)&&same(stripVolatile(after.get(id)),stripVolatile(row)))continue;
    // A row this edit changes or removes must still be exactly the one it started from.
-   if(!saved.has(id)||!same(stripVolatile(saved.get(id)),stripVolatile(row))){changedIds.push(id);label??=row?.name?`“${row.name}”`:'An edited clip';}
+   // (Not for a clip put on another pattern, as "Make unique" does: its copy was made from the old content.)
+   const own=after.has(id)&&after.get(id)?.patternId!==row?.patternId?value=>value:value=>ownFields(key,value);
+   if(!saved.has(id)||!same(stripVolatile(own(saved.get(id))),stripVolatile(own(row)))){changedIds.push(id);label??=row?.name?`“${row.name}”`:'An edited clip';}
   }
  }
  for(const key of Object.keys(next)){if(KEYED.includes(key)||['cloud','selectedPattern','loop'].includes(key))continue;if(!same(next[key],base[key])&&!same(fresh[key],base[key])){changedIds.push(key);label??='The project';}}
