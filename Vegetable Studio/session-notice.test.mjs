@@ -42,6 +42,20 @@ test('a dropped or refused edit is named',()=>{
  assert.match(roomNoticeText({kind:'refused',code:'editor_required',keys:[]}),/ask the owner for edit access/);
  assert.equal(roomNoticeText({kind:'restored',sent:2}),null);assert.equal(roomNoticeText({kind:'status'}),null);
 });
+test('an edit lost with the connection is not called refused, and every edit of a report is named',()=>{
+ const lost=(keys,reverted)=>roomNoticeText({kind:'refused',code:'connection_lost',keys,reverted});
+ assert.equal(lost(['mx/1/vol'],true),'Not applied: the volume of mixer track 1, because the connection dropped before the live session had it. It was put back here.');
+ assert.equal(lost(['mx/1/vol'],false),'Not applied: the volume of mixer track 1, because the connection dropped before the live session had it.');
+ assert.equal(lost(['mx/1/vol','tempo','cg/2'],true),'Not applied: the volume of mixer track 1, the tempo and the instrument on channel 3, because the connection dropped before the live session had them. They were put back here.');
+ assert.equal(lost(['mx/1/vol','tempo'],false),'Not applied: the volume of mixer track 1 and the tempo, because the connection dropped before the live session had them.');
+ assert.equal(lost([],false),'Not applied: your last edit, because the connection dropped before the live session had it. Edits sent together with it were not applied either.');
+ // Names stay readable when a whole take was lost, and the count is still true.
+ const many=lost(Array.from({length:11},(_,i)=>`mx/${i+1}/vol`),false);
+ assert.equal(many.match(/the volume of mixer track/g).length,8);assert.match(many,/mixer track 8 and 3 more, because the connection dropped/);
+ // A refusal of several edits, and one with a code this page does not know.
+ assert.equal(roomNoticeText({kind:'refused',code:'invalid_value',keys:['mx/1/vol','tempo'],reverted:true}),'Not applied: the volume of mixer track 1 and the tempo, because the live session did not accept their values. They were put back here.');
+ assert.equal(roomNoticeText({kind:'refused',code:'other',keys:['tempo'],reverted:false}),'Not applied: the tempo, because the live session refused it (other).');
+});
 
 /** Just enough DOM for the banner and the mirror chip. */
 function fakeDocument(){

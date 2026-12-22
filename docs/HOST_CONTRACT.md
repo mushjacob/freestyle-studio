@@ -61,7 +61,7 @@ host.dawRoom = {
   state(),                        // the room's keys as a frozen object ({} before join); same object until a change
   onOps(cb),                      // cb(ops, {from, seq, own, reset, local}) on every change -> unsubscribe
   sendOps(ops),                   // [[key, value|null], ...] -> false when not joined, a viewer, or an op is invalid
-  onError(cb),                    // optional: cb({code, message, key, id, reverted}) for a refused write -> unsubscribe
+  onError(cb),                    // optional: cb({code, message, key, keys, id, reverted}) for a refused or lost write -> unsubscribe
   onTransport(cb),                // optional: cb(frame, {replay}) for every relayed transport frame -> unsubscribe
   transport(),                    // optional: the last transport frame known (or null)
   sendTransport(frame),           // optional: this page's Play / Stop / Seek to the room -> false when not sent
@@ -96,6 +96,9 @@ host.dawRoom = {
   `state()`, reports that through `onOps(ops, {refused: true})` (the old values, `own` false) and calls
   `onError(cb)` listeners with `{code, message, key, id, reverted}`. The view shows it (a notice that names what was
   not applied) and never drops it silently. A host without `onError` but with `meta.refused` is handled too.
+  Writes that were sent but lost because the connection dropped before the room had them are reported the same way
+  with the code `connection_lost`; one report may stand for several edits, named in `keys`. `reverted` is true only
+  when the old values are back in `state()`: the notice then says so.
 - **Gaps.** The socket drops now and then. `onState(cb)` must report `{joined: false}` when it does and
   `{joined: true, role}` after the rejoin (before or with the `reset` of `onOps`), and `sendOps` must answer `false`
   while it is not joined. The view keeps the edits made meanwhile (in order, one value a key, at most 512, for up

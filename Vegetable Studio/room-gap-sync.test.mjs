@@ -6,6 +6,7 @@ import {createDawRoom,roomTransport,JOIN_STEP_MS,PONG_TIMEOUT_MS} from './daw-ro
 import {createFlRoom,flMergeStepRow,flRoomKeyLabel,flRoomKeysLabel,FL_ROOM_GAP_MS} from './fl-room.js';
 import {RoomTransportFollower,ROOM_TRANSPORT_HOLD_MS} from './room-transport.js';
 import {createFlScoreFollow} from './fl-score-follow.js';
+import {roomNoticeText} from './session-notice.js';
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 /** A fake server and clock for createDawRoom. `ticketHeld(n)`: what the n-th ticket waits for; `origin`: the bridge's answer. */
@@ -176,6 +177,22 @@ test('a viewer cannot send, a rejoin as viewer drops the queue visibly, and edit
  e.error({code:'invalid_value',message:'bad',key:'ch/0/g/1',id:null,reverted:true});
  assert.deepEqual(e.notices.find(n=>n.kind==='refused'),{kind:'refused',code:'invalid_value',message:'bad',keys:['ch/0/g/1'],reverted:true});
  e.error({code:'editor_required',message:'no',key:null,reverted:false});assert.equal(e.room.viewer,true);
+});
+
+test('a report names its edits by key, by keys or by both; anything that is not a key is left out',async()=>{
+ const e=hostRig();await e.room.start();
+ const of=report=>{const before=e.notices.length;e.error(report);const [notice,...more]=e.notices.slice(before);assert.equal(more.length,0);return notice;};
+ const lost={code:'connection_lost',message:'lost',id:null,reverted:false};
+ for(const [names,keys]of [
+  [{key:'tempo'},['tempo']],[{keys:['tempo','mx/1/vol','cg/2']},['tempo','mx/1/vol','cg/2']],[{key:null,keys:['tempo']},['tempo']],
+  [{key:'tempo',keys:['tempo','mx/1/vol']},['tempo','mx/1/vol']],[{key:'mx/1/vol',keys:['tempo']},['mx/1/vol','tempo']],
+  [{},[]],[{key:7,keys:[null,5,{a:1},['tempo'],'',undefined]},[]],[{keys:[{a:1},'tempo']},['tempo']],[{keys:'tempo'},[]],[{keys:{length:1,0:'tempo'}},[]],
+ ]){const notice=of({...lost,...names});assert.deepEqual(notice.keys,keys,JSON.stringify(names));assert.equal(notice.code,'connection_lost');}
+ assert.equal(roomNoticeText(of({...lost,key:{a:1},keys:[{a:1},5]})),'Not applied: your last edit, because the connection dropped before the live session had it. Edits sent together with it were not applied either.');
+ // "Put back" only on the host's own word for it.
+ assert.match(roomNoticeText(of({...lost,keys:['tempo','cg/2'],reverted:true})),/the tempo and the instrument on channel 3, .* They were put back here\.$/);
+ for(const reverted of [false,undefined,'yes',1])assert.doesNotMatch(roomNoticeText(of({...lost,keys:['tempo','cg/2'],reverted})),/put back/);
+ assert.doesNotThrow(()=>{e.error(undefined);e.error(null);e.error('gone');});
 });
 
 test('a host that refuses a write while it says it is joined: the edit is kept and sent a moment later',async()=>{
