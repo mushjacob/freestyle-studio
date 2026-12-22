@@ -114,7 +114,9 @@ host.dawRoom = {
   `{"type":"join","room":<code>,"peerId":"web-<device>","daw":"Freestyle Studio","dawConnected":false}`. It resolves
   on `welcome`; an `error` before it (e.g. `project_access_denied`, `origin_mismatch`) or a refused POST (`404`,
   `403`) rejects with `error.code`. A `join()` must settle when nothing answers, or the view waits for ever on
-  "Connecting…": it rejects, not `fatal`, and the view asks again.
+  "Connecting…": it rejects, not `fatal`, and the view asks again. The one exception is by design: inside Freestyle
+  `join()` waits until a desktop DAW member is live, and the view hears `unavailable` meanwhile. A single attempt there
+  ends after at most 8 s for the ticket and 15 s for `welcome`.
 - `state()` / `onOps` / `sendOps` are the room's stored picture (`welcome.state`, then every `ops` frame, and `reset`):
   the keys FL Studio members publish (`pn/…`, `ch/…`, `pl/…`, `mx/…`, `fx/…`, `at/…`, `am/…`, `pat/…`, `tempo`, `ppq`).
   `sendOps` sends `{"type":"ops","ops":[…]}`; the server relays it to the other members and keeps it. The Vegetable

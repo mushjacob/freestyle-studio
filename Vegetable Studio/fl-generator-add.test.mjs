@@ -1,7 +1,7 @@
 /** "Add FL Studio generator" (fl-generator-add.js) and what the page says of a channel that stays a cloud lane. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createFlGeneratorAdder,flGeneratorBlockReason,flGeneratorOutcome,flGeneratorRequest,FL_GENERATOR_WAIT_MS} from './fl-generator-add.js';
+import {createFlGeneratorAdder,flGeneratorBlockReason,flGeneratorOutcome,flGeneratorRequest,FL_GENERATOR_SETTLE_MS,FL_GENERATOR_WAIT_MS} from './fl-generator-add.js';
 import {FL_CLOUD_LANE_HEADING,FL_CLOUD_LANE_NOTE,generatorMenuItems} from './plugin-add-menus.js';
 import {flAudioDropOps} from './fl-audio-drop.js';
 import {roomNoticeText} from './session-notice.js';
@@ -41,9 +41,26 @@ test('"added" is said only when FL Studio’s own rack has the channel, not when
  assert.deepEqual(r.told,[['Waiting for FL Studio to add 3x Osc…',true]]);assert.equal(r.adder.waiting,true);
  assert.throws(()=>r.adder.add('FLEX'),{code:'fl_generator_waiting'});
  r.fl([['ch/count',3]]);assert.equal(r.told.length,1,'a longer rack does not say yet what was added');
- r.fl([['ch/2/kind','plugin'],['ch/2/name','3x Osc']]);
+ r.fl([['ch/2/kind','plugin'],['ch/2/name','3x Osc']]);assert.equal(r.told.length,1,'a plug-in is there, but not yet which one');
+ r.fl([['cg/2',{g:'3x Osc',fm:'native',st:'m:state.json'}]]);
  assert.deepEqual(r.told.slice(1),[['FL Studio added 3x Osc as channel 3.',true]]);
  assert.equal(r.adder.waiting,false);r.expire();assert.equal(r.told.length,2);assert.equal(r.sent.length,1,'nothing is withdrawn');
+});
+test('FL lists a plug-in and says no more about it: it is the one asked for, after a short wait',()=>{
+ const r=rig();r.adder.add('FLEX');r.fl(added(2,'FLEX'));r.echo();
+ assert.deepEqual(r.timers.map(timer=>[timer.ms,timer.live]),[[FL_GENERATOR_WAIT_MS,false],[FL_GENERATOR_SETTLE_MS,true]]);
+ assert.equal(r.told.length,1);r.expire();
+ assert.deepEqual(r.told.slice(1),[['FL Studio added FLEX as channel 3.',true]]);assert.equal(r.sent.length,1);assert.equal(r.adder.waiting,false);
+});
+test('another plug-in whose kind arrives before its name is not claimed, and its key stays',()=>{
+ const r=rig();r.adder.add('FLEX');r.fl(added(2,'Sytrus'));assert.equal(r.told.length,1);
+ r.fl([['cg/2',{g:'Sytrus',fm:'native',st:'m:s.json'}]]);
+ assert.match(r.told.at(-1)[0],/^FLEX was not added: another channel/);assert.equal(r.sent.length,1);assert.equal(r.state['cg/2'].g,'Sytrus');
+});
+test('an instrument added in Studio at the same index and with the same value is not taken out while FL is silent',()=>{
+ const r=rig();r.adder.add('3x Osc');r.fl([['cg/2',{g:'3x Osc',fm:'native'}],['ch/count',3]]);r.expire();
+ assert.equal(r.sent.length,1,'no null for a channel the room has');assert.deepEqual(r.state['cg/2'],{g:'3x Osc',fm:'native'});
+ assert.match(r.told.at(-1)[0],/has not confirmed 3x Osc.*has a channel in its place by now/);assert.equal(r.told.at(-1)[1],false);
 });
 test('FL’s own spelling and its state reference are its answer; an FL layer is not a plug-in',()=>{
  const made=flGeneratorRequest(RACK,'3X OSC');
@@ -69,7 +86,7 @@ test('a request that cannot be withdrawn is said to be still there',()=>{
 });
 test('another channel at the same moment: nothing is claimed, and only this page’s own key is removed',()=>{
  const mine=rig();mine.adder.add('FLEX');mine.fl([['ch/count',3],['ch/2/kind','sampler']]);
- assert.match(mine.told.at(-1)[0],/^FLEX was not added: another channel/);assert.deepEqual(mine.sent.at(-1),[['cg/2',null]]);
+ assert.match(mine.told.at(-1)[0],/^FLEX was not added: another channel/);assert.deepEqual(mine.sent.at(-1),[['cg/2',null]],'a sampler has no instrument key');
  const theirs=rig();theirs.adder.add('FLEX');theirs.fl([['cg/2',{g:'Sytrus',fm:'native',st:'m:s.json'}],...added(2,'Sytrus')]);
  assert.match(theirs.told.at(-1)[0],/^FLEX was not added/);assert.equal(theirs.sent.length,1);assert.equal(theirs.state['cg/2'].g,'Sytrus');
 });
