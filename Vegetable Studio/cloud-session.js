@@ -582,6 +582,17 @@ export function normalizeCloudProject(project,state={},context={}) {
   const master=array(state.buses?.buses).find(b=>b.bus_id==='master'||b.id==='master');
   return {id:project.id || context.projectId,title:project.title || 'Freestyle project',name:project.title || 'Freestyle project',bpm,master:numeric(studioApi?project.masterGain:master?.gain,1),channels,patterns,clips,audioClips,trackNames,...(flLayout?{trackColors:{...flLayout.colors}}:{}),mutedTracks,selectedPattern:patterns[0]?.id || '',loop:!!state.transport?.loop_enabled,metronome:!!state.transport?.metronome,cloud:{projectId:context.projectId || project.id,trackId:context.trackId,studioUrl:project.studioUrl || project.projectUrl,patternLaneId:placements[0]?.laneId || placements[0]?.lane_id || lanes.find(l=>l.kind==='pattern')?.id,timelineLaneIds,rawProject:project,rawState:state,warnings:[]}};
 }
+/** A context track remembered from an earlier visit (`vegetable:workspace`) may name a lane that is gone: FL
+ * adopted a web-made project and retired the template lanes. Every Studio API write then answered 404 "Track not
+ * found" and was rolled back. Only a saved snapshot that lists its lanes and clips can say it is gone. */
+export function savedHasTrack(saved,trackId){
+ if(!trackId||!saved||!Array.isArray(saved.lanes)||!Array.isArray(saved.clips))return true;
+ if(String(trackId).startsWith('pattern:')||trackId==='backing')return true;
+ const live=new Set();
+ for(const lane of saved.lanes)if(lane?.id&&lane.deleted!==true)live.add(lane.id);
+ for(const clip of saved.clips)if(clip?.id&&clip.deleted!==true){live.add(clip.id);if(clip.laneId)live.add(clip.laneId);}
+ return !live.size||live.has(trackId);
+}
 function savedTrackId(saved){return saved.clips?.find(clip=>clip?.id&&!clip.deleted&&!clip.isBacking&&clip.id!=='backing')?.id||saved.lanes?.find(lane=>lane?.id&&lane.id!=='backing')?.id||saved.lanes?.[0]?.id||'';}
 /** Rebuild a complete saved REST snapshot without treating an old transport
  * payload, saved gain, or lane UUID as a fresh native engine observation. */
@@ -651,6 +662,7 @@ export class CloudSession extends EventTarget {
     // A desktop room can exist before its first lane. Ignore stale workspace hints
     // only for an empty Studio snapshot. The full saved read is validated below.
     const emptyRoom=rest&&Array.isArray(saved.lanes)&&!saved.lanes.length&&Array.isArray(saved.clips)&&!saved.clips.length;
+    if(expectedTrackId&&!emptyRoom&&!savedHasTrack(saved,expectedTrackId))expectedTrackId='';
     this.rawProject=saved;this.trackId=expectedTrackId=emptyRoom?'':expectedTrackId||savedTrackId(saved);
     if(!this.trackId&&!emptyRoom)throw new Error('This Freestyle project has no track. Create an audio lane in the cloud panel, then load it again.');
     if(rest){

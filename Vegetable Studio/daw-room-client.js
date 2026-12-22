@@ -26,7 +26,8 @@
  *  Transport: the room relays each member's `{"type":"transport","from","kind","play","pos","ppq","loop"?,"t"}`
  *  (kind play | stop | seek | beacon; `server:studio` is Freestyle's own engine) to everyone but its sender and
  *  remembers the last one for `welcome.transport`. `onTransport(cb)` hears them (`cb(frame, {replay})`; `replay` for
- *  the remembered one), `transport()` is the last known. Nothing here ever sends a transport frame. */
+ *  the remembered one), `transport()` is the last known. `sendTransport(frame)` sends this page's Play / Stop / Seek
+ *  (`{kind, play, pos, ppq, loop?, mode?}`; the room does not relay it back). */
 export const BROWSER_DAW='Freestyle Studio';
 const PING_MS=5000,RECONNECT_MIN_MS=1000,RECONNECT_MAX_MS=15_000;
 /** Silence after a ping that means the socket is dead (only once the server has shown that it answers pings). */
@@ -227,6 +228,19 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
    const valid=validOps(ops);if(!state.joined||state.role==='viewer'||!valid.length||valid.length!==(Array.isArray(ops)?ops.length:0))return false;if(!send({type:'ops',ops:valid}))return false;
    ownWrites.push({keys:JSON.stringify(valid.map(op=>op[0])),ops:valid,previous:new Map(valid.map(op=>[op[0],picture.get(op[0])])),at:now()});if(ownWrites.length>OWN_WRITES_MAX)ownWrites.shift();
    applyOps(valid);emit(opsListeners,valid,{from:state.peerId,seq:null,own:true,local:true});return true;
+  },
+  /** This page's Play / Stop / Seek to the room. False when not joined, a viewer, or the frame is not valid. */
+  sendTransport(frame){
+   if(!state.joined||state.role==='viewer'||!frame||typeof frame!=='object')return false;
+   const{kind}=frame;if(kind!=='play'&&kind!=='stop'&&kind!=='seek')return false;
+   const play=frame.play===undefined?(kind==='stop'?0:1):frame.play;
+   if(play!==0&&play!==1||(kind==='play'&&play!==1)||(kind==='stop'&&play!==0))return false;
+   const ppq=frame.ppq??96,pos=Math.round(Number(frame.pos??0));
+   if(!Number.isInteger(ppq)||ppq<1||ppq>96000||!Number.isFinite(pos)||pos<0)return false;
+   const out={type:'transport',kind,play,pos,ppq};
+   if(frame.mode==='song'||frame.mode==='pattern')out.loop=frame.mode==='song'?1:0;
+   else if(frame.loop===0||frame.loop===1)out.loop=frame.loop;
+   return send(out);
   },
   /** cb({code, message, key, id, reverted}) when the room refused something this page sent after it had joined
    *  (a refused write is put back first: `onOps` reports that with `meta.refused`). */
