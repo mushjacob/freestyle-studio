@@ -20,6 +20,7 @@
  * | `pt/names` | the renamed Playlist tracks: `{"<track number>": "name"}`, only tracks with a name of their own (absent or `{}` = none) |
  * | `ch/<c>/solo` | 1 or 0: Channel Rack channel `c` (zero-based) is soloed; beside FL's `ch/<c>/mute` |
  * | `mx/<n>/solo` | 1 or 0: mixer insert `n` (1..125) is soloed; beside FL's `mx/<n>/mute` |
+ * | `cg/<channel>` | a channel's instrument `{g: FL's name for it, fm: "native"|…, st?: FL's reference to its state}`; on the next free channel an FL adds it (fl-generator-add.js) |
  * | `cs/<channel>` | a channel's sample `{f: "m:<sha256>.<ext>", k: "sampler"|"audio_clip", n?: file name}` (fl-audio-drop.js) |
  * | `ct/<channel>` | a Sampler or Audio Clip channel's time stretching `{m, ps, x, t}` (fl-time-stretch.js) |
  *
@@ -361,6 +362,7 @@ export function flRoomKeyLabel(key){
  if(text==='pat/sel')return 'the selected pattern';
  if((m=/^a[tm]\/(\d+)$/.exec(text)))return `the automation clip on channel ${Number(m[1])+1}`;
  if((m=/^ct\/(\d+)$/.exec(text)))return `the time stretching of channel ${Number(m[1])+1}`;
+ if((m=/^cg\/(\d+)$/.exec(text)))return `the instrument on channel ${Number(m[1])+1}`;
  if((m=/^cs\/(\d+)$/.exec(text)))return `the audio file on channel ${Number(m[1])+1}`;
  if(text==='pt/muted')return 'the Playlist track mutes';
  if(text==='pt/solo')return 'the Playlist track solos';
@@ -368,12 +370,12 @@ export function flRoomKeyLabel(key){
  if(text==='tempo')return 'the tempo';
  return text?`"${text}"`:'an edit';
 }
-/** The keys of a batch in words: the first two, then "and N more". */
-export function flRoomKeysLabel(keys){
+/** The keys of a batch in words: the first `most`, then "and N more". */
+export function flRoomKeysLabel(keys,most=2){
  const labels=[...new Set((Array.isArray(keys)?keys:[]).map(flRoomKeyLabel))];
  if(!labels.length)return 'an edit';
- const shown=labels.slice(0,2).join(' and ');
- return labels.length>2?`${shown} and ${labels.length-2} more`:shown;
+ const shown=labels.slice(0,most),last=shown.pop(),text=shown.length?`${shown.join(', ')} and ${last}`:last;
+ return labels.length>most?`${text} and ${labels.length-most} more`:text;
 }
 /** A Channel Rack row written while the room was away, put onto the row the room holds now: only the steps this
  *  page changed (`ours` against `base`) are taken, every other step stays as the room has it. Non-rows: `ours`. */
@@ -495,11 +497,13 @@ export function createFlRoom({getRoom,log=()=>{},later=setTimeout,cancel=clearTi
    if(holding&&everJoined&&role!=='viewer'&&gapMs>0){if(!gap){lastState??={};beginGap();}return;}
    notify({kind:'status'});emit(resetDetail());
   }):null;
-  // A whole frame the room refused (`invalid_op`, `invalid_value`, `editor_required`): never silent.
+  // A whole frame the room refused (`invalid_op`, `invalid_value`, `editor_required`) or never had (`connection_lost`):
+  // never silent. The report names its edits as `key`, `keys` or both.
   stopError=typeof target.onError==='function'?target.onError(error=>{
    if(error?.code==='editor_required'&&role!=='viewer'){role='viewer';if(gap)endGap('viewer');}
-   log('fl-room-refused',{code:error?.code??null,key:error?.key??null,reverted:error?.reverted===true});
-   notify({kind:'refused',code:error?.code??null,message:typeof error?.message==='string'?error.message:null,keys:typeof error?.key==='string'?[error.key]:[],reverted:error?.reverted===true});
+   const keys=[...new Set([error?.key,...Array.isArray(error?.keys)?error.keys:[]])].filter(key=>typeof key==='string'&&key);
+   log('fl-room-refused',{code:error?.code??null,keys,reverted:error?.reverted===true});
+   notify({kind:'refused',code:error?.code??null,message:typeof error?.message==='string'?error.message:null,keys,reverted:error?.reverted===true});
   }):null;
  }
  let generation=0,retry=null,attempt=0;

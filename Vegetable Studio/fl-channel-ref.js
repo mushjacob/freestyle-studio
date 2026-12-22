@@ -44,6 +44,10 @@ export function flSourceRef(source,patternDto){
  * the track's name, not the channel's, so it is not used. */
 export function flLaneRef(lane){const ref=fromDawRef(lane?.dawRef);if(ref&&lane.dawRef.track!=null)ref.name=null;return ref;}
 
+/** The FL channel of a Channel Rack row (project-rack-view.js) for an edit, or null. A number the rack only guessed to
+ * put the row in order (`fl.inferred`) is not one: an edit on it could reach another channel. */
+export function flRowChannel(model){const fl=model?.fl;return fl&&fl.inferred!==true&&channelIndex(fl.channel)?fl.channel:null;}
+
 /** The lane that carries an FL channel's volume, pan and mute in Freestyle (its "strip lane"): the one lane whose
  * `dawRef` is that channel and not a Playlist track, else the lane `dawView.channels` names for it. Freestyle sends
  * FL the channel's volume, pan and mute from this lane, never from a pattern source, so the Channel Rack writes

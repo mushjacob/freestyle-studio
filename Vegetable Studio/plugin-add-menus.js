@@ -18,9 +18,14 @@ export function instrumentBlockReason(row){
  return null;
 }
 
-/** Channel rack "+" / main Add menu. `instruments` is null while the catalog is still loading. */
-export function generatorMenuItems({instruments=null,loading=false,error=null,onAdd,onMore,onDialog,extras=[]}={}){
- const rows=[];
+/** An instrument added here in an FL Studio project: Freestyle plays it, FL Studio never gets it. */
+export const FL_CLOUD_LANE_NOTE='It is a Freestyle cloud lane and does not appear in FL Studio.';
+export const FL_CLOUD_LANE_HEADING='Freestyle cloud instruments (not in FL Studio)';
+
+/** Channel rack "+" / main Add menu. `instruments` is null while the catalog is still loading; `heading` is a line over
+ *  the instruments. */
+export function generatorMenuItems({instruments=null,loading=false,error=null,onAdd,onMore,onDialog,extras=[],heading=null}={}){
+ const rows=heading?[[heading,'',()=>{},true]]:[];
  if(Array.isArray(instruments)&&instruments.length)for(const row of instruments)rows.push([row.name,text(row.category),()=>onAdd(row)]);
  else rows.push([loading?'Reading instruments…':error?'Instruments unavailable':'No instruments available','',()=>{},true,loading?'Freestyle is reading the instrument catalog.':error?`Freestyle: ${error}`:'No creatable instrument is installed on this project’s Freestyle engine host.']);
  rows.push(null,['More plugins…','F8',()=>onMore()]);

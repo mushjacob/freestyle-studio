@@ -48,10 +48,12 @@ export function roomNoticeText(notice){
   return `Not sent: the live session did not come back in time, so ${what} ${verb} not applied in the DAW. Make ${n===1?'it':'them'} again when it is back.`;
  }
  if(notice?.kind==='refused'){
-  const what=notice.keys?.length?flRoomKeysLabel(notice.keys):'your last edit';
+  // Every edit of the report is named (up to eight): the person may have to make them again.
+  const what=notice.keys?.length?flRoomKeysLabel(notice.keys,8):'your last edit',one=!/ and /.test(what);
   if(notice.code==='editor_required')return `Not applied: ${what}. ${FL_ROOM_VIEWER_MESSAGE}`;
-  const why=notice.code==='invalid_op'||notice.code==='invalid_value'?'the live session did not accept its value':`the live session refused it${notice.code?` (${notice.code})`:''}`;
-  return `Not applied: ${what}, because ${why}.${notice.reverted?' It was put back here.':''}${notice.keys?.length?'':' Edits sent together with it were not applied either.'}`;
+  const why=notice.code==='invalid_op'||notice.code==='invalid_value'?`the live session did not accept ${one?'its value':'their values'}`
+   :notice.code==='connection_lost'?`the connection dropped before the live session had ${one?'it':'them'}`:`the live session refused ${one?'it':'them'}${notice.code?` (${notice.code})`:''}`;
+  return `Not applied: ${what}, because ${why}.${notice.reverted?one?' It was put back here.':' They were put back here.':''}${notice.keys?.length?'':' Edits sent together with it were not applied either.'}`;
  }
  return null;
 }

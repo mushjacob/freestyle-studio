@@ -2,14 +2,15 @@
  *  `host.dawRoom`), fl-room.js (`createFlRoom`, both hosts), room-transport.js and fl-score-follow.js. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createDawRoom,roomTransport,PONG_TIMEOUT_MS} from './daw-room-client.js';
+import {createDawRoom,roomTransport,JOIN_STEP_MS,PONG_TIMEOUT_MS} from './daw-room-client.js';
 import {createFlRoom,flMergeStepRow,flRoomKeyLabel,flRoomKeysLabel,FL_ROOM_GAP_MS} from './fl-room.js';
 import {RoomTransportFollower,ROOM_TRANSPORT_HOLD_MS} from './room-transport.js';
 import {createFlScoreFollow} from './fl-score-follow.js';
+import {roomNoticeText} from './session-notice.js';
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-/** A fake server and clock for createDawRoom. */
-function clientRig({ticketStatus=()=>200}={}){
+/** A fake server and clock for createDawRoom. `ticketHeld(n)`: what the n-th ticket waits for; `origin`: the bridge's answer. */
+function clientRig({ticketStatus=()=>200,ticketHeld=()=>null,origin=()=>'https://example.invalid'}={}){
  const sockets=[],timers=[],intervals=[];let clock=1_000_000,posts=0,wake=null;
  class Socket{
   constructor(url){this.url=url;this.readyState=0;this.sent=[];sockets.push(this);}
@@ -20,8 +21,8 @@ function clientRig({ticketStatus=()=>200}={}){
   drop(code=1006){this.readyState=3;this.onclose?.({code});}
  }
  const room=createDawRoom({
-  apiFetch:async()=>{posts++;const status=ticketStatus(posts);return{ok:status===200,status,text:async()=>JSON.stringify(status===200?{socket_ticket:`t${posts}`,code:'ROOM'}:{error:{code:status===404?'no_live_session':'project_access_denied'}})};},
-  getProjectId:()=>'p1',deviceId:()=>'dev',pageOrigin:()=>'http://localhost:1',freestyleOrigin:()=>'https://example.invalid',WebSocket:Socket,
+  apiFetch:async()=>{const n=++posts,status=ticketStatus(n);await ticketHeld(n);return{ok:status===200,status,text:async()=>JSON.stringify(status===200?{socket_ticket:`t${n}`,code:'ROOM'}:{error:{code:status===404?'no_live_session':'project_access_denied'}})};},
+  getProjectId:()=>'p1',deviceId:()=>'dev',pageOrigin:()=>'http://localhost:1',freestyleOrigin:origin,WebSocket:Socket,
   setTimeout:(fn,ms)=>{const timer={fn,ms,live:true};timers.push(timer);return timer;},clearTimeout:timer=>{if(timer)timer.live=false;},
   setInterval:(fn,ms)=>{const timer={fn,ms,live:true};intervals.push(timer);return timer;},clearInterval:timer=>{if(timer)timer.live=false;},
   now:()=>clock,onWake:cb=>{wake=cb;return()=>{wake=null;};}});
@@ -178,6 +179,22 @@ test('a viewer cannot send, a rejoin as viewer drops the queue visibly, and edit
  e.error({code:'editor_required',message:'no',key:null,reverted:false});assert.equal(e.room.viewer,true);
 });
 
+test('a report names its edits by key, by keys or by both; anything that is not a key is left out',async()=>{
+ const e=hostRig();await e.room.start();
+ const of=report=>{const before=e.notices.length;e.error(report);const [notice,...more]=e.notices.slice(before);assert.equal(more.length,0);return notice;};
+ const lost={code:'connection_lost',message:'lost',id:null,reverted:false};
+ for(const [names,keys]of [
+  [{key:'tempo'},['tempo']],[{keys:['tempo','mx/1/vol','cg/2']},['tempo','mx/1/vol','cg/2']],[{key:null,keys:['tempo']},['tempo']],
+  [{key:'tempo',keys:['tempo','mx/1/vol']},['tempo','mx/1/vol']],[{key:'mx/1/vol',keys:['tempo']},['mx/1/vol','tempo']],
+  [{},[]],[{key:7,keys:[null,5,{a:1},['tempo'],'',undefined]},[]],[{keys:[{a:1},'tempo']},['tempo']],[{keys:'tempo'},[]],[{keys:{length:1,0:'tempo'}},[]],
+ ]){const notice=of({...lost,...names});assert.deepEqual(notice.keys,keys,JSON.stringify(names));assert.equal(notice.code,'connection_lost');}
+ assert.equal(roomNoticeText(of({...lost,key:{a:1},keys:[{a:1},5]})),'Not applied: your last edit, because the connection dropped before the live session had it. Edits sent together with it were not applied either.');
+ // "Put back" only on the host's own word for it.
+ assert.match(roomNoticeText(of({...lost,keys:['tempo','cg/2'],reverted:true})),/the tempo and the instrument on channel 3, .* They were put back here\.$/);
+ for(const reverted of [false,undefined,'yes',1])assert.doesNotMatch(roomNoticeText(of({...lost,keys:['tempo','cg/2'],reverted})),/put back/);
+ assert.doesNotThrow(()=>{e.error(undefined);e.error(null);e.error('gone');});
+});
+
 test('a host that refuses a write while it says it is joined: the edit is kept and sent a moment later',async()=>{
  const r=hostRig({withState:false});await r.room.start();
  r.accepts(false);r.room.send([['mx/1/vol',.3]]);
@@ -269,4 +286,82 @@ test('the engine\'s interactive socket is opened again after it drops, and the p
  timers.shift().fn();status({status:'ready'});
  assert.deepEqual(calls,['connect','connect','refresh:true'],'patches were missed while it was down');
  engine.ready=false;status({status:'disconnected'});assert.equal(timers.length,0);
+});
+
+const never=new Promise(()=>{});
+const WELCOME={type:'welcome',peerId:'web-dev',role:'editor',peers:[],state:{}};
+/** `() => 'pending' | 'joined' | the error's code` of a join, heard from the start. */
+const followed=promise=>{let value='pending';promise.then(()=>{value='joined';},error=>{value=error.code;});return async()=>{await tick();await tick();return value;};};
+
+test('a silent handshake times out and a late welcome cannot revive it',async()=>{
+ const r=clientRig(),joining=r.room.join();await tick();
+ const stalled=r.sockets.at(-1);stalled.open();
+ assert.deepEqual(r.live().map(timer=>timer.ms),[JOIN_STEP_MS]);
+ await r.fire();
+ assert.equal(stalled.closed.reason,'welcome_timeout');
+ await r.fire();const current=r.sockets.at(-1);
+ assert.notEqual(current,stalled);
+ current.open();current.frame({...WELCOME,state:{tempo:110}});
+ await joining;stalled.frame({...WELCOME,state:{tempo:120}});
+ assert.equal(r.room.state().tempo,110);assert.deepEqual(r.live(),[],'a welcome ends the limit');r.room.leave();
+});
+test('leaving during a handshake settles the caller and prevents retry',async()=>{
+ const r=clientRig(),joining=followed(r.room.join());await tick();
+ r.room.leave();assert.equal(await joining(),'superseded');
+ assert.equal(r.sockets[0].closed.reason,'leave');
+ await r.fire();assert.equal(r.sockets.length,1);
+});
+test('a ticket, or the address of the room, that never comes fails the join; a late one opens nothing',async()=>{
+ for(const part of ['ticketHeld','origin']){
+  let release;const late=new Promise(resolve=>{release=resolve;}),r=clientRig({[part]:()=>late}),joining=r.room.join(),outcome=followed(joining);
+  assert.equal(await outcome(),'pending');assert.deepEqual(r.live().map(timer=>timer.ms),[JOIN_STEP_MS],part);
+  await r.fire();await assert.rejects(joining,error=>error.code==='ticket_timeout'&&!error.fatal);
+  release('https://example.invalid');await tick();await tick();
+  assert.equal(r.sockets.length,0,part);assert.equal(r.room.selfId(),null);assert.deepEqual(r.live(),[]);
+ }
+});
+test('leaving before the ticket is there, or between two attempts, is told and joins nothing',async()=>{
+ let release;const late=new Promise(resolve=>{release=resolve;}),early=clientRig({ticketHeld:()=>late}),first=followed(early.room.join());await tick();
+ early.room.leave();assert.equal(await first(),'superseded','at once, not when the ticket comes');
+ release();await tick();await tick();assert.equal(early.sockets.length,0);
+ const r=clientRig(),joining=followed(r.room.join());await tick();r.sockets[0].drop();await tick();await tick();
+ assert.deepEqual(r.live().map(timer=>timer.ms),[1000]);r.room.leave();
+ await r.fire();assert.equal(await joining(),'superseded');assert.equal(r.posts,1);assert.equal(r.sockets.length,1);
+});
+test('a join after leaving a stalled one is its own: the old one takes neither its room nor its reconnect',async()=>{
+ const r=clientRig({ticketHeld:n=>n===1?never:null}),old=followed(r.room.join());await tick();
+ r.room.leave();const joining=r.room.join();assert.equal(await old(),'superseded');
+ const ws=r.sockets.at(-1);ws.open();ws.frame(WELCOME);await joining;
+ r.advance(60_000);ws.drop();assert.deepEqual(r.live().map(timer=>timer.ms),[0],'still held');
+ await r.fire();assert.equal(r.sockets.length,2);
+});
+test('two callers of one join that timed out: when one leaves, the room the other has joined since stays',async()=>{
+ const r=clientRig({ticketHeld:n=>n===1?never:null}),one=followed(r.room.join()),two=followed(r.room.join());await tick();
+ assert.equal(r.posts,1);await r.fire();
+ assert.deepEqual([await one(),await two()],['ticket_timeout','ticket_timeout']);
+ const ws=await r.joined();r.room.leave();
+ assert.equal(ws.closed,undefined);assert.equal(r.room.sendOps([['tempo',120]]),true);
+});
+test('a reconnect that gets no answer is tried again, and the caller hears why',async()=>{
+ let silent=false;const r=clientRig({ticketHeld:()=>silent?never:null}),states=[];r.room.onState(s=>states.push(s));
+ const ws=await r.joined();r.advance(60_000);ws.drop();await r.fire();
+ r.sockets.at(-1).open();await r.fire();
+ assert.deepEqual([states.at(-1).joined,states.at(-1).retrying,states.at(-1).error],[false,true,'welcome_timeout']);assert.deepEqual(r.live().map(timer=>timer.ms),[1000]);
+ silent=true;await r.fire();await r.fire();
+ assert.deepEqual([states.at(-1).retrying,states.at(-1).error],[true,'ticket_timeout']);assert.deepEqual(r.live().map(timer=>timer.ms),[2000]);
+ silent=false;await r.fire();const last=r.sockets.at(-1);last.open();last.frame(WELCOME);
+ assert.equal(states.at(-1).joined,true);
+});
+test('a join while the room is being reconnected takes over from it, and hands back when it fails',async()=>{
+ let silent=false;const r=clientRig({ticketHeld:()=>silent?never:null});
+ // A reconnect that is due does not replace the join under way.
+ const ws=await r.joined();r.advance(60_000);ws.drop();silent=true;
+ const second=followed(r.room.join());await tick();assert.deepEqual(r.live().map(timer=>timer.ms),[JOIN_STEP_MS]);
+ await r.fire();assert.equal(await second(),'ticket_timeout');
+ assert.deepEqual(r.live().map(timer=>timer.ms),[1000],'the first caller still holds the room');
+ // A reconnect in its handshake is closed, so this page is in the room once.
+ silent=false;await r.fire();const stalled=r.sockets.at(-1);stalled.open();
+ const third=r.room.join();await tick();const current=r.sockets.at(-1);
+ assert.notEqual(current,stalled);assert.equal(stalled.closed.reason,'leave');
+ current.open();current.frame(WELCOME);await third;assert.equal(r.sockets.filter(item=>!item.closed&&item.readyState===1).length,1);
 });

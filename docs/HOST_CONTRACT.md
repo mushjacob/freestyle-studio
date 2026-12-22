@@ -61,7 +61,7 @@ host.dawRoom = {
   state(),                        // the room's keys as a frozen object ({} before join); same object until a change
   onOps(cb),                      // cb(ops, {from, seq, own, reset, local}) on every change -> unsubscribe
   sendOps(ops),                   // [[key, value|null], ...] -> false when not joined, a viewer, or an op is invalid
-  onError(cb),                    // optional: cb({code, message, key, id, reverted}) for a refused write -> unsubscribe
+  onError(cb),                    // optional: cb({code, message, key, keys, id, reverted}) for a refused or lost write -> unsubscribe
   onTransport(cb),                // optional: cb(frame, {replay}) for every relayed transport frame -> unsubscribe
   transport(),                    // optional: the last transport frame known (or null)
   sendTransport(frame),           // optional: this page's Play / Stop / Seek to the room -> false when not sent
@@ -96,6 +96,9 @@ host.dawRoom = {
   `state()`, reports that through `onOps(ops, {refused: true})` (the old values, `own` false) and calls
   `onError(cb)` listeners with `{code, message, key, id, reverted}`. The view shows it (a notice that names what was
   not applied) and never drops it silently. A host without `onError` but with `meta.refused` is handled too.
+  Writes that were sent but lost because the connection dropped before the room had them are reported the same way
+  with the code `connection_lost`; one report may stand for several edits, named in `keys`. `reverted` is true only
+  when the old values are back in `state()`: the notice then says so.
 - **Gaps.** The socket drops now and then. `onState(cb)` must report `{joined: false}` when it does and
   `{joined: true, role}` after the rejoin (before or with the `reset` of `onOps`), and `sendOps` must answer `false`
   while it is not joined. The view keeps the edits made meanwhile (in order, one value a key, at most 512, for up
@@ -110,7 +113,10 @@ host.dawRoom = {
   bound to the page origin; loopback is allowed) and sends
   `{"type":"join","room":<code>,"peerId":"web-<device>","daw":"Freestyle Studio","dawConnected":false}`. It resolves
   on `welcome`; an `error` before it (e.g. `project_access_denied`, `origin_mismatch`) or a refused POST (`404`,
-  `403`) rejects with `error.code`.
+  `403`) rejects with `error.code`. A `join()` must settle when nothing answers, or the view waits for ever on
+  "Connecting…": it rejects, not `fatal`, and the view asks again. The one exception is by design: inside Freestyle
+  `join()` waits until a desktop DAW member is live, and the view hears `unavailable` meanwhile. A single attempt there
+  ends after at most 8 s for the ticket and 15 s for `welcome`.
 - `state()` / `onOps` / `sendOps` are the room's stored picture (`welcome.state`, then every `ops` frame, and `reset`):
   the keys FL Studio members publish (`pn/…`, `ch/…`, `pl/…`, `mx/…`, `fx/…`, `at/…`, `am/…`, `pat/…`, `tempo`, `ppq`).
   `sendOps` sends `{"type":"ops","ops":[…]}`; the server relays it to the other members and keeps it. The Vegetable
@@ -118,9 +124,11 @@ host.dawRoom = {
   FL name, a clip's left trim and mute, audio clips, Playlist track mutes as the whole `pt/muted` list, Playlist track
   solos as the whole `pt/solo` list (same numbering), Playlist track names as the whole `pt/names` object
   (`{"<track number>": "name"}`, renamed tracks only), channel solo `ch/<c>/solo` and insert solo `mx/<n>/solo`
-  (1 or 0, beside FL's `ch/<c>/mute` and `mx/<n>/mute`), and an audio
-  file dropped on the Playlist as `cs/<next free channel>` plus `pl/<track>/<id>`): see `fl-room.js` and
-  `fl-audio-drop.js`. It also writes an FL plug-in's parameters (`fx/<track>/<slot-1>/plugin` then
+  (1 or 0, beside FL's `ch/<c>/mute` and `mx/<n>/mute`), an audio
+  file dropped on the Playlist as `cs/<next free channel>` plus `pl/<track>/<id>`, and a new channel with one of
+  FL's own instruments as `cg/<next free channel>` = `{"g": FL's name for it, "fm": "native"}`, taken back with `null`
+  when no desktop has added it in 20 s): see `fl-room.js`, `fl-audio-drop.js` and `fl-generator-add.js`.
+  It also writes an FL plug-in's parameters (`fx/<track>/<slot-1>/plugin` then
   `fx/<track>/<slot-1>/p/<i>`, or `gen/<channel>/…`, a bare number 0..1, at most 30 a second per key while a control
   moves) and the mixer track's EQ bands (`mx/<track>/eq/<band 0-2>` = `[gain, frequency, bandwidth]`), asks a desktop
   for a plug-in's parameter list while its panel is open (`px/pw/<ref>`), and reads the list and the display texts a
@@ -167,7 +175,10 @@ host.dawRoom = {
 - Inside Freestyle there is one membership per tab, shared with the host itself (it joins while a desktop DAW member
   is live): a view's `join()` resolves with that membership and its `leave()` only drops the view's hold, so presence
   may already be flowing before a view calls `join()`.
-- Standalone (`daw-room-client.js`): the ticket POST goes through the bridge (`/fs/api/v1/...`), the socket opens
+- Standalone (`daw-room-client.js`): an attempt has 8 s to get the ticket and the socket's address
+  (`ticket_timeout`) and 8 s from there to `welcome` (`welcome_timeout`; like a socket that closes before
+  `welcome`, tried twice more before `join()` rejects). `leave()` by the last holder and `reset()` reject a `join()`
+  under way with `superseded`. The ticket POST goes through the bridge (`/fs/api/v1/...`), the socket opens
   directly from the page to the Freestyle origin that `/api/status` names (`freestyleOrigin`); the bridge never
   relays the socket. The page pings every 5 s and asks for fresh ICE (`{"type":"ice"}`) a minute before it expires.
   A hidden tab's timers are throttled (down to one tick a minute), so the page also pings when it is shown again;

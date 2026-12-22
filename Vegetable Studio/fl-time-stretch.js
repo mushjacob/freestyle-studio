@@ -48,10 +48,11 @@ export function flStretchLive(code){return int(code)&&code<=0;}
 
 /** `ch/<c>/kind` as the room has it, or null. */
 export function flStretchChannelKind(state,channel){const kind=state?.[`ch/${channel}/kind`];return typeof kind==='string'&&kind.trim()?kind.trim():null;}
-/** Whether FL can stretch the channel: a Sampler or an Audio Clip. A channel whose kind the room does not say is
- * taken as stretchable when it has a sample (`cs/<c>`) or Playlist audio clips; null when nothing says. */
+/** Whether FL can stretch the channel: a Sampler or an Audio Clip (`audio`, or `audio_clip` as `cs/<c>` names it). A
+ * channel whose kind the room does not say is taken as stretchable when it has a sample (`cs/<c>`) or Playlist audio
+ * clips; null when nothing says. */
 export function flStretchSupported(state,channel){
- const kind=flStretchChannelKind(state,channel);if(kind)return kind==='sampler'||kind==='audio';
+ const kind=flStretchChannelKind(state,channel);if(kind)return kind==='sampler'||kind==='audio'||kind==='audio_clip';
  if(record(state?.[`cs/${channel}`]))return true;
  return flRoomAudioClips(state).some(clip=>clip.channel===channel)?true:null;
 }
