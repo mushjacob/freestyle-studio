@@ -4,6 +4,8 @@ import {FL_PARAM_HOLD_MS,FL_PARAM_SEND_MS,FlUnapplied} from './fl-plugin-params.
 import {FL_STRETCH_MODES,flStretchBeatsText,flStretchClips,flStretchFits,flStretchKey,flStretchLive,flStretchMulFromRatio,flStretchMulText,flStretchOps,flStretchPitchText,flStretchRatio,flStretchRead,flStretchSupported,flStretchTimeFromBeats,flStretchTimeText,flStretchValue,flStretchWith} from './fl-time-stretch.js';
 import {FL_STRETCH_LENGTH_WAIT_MS,createFlStretchSession,mountFlStretchPanel} from './fl-time-stretch-panel.js';
 import {installFlLive} from './fl-live-ui.js';
+import {flRowChannel} from './fl-channel-ref.js';
+import {projectRackView} from './project-rack-view.js';
 
 /** A clock with timers that run only when the test moves time. */
 function clock(start=1_700_000_000_000){
@@ -253,4 +255,21 @@ test('the FL view opens one panel per channel on the live room and closes it wit
  assert.equal(dialogs[0].fake.node('.fl-stretch-note').textContent,'Not applied in Synthetic Sam’s DAW');
  fl=false;ui.sync();
  assert.equal(ui.stretchPanels.size,0);assert.equal(ui.openStretch(3),null);assert.equal(failures.at(-1).code,'fl_room_unavailable');
+});
+
+test('an Audio Clip channel has a stretch under either name the session gives its kind',()=>{
+ for(const kind of ['audio','audio_clip'])assert.equal(flStretchSupported({'ch/1/kind':kind},1),true,kind);
+ assert.equal(flStretchSupported({'ch/1/kind':'layer'},1),false);
+});
+test('a rack row offers an edit only on the FL channel Freestyle named, never on a number guessed for the order',()=>{
+ const source=(id,channel)=>({id,kind:'sample',audioFileId:`asset-${id}`,name:id,order:0,volume:.78125,muted:false,solo:false,busId:'master',rootPitch:60,samplePlaybackMode:'one-shot',dawRef:{daw:'fl',channel,name:id}});
+ const rows=audioLane=>projectRackView({id:'project',selectedPattern:'p1',lanes:[audioLane],
+  patterns:[{id:'p1',name:'Pattern 1',ppq:96,bars:1,lengthTicks:384,pattern:{version:1,events:[],sources:[source('kick',0),source('hat',2)]}}]}).rows;
+ const audio=lane=>rows(lane).find(row=>row.kind==='audio');
+ const named=audio({id:'loop',kind:'audio',name:'Loop',dawRef:{daw:'fl',channel:5,name:'Loop'}});
+ assert.equal(flRowChannel(named),5);
+ const guessed=audio({id:'loop',kind:'audio',name:'Loop'});
+ assert.equal(guessed.fl.channel,1);assert.equal(guessed.fl.inferred,true);
+ assert.equal(flRowChannel(guessed),null);
+ for(const model of [null,undefined,{},{fl:{channel:null}},{fl:{channel:-1}},{fl:{channel:'3'}}])assert.equal(flRowChannel(model),null);
 });
