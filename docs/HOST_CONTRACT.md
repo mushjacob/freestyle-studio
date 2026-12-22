@@ -118,9 +118,11 @@ host.dawRoom = {
   FL name, a clip's left trim and mute, audio clips, Playlist track mutes as the whole `pt/muted` list, Playlist track
   solos as the whole `pt/solo` list (same numbering), Playlist track names as the whole `pt/names` object
   (`{"<track number>": "name"}`, renamed tracks only), channel solo `ch/<c>/solo` and insert solo `mx/<n>/solo`
-  (1 or 0, beside FL's `ch/<c>/mute` and `mx/<n>/mute`), and an audio
-  file dropped on the Playlist as `cs/<next free channel>` plus `pl/<track>/<id>`): see `fl-room.js` and
-  `fl-audio-drop.js`. It also writes an FL plug-in's parameters (`fx/<track>/<slot-1>/plugin` then
+  (1 or 0, beside FL's `ch/<c>/mute` and `mx/<n>/mute`), an audio
+  file dropped on the Playlist as `cs/<next free channel>` plus `pl/<track>/<id>`, and a new channel with one of
+  FL's own instruments as `cg/<next free channel>` = `{"g": FL's name for it, "fm": "native"}`, taken back with `null`
+  when no desktop has added it in 20 s): see `fl-room.js`, `fl-audio-drop.js` and `fl-generator-add.js`.
+  It also writes an FL plug-in's parameters (`fx/<track>/<slot-1>/plugin` then
   `fx/<track>/<slot-1>/p/<i>`, or `gen/<channel>/…`, a bare number 0..1, at most 30 a second per key while a control
   moves) and the mixer track's EQ bands (`mx/<track>/eq/<band 0-2>` = `[gain, frequency, bandwidth]`), asks a desktop
   for a plug-in's parameter list while its panel is open (`px/pw/<ref>`), and reads the list and the display texts a

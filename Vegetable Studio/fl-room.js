@@ -20,6 +20,7 @@
  * | `pt/names` | the renamed Playlist tracks: `{"<track number>": "name"}`, only tracks with a name of their own (absent or `{}` = none) |
  * | `ch/<c>/solo` | 1 or 0: Channel Rack channel `c` (zero-based) is soloed; beside FL's `ch/<c>/mute` |
  * | `mx/<n>/solo` | 1 or 0: mixer insert `n` (1..125) is soloed; beside FL's `mx/<n>/mute` |
+ * | `cg/<channel>` | a channel's instrument `{g: FL's name for it, fm: "native"|…, st?: FL's reference to its state}`; on the next free channel an FL adds it (fl-generator-add.js) |
  * | `cs/<channel>` | a channel's sample `{f: "m:<sha256>.<ext>", k: "sampler"|"audio_clip", n?: file name}` (fl-audio-drop.js) |
  * | `ct/<channel>` | a Sampler or Audio Clip channel's time stretching `{m, ps, x, t}` (fl-time-stretch.js) |
  *
@@ -361,6 +362,7 @@ export function flRoomKeyLabel(key){
  if(text==='pat/sel')return 'the selected pattern';
  if((m=/^a[tm]\/(\d+)$/.exec(text)))return `the automation clip on channel ${Number(m[1])+1}`;
  if((m=/^ct\/(\d+)$/.exec(text)))return `the time stretching of channel ${Number(m[1])+1}`;
+ if((m=/^cg\/(\d+)$/.exec(text)))return `the instrument on channel ${Number(m[1])+1}`;
  if((m=/^cs\/(\d+)$/.exec(text)))return `the audio file on channel ${Number(m[1])+1}`;
  if(text==='pt/muted')return 'the Playlist track mutes';
  if(text==='pt/solo')return 'the Playlist track solos';
