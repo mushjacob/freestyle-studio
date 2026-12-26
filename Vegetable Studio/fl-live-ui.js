@@ -22,7 +22,7 @@ import {FL_UNAPPLIED_AFTER_MS,FlUnapplied} from './fl-plugin-params.js';
 import {createFlPluginPanels} from './fl-plugin-panel.js';
 import {flStretchSupported} from './fl-time-stretch.js';
 import {createFlStretchPanels} from './fl-time-stretch-panel.js';
-import {FlPendingWrites,createFlRoom,flEffectMixOps,flEffectSlots,flEffectAddOps,flEffectRemoveOps,flEffectEnableOps,flEffectNames,flAutomationClips,flAutomationCreateOps,flAutomationClipOps,flAutomationSliceOps,flAutomationClipDeleteOps,flAutomationPointsOps,flChannelWordsKnown,flRoomPpq,flRoomAudioClips} from './fl-room.js';
+import {FlPendingWrites,createFlRoom,flEffectMixOps,flEffectSlots,flEffectAddOps,flEffectRemoveOps,flEffectEnableOps,flEffectNames,flAutomationClips,flAutomationCreateOps,flAutomationClipOps,flAutomationSliceOps,flAutomationClipDeleteOps,flAutomationPointsOps,flChannelWordsKnown,FL_CHANNEL_AUTOMATION,flRoomPpq,flRoomAudioClips} from './fl-room.js';
 
 const SVG='http://www.w3.org/2000/svg';
 const clamp=(value,min,max)=>Math.min(max,Math.max(min,value));
@@ -59,7 +59,7 @@ export function addPoint(points,tick,value){
  next.splice(index,0,[at,Math.round(clamp(value,0,1)*10000)/10000,0,0]);return{points:next,index};
 }
 
-export function installFlLive({getHost=()=>null,getBpm=()=>120,getProjectId=()=>null,getRoom,getRawProject,isFlProject,$,esc,menu,toast,fail,textDialog,uid,getBarWidth,getBeatsPerBar=()=>4,getSnapBeats=()=>0,getPlayheadBeat=()=>0,canEdit=()=>true,openEffectWindow=null,onRoomChange=()=>{},log=()=>{},document:doc=globalThis.document,later=(fn,ms)=>globalThis.setTimeout(fn,ms),confirmMs=6000,getPairedAudioKeys=null,dialog=null,raiseWindow=()=>{},now=()=>Date.now()}={}){
+export function installFlLive({channelAutomation=FL_CHANNEL_AUTOMATION,getHost=()=>null,getBpm=()=>120,getProjectId=()=>null,getRoom,getRawProject,isFlProject,$,esc,menu,toast,fail,textDialog,uid,getBarWidth,getBeatsPerBar=()=>4,getSnapBeats=()=>0,getPlayheadBeat=()=>0,canEdit=()=>true,openEffectWindow=null,onRoomChange=()=>{},log=()=>{},document:doc=globalThis.document,later=(fn,ms)=>globalThis.setTimeout(fn,ms),confirmMs=6000,getPairedAudioKeys=null,dialog=null,raiseWindow=()=>{},now=()=>Date.now()}={}){
  const room=createFlRoom({getRoom,log});
  let membershipProject=null,active=false,dragging=false,repaintWanted=false,effectsRow=null,lastPress=null;
  const state=()=>active?room.state():{};
@@ -312,14 +312,15 @@ export function installFlLive({getHost=()=>null,getBpm=()=>120,getProjectId=()=>
    lane.append(el);
   }
  }
- /** Whether a clip for a channel's own volume or pan can be made: every FL Studio here has to know what it moves. */
- function canAutomateChannels(){try{return active&&flChannelWordsKnown(hostRoom()?.peers?.());}catch{return false;}}
+ /** Whether a clip for a channel's own volume or pan can be made: this is switched on (FL_CHANNEL_AUTOMATION) and every
+  * FL Studio here knows what it moves. */
+ function canAutomateChannels(){try{return channelAutomation&&active&&flChannelWordsKnown(hostRoom()?.peers?.());}catch{return false;}}
  /** A new automation clip for `{channel, control}` or `{mixerTrack, control}`: on the first Playlist track with
   * room at the playhead's bar, 4 bars long, flat at the control's current value. */
  function createAutomation(target,{value=.5,label=null}={}){
   if(!active)throw Object.assign(new Error('Open an FL Studio project to make FL automation clips.'),{code:'fl_room_unavailable'});
   // (Asked again here: somebody with an older app may have joined while the menu was open.)
-  if(Number.isSafeInteger(target?.channel)&&!canAutomateChannels())throw Object.assign(new Error('Someone in this session has a Freestyle app that cannot automate a channel’s volume or pan yet. Ask them to update it.'),{code:'fl_words_unknown'});
+  if(Number.isSafeInteger(target?.channel)&&!canAutomateChannels())throw Object.assign(new Error(!channelAutomation?'A channel’s volume and pan cannot be automated from the browser yet.':'Someone in this session has a Freestyle app that cannot automate a channel’s volume or pan yet. Ask them to update it.'),{code:'fl_words_unknown'});
   const picture=state(),ppq=flRoomPpq(picture),perBar=getBeatsPerBar(),startBeat=Math.max(0,Math.floor((Number(getPlayheadBeat())||0)/perBar)*perBar),start=Math.round(startBeat*ppq),length=Math.round(4*perBar*ppq);
   const busy=new Map();for(const [key,item]of Object.entries(picture)){const m=/^pl\/(\d+)\/[^/]+$/.exec(key);if(!m||!item||typeof item!=='object')continue;const s=Number(item.s),l=Number(item.l);if(s<start+length&&s+l>start)busy.set(Number(m[1]),true);}
   let playlistTrack=1;while(busy.has(playlistTrack)&&playlistTrack<500)playlistTrack++;

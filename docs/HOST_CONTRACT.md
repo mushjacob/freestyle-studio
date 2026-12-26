@@ -177,6 +177,8 @@ host.dawRoom = {
   "pan"}` for a mixer track. A desktop app lists the newer words it knows in its roster entry, `peers()[].file.knows`.
   Make a clip with `channel_volume` / `channel_pan` only while every connected FL member with the owner or editor role
   lists both (Vegetable Studio: `flChannelWordsKnown`): an older app cannot make such a clip.
+  Vegetable Studio does not make them yet (`FL_CHANNEL_AUTOMATION`): the entry stays hidden until the live room keeps
+  these words when an older app reports none.
 - `peers[]` entries are the room's presence: `id`, `name`, `role` (`owner`/`editor`/`viewer`), `daw`,
   `dawConnected`, and when sent `liveEdits`, `unsynced`, `media`, `file`.
 - `iceServers` are the room's TURN credentials, valid in the browser (`new RTCPeerConnection({iceServers})`);

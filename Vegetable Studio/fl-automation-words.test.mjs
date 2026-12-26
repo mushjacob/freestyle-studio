@@ -48,10 +48,10 @@ test('a new clip starts where the channel’s own knob stands',()=>{
  assert.equal(flChannelKnobValue(state,9,'channel_volume'),.78125);
 });
 
-function studio(peers){
+function studio(peers,options={channelAutomation:true}){
  const sent=[],errors=[],toasts=[],state={'ch/count':2,'ch/0/name':'Kick','ch/0/vol':.5};
  const room={state:()=>state,join:async()=>({}),onOps(){},onState(cb){cb({joined:true,role:'editor'});},sendOps:ops=>{sent.push(ops);return true;},peers:()=>peers.now};
- const ui=installFlLive({getRoom:()=>room,isFlProject:()=>true,$:()=>null,esc:String,uid:()=>'abcd1234',toast:text=>toasts.push(text),fail:error=>errors.push(error),later:()=>0});
+ const ui=installFlLive({...options,getRoom:()=>room,isFlProject:()=>true,$:()=>null,esc:String,uid:()=>'abcd1234',toast:text=>toasts.push(text),fail:error=>errors.push(error),later:()=>0});
  ui.sync();return{ui,sent,errors,toasts};
 }
 test('the page asks again when the item is chosen: an older FL Studio may have joined meanwhile',async()=>{
@@ -66,6 +66,14 @@ test('the page asks again when the item is chosen: an older FL Studio may have j
  assert.deepEqual(sent[0][0],['at/2',{mt:1,k:'vol'}]);
  peers.now=[fl('a')];item[2]();
  assert.deepEqual(sent[1][0],['at/2',{c:0,k:'channel_volume'}]);
+});
+test('making them is switched off for now, whoever is here',async()=>{
+ const {ui,sent,errors}=studio({now:[fl('a')]},{});await Promise.resolve();await Promise.resolve();
+ assert.equal(ui.canAutomateChannels(),false);
+ ui.automationItem({channel:0,control:'channel_volume'},.5,'Kick volume')[2]();
+ assert.deepEqual(sent,[]);assert.equal(errors[0].code,'fl_words_unknown');
+ ui.automationItem({mixerTrack:1,control:'vol'},.8,'Drums volume')[2]();
+ assert.deepEqual(sent[0][0],['at/2',{mt:1,k:'vol'}]);
 });
 test('the channel menu shows no automation entry while it has none to offer',()=>{
  const app=fs.readFileSync(new URL('./app.js',import.meta.url),'utf8');

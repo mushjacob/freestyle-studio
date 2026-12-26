@@ -130,6 +130,9 @@ export function flAutomationPoints(value){
 }
 /** The words for a channel's own volume and pan. Apps from before them cannot make or keep such a clip. */
 export const FL_CHANNEL_WORDS=Object.freeze(['channel_volume','channel_pan']);
+/** Whether this view makes such clips at all. OFF until the live room keeps these words when an older app, which has no
+ * word for them, reports that the clip controls nothing. Existing clips are drawn and named either way. */
+export const FL_CHANNEL_AUTOMATION=false;
 /** Whether every connected FL Studio member who may edit says it knows both words (`file.knows` in the presence), and
  * there is one. A member that has said nothing (yet) does not know them; viewers and other DAWs do not count. */
 export function flChannelWordsKnown(peers){
