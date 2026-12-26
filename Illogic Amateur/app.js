@@ -1,3 +1,4 @@
+import {installHostRecording} from './host-recording.js';
 import {prepareRecordedAudio} from './native-audio-drop.js';
 import {startBrowserTake,stopBrowserTake} from './browser-take.js';
 import './freestyle-standalone-host.js';
@@ -174,7 +175,7 @@ const $$=s=>{const m=SCOPED_SELECTOR.exec(s);if(m){const root=document.getElemen
 const uid=()=>crypto.randomUUID().slice(0,8), clone=x=>JSON.parse(JSON.stringify(x)), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 document.documentElement.style.setProperty('--playlist-gutter',`${PLAYLIST_GUTTER}px`);
 const colors=['#8fab99','#ae929b','#9aaac1','#b2a783','#98b2b1','#a798bc','#b39a85'];
-const engine=new CloudEngine();
+const engine=new CloudEngine(),hostRecords=installHostRecording(engine,{host:freestyleHost(),request:options=>({laneId:options.laneId,startSec:options.songStartSec,countInBeats:logicRegionTools?.countIn?.beats?.($('#lcd-signature')?.textContent)||0}),onHostEnded:()=>toggleRecord().catch(fail)});
 let liveDaw=null;
 // A running cloud take/preview still owns its stop action. Never hand its
 // first Stop to a newly connected desktop and leave it playing under the mix.
@@ -2171,6 +2172,13 @@ function logicStripHandlers(){
   onSetting:(row,event)=>{const live=currentMixerModel().rows.find(item=>item.key===row.key)||row,gain=mixerControlMenuItems(live,'gain',null)[0],pan=mixerControlMenuItems(live,'pan',null)[0],c=mixerRowChannel(live);menu(event,[['Reset Volume',gain[1],gain[2],gain[3]],['Reset Pan',pan[1],pan[2],pan[3]],null,...(live.kind==='lane'?[...channelStripSettingEntries(live.id),null]:[]),...(live.kind==='bus'&&live.id!=='master'&&laneSends&&restMixer?.isRestMode===true&&laneSendsSupported()?[{label:'Delete Bus',disabled:!engine.ready||!!laneSends.writing,title:'Delete this bus (refused while tracks still send or route to it)',run:()=>deleteLogicBus(live)},null]:[]),{label:'Copy effects chain…',disabled:!engine.ready||!c,title:'Copy this channel’s effect chain to another track',run:()=>openSelectedMixerTools(c)}]);},
   onEq:row=>{selectLogicStrip(row);const {plugins,c}=logicRowPlugins(row),eq=logicEqPlugin(plugins);return eq?pluginDialog(c,eq):openLaneEqWindow(row,c);},
   onInstrument:open,onOpenPlugin:open,
+  ...hostRecords?{inputName:()=>engine.recorder.input.label||'Default Input',onInputMenu:(row,event)=>{
+   const box=event?.target?.getBoundingClientRect?.();selectLogicStrip(row);
+   freestyleHost().recording.inputs().catch(()=>[]).then(inputs=>{
+    const now=engine.recorder.input.deviceId||'',item=(deviceId,label)=>[label,now===deviceId?'✓':'',()=>{engine.recorder.setInput({deviceId,label:deviceId?label:''});mixerView?.render();}];
+    menu({clientX:box?.left??event.clientX,clientY:box?.bottom??event.clientY,preventDefault(){}},[item('','Default Input'),...inputs.filter(input=>input.deviceId&&input.deviceId!=='default').map(input=>item(input.deviceId,input.label||'Microphone'))]);
+   });
+  }}:{},
   onInstrumentMenu:(row,instrument,event)=>{const node=event?.target?.closest?.('.logic-instrument')||event?.target,rect=node?.getBoundingClientRect?.()||null;selectLogicStrip(row);return logicInstrumentMenu(row,instrument,event,rect);},
   onCopyPlugin:(row,drop)=>copyLogicPlugin(row,drop),
   // The slot's rectangle is read before selecting the strip (selection repaints the strips and detaches the slot).
@@ -3768,7 +3776,7 @@ function beginRecordingRegion({laneId,startSec}){
   }catch{}finally{busy=false;}
  },1000/20);recordingRegionTimer?.unref?.();
 }
-function endRecordingRegion(){clearInterval(recordingRegionTimer);recordingRegionTimer=null;recordingRegion.end();}
+function endRecordingRegion(){engine.finishNoteTake?.();clearInterval(recordingRegionTimer);recordingRegionTimer=null;recordingRegion.end();}
 /* Record-enable (R on a track header) opens that track's microphone uplink at once, so Record starts the take without
  * connecting first; disarming closes it. Re-armed after every take. */
 function syncRecordingPrewarm(){try{const laneId=logicRegionTools?.recordTarget?.()?.laneId;if(laneId)engine.prewarmRecording(laneId);else engine.dropRecordingPrewarm();}catch{}}
@@ -3802,6 +3810,8 @@ async function startMidiRecording(target){
  const bpm=Number(project.bpm)||120,rolling=takeBeat(),startBeat=rolling??editCursorBeat,take={...target,startBeat,bpm,take:new NoteTake({startBeat}),name:project.trackNames?.[target.row]||target.channel.name||'MIDI Region'};
  midiTake=take;paintRecordingButton();
  recordingRegion.begin({row:target.row,startSec:startBeat*60/bpm,bpm,name:take.name,painter:(context,{width,height,seconds})=>paintTakeNotes(context,take.take.preview(takeBeat()??startBeat+seconds*bpm/60),{width,height,startBeat,lengthBeats:Math.max(1/16,seconds*bpm/60)})});
+ engine.markNoteTake?.();if(rolling===null)try{await engine.prepareNoteTake?.();}catch(error){clientLog('midi-recording',{phase:'prepare-error',message:String(error?.message||error).slice(0,160)});}
+ if(midiTake!==take)return;
  // Count-in (Record ▸ Count-in, ⇧K) from stop: a pre-roll of that many beats before the take start (logic-note-recorder.js midiCountInPlan).
  let plan={mode:'none',beats:0,playFromBeat:startBeat};try{plan=midiCountInPlan({startBeat,countInBeats:logicRegionTools?.countIn?.beats?.($('#lcd-signature')?.textContent)??0,rolling:rolling!==null});}catch(error){clientLog('midi-recording',{phase:'count-in-error',message:String(error?.message||error).slice(0,160)});}
  take.countIn=plan;let counting=plan.mode!=='none';const endCount=()=>{if(!counting)return;counting=false;countInDisplay.end();};
@@ -3852,7 +3862,7 @@ async function finishMidiRecording({stopTransport=true}={}){
   if(!edit(()=>{p.notes[target.id]||=[];p.notes[target.id].push(...notes);growPatternForNotes(p,notes);const region=project.clips.find(item=>item.id===made.clipId);if(region&&region.length<length)region.length=length;}))throw new Error('The recorded notes could not be written into the new region.');
   clientLog('midi-recording',{phase:'saved',notes:notes.length,lengthBeats:length,patternId:made.patternId});toast(`${notes.length} note${notes.length===1?'':'s'} recorded on ${take.name}.`);return true;
  }catch(error){fail(error);return false;}
- finally{endRecordingRegion();}
+ finally{if(!midiTake)endRecordingRegion();}
 }
 async function toggleRecord({transportStop=false}={}){
  if(stopBrowserTake())return;
@@ -4592,6 +4602,10 @@ let regionCreatePending=false;
 const regionKey=()=>globalThis.crypto?.randomUUID?.()||`region-create-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const regionBody=result=>result?.structuredContent?.response??result?.structuredContent??result?.response??result;
 const regionError=(message,fields={})=>Object.assign(new Error(message),fields);
+const regionErrorCode=error=>[error?.code,error?.data?.error?.code,error?.details?.code,error?.cause?.code].find(code=>code&&code!=='studio_http_error')||(/timeline changed since that revision/.test(error?.message||'')?'timeline_revision_conflict':null);
+// Another save can land between our read and our write (a project seconds old saves its first content, a beat import
+// finishes during the take). Freestyle then refuses with nothing applied, so read again and repeat the write.
+async function onFreshRevision(write){for(let tries=0;;tries++)try{return await write();}catch(error){if(tries>=4||regionErrorCode(error)!=='timeline_revision_conflict')throw error;await savedRaw();}}
 async function createPatternRegionAt(trackIndex,beat,kind='pattern'){
  if(!Number.isInteger(trackIndex)||trackIndex<0||!Number.isFinite(beat)||beat<0||!['pattern','midi'].includes(kind)){toast('Choose a place on a track to create the region.');return null;}
  if(regionCreatePending||!engine.ready||engine.loading||engine.applying||engine.interacting||activePlaylistCancel||activePianoCancel||activeRackCancel||workspaceBusy()||rangeBusy()||sliceBusy()||engine.patternHistory?.externalPending){toast('Finish the current edit before creating a region.');return null;}
@@ -4610,8 +4624,9 @@ async function createPatternRegionAt(trackIndex,beat,kind='pattern'){
    const id=[made?.placement?.id,made?.placementId,made?.placement_id,made?.id].find(value=>typeof value==='string'&&value);if(!id)throw regionError('Freestyle placed the region without returning its ID. Reload the project to inspect it.',{operationUncertain:true});placementId=id;};
   const confirm=async present=>{const raw=await savedRaw(),hasPattern=raw.patterns.some(row=>row.id===patternId),hasPlacement=raw.placements.some(row=>row.id===placementId&&row.patternId===patternId);if(present?!(hasPattern&&hasPlacement):hasPattern||raw.placements.some(row=>row.id===placementId))throw regionError(`Freestyle has not confirmed the ${present?'new':'removed'} region.`,{operationUncertain:true});return raw;};
   pending=history.beginExternalStep({kind:'pattern_region_create',label});
-  const made=regionBody(await engine.session.action('create_pattern',{pattern:patternDto},options()));patternId=made?.pattern?.id||made?.patternId||made?.pattern_id||made?.id;if(!patternId)throw regionError('Freestyle created a pattern without returning its ID. Reload the project to inspect it.',{operationUncertain:true});
-  await placeRegion();await confirm(true);
+  const made=regionBody(await onFreshRevision(()=>engine.session.action('create_pattern',{pattern:patternDto},options())));patternId=made?.pattern?.id||made?.patternId||made?.pattern_id||made?.id;if(!patternId)throw regionError('Freestyle created a pattern without returning its ID. Reload the project to inspect it.',{operationUncertain:true});
+  await onFreshRevision(placeRegion);
+  await confirm(true);
   // Undo: only the untouched empty pattern and its one region are removed; anything newer refuses (nothing sent).
   const undo=async()=>{const raw=await savedRaw(),saved=raw.patterns.find(row=>row.id===patternId),placement=raw.placements.find(row=>row.id===placementId);
    if(!saved||!placement||placement.laneId!==laneId||(saved.pattern?.events||[]).length||raw.placements.some(row=>row.patternId===patternId&&row.id!==placementId))throw regionError('That region or its pattern changed after it was created. Undo will not overwrite newer data.',{dispatched:false});
@@ -4701,7 +4716,7 @@ renderAll();getCloudStatus().catch(()=>{});
 /** Another Freestyle view took the screen: pause in place (the Default studio keeps the
  * position); pattern previews and takes have no pause, so they stop. */
 async function pauseForHiddenView(){
- if(engine.previewing||engine.playAttempt||engine.recorder?.recording||engine.recordingContext||mode==='pattern'&&engine.playing)return stop();
+ if(engine.previewing||engine.playAttempt||engine.recorder?.recording||engine.recordingContext||engine.noteTaking||mode==='pattern'&&engine.playing)return stop();
  if(!engine.playing)return;++transportUiVersion;await engine.pause();
  if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;
  try{setPlaylistCursor(engine.positionAt().beat);}catch{}$('#play').classList.remove('playing');$('#play').textContent='▶';$('#status-message').textContent='Paused';

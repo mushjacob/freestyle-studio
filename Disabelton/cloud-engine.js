@@ -68,7 +68,8 @@ export class CloudEngine{
  this.session.addEventListener('pattern-history-barrier',e=>this.patternHistory.invalidate(e.detail?.reason||'That direct pattern write is outside retained pattern history.',{force:true}));
  this.session.addEventListener('state',e=>{if(this.interactiveRefreshNeeded&&e.detail.interactiveGeneration===this.interactive?.generation&&e.detail.interactiveRevision===this.interactive?.revision)this.interactiveRefreshNeeded=false;this.playing=this.previewing?this.positionAt().playing:this.session.playing;if(!this.loading&&!this.applying&&!this.pending&&!this.interacting)this.accept(e.detail.project);});
  this.session.addEventListener('tick',e=>{const position=this.positionAt();this.playing=position.playing;if(position.beat!=null)this.beat=position.beat;this.onTick({...e.detail,...position,step:position.beat==null?-1:Math.floor(position.beat*4),mode:this.mode});if(this.interactiveRefreshNeeded)this.scheduleInteractiveRefresh();});
- this.session.addEventListener('error',e=>this.onStatus(e.detail.message));
+ // A write refused by the timeline revision applied nothing: its caller reads again and repeats it, or reports it itself.
+ this.session.addEventListener('error',e=>{if(e.detail?.code!=='timeline_revision_conflict')this.onStatus(e.detail.message);});
  this.session.addEventListener('clip-batch-reload-required',e=>this.clipBatchReloadRequired(e.detail));
  this.monitor.addEventListener('error',e=>this.onStatus(e.detail.message||'Cloud audio monitor failed.'));
  // Release 2026-11-12: the peer's fast-input grant and any downgrade to REST are logged, never silent.

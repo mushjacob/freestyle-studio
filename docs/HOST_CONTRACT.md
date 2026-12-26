@@ -41,6 +41,31 @@ Freestyle) or `globalThis.__freestyleStudioHost` (standalone). See
 | `on(event, fn)` | Subscribe; returns an unsubscribe function. Events include `project`. |
 | `dawRoom` | The open project's live DAW room as a browser member (below). Lazy: no request and no socket until `join()`. |
 | `audio` | Inside Freestyle, when `capabilities.hostAudioMute` is `true`: `setMuted(bool)` (returns the state applied; `true` is ignored while your view is hidden), `isMuted()`, and the `audio:muted` event `{muted, reason}`. It silences the host's engine output while you play the DAW mirror. The host restores it on its own on a view or project change, on `dawRoom.leave()`, or when no DAW member is left. Vegetable Studio mutes it only while FL's stream plays on screen; when hidden (`view` event) it silences the mirror instead. Standalone: absent. |
+| `recording` | the Default studio's microphone recorder (see "Recording" below; `capabilities.hostRecording`) |
+
+**Recording: `recording` (2026-12-23).** Every view records the microphone
+through the Default studio's recorder: arming, count-in, capture, timing,
+upload and recovery are the same code everywhere. The view keeps its own DAW's
+workflow (which track is armed, count-in setting, where the take starts).
+`host-recording.js` (the same file in every view) adapts it to the view's
+engine; without `capabilities.hostRecording` (standalone) the view keeps its
+own recorder.
+
+```js
+host.recording = {
+  available(),            // the studio is open
+  beginNotes() / endNotes(), // around a view's own note take: no song loop under it
+  start({source, laneId, startSec, countInBeats, micDeviceId}), // source "microphone" (default) | "guitar"
+                          // inside the click. All optional: no lane = Default's own choice (it adds a track when
+                          // there is none), no startSec = where the song is, countInBeats 0..8. Resolves when the
+                          // take records; rejects (code, message) when it does not; AbortError when cancelled.
+  stop(),                 // ends the take, or cancels one that is still starting (null). Resolves with
+                          // {status: "saved", trackId, laneId, startSec, durationSec} or {status: "pending"}
+  state(),                // {phase: "idle"|"arming"|"recording"|"saving", laneId, startSec, countInBeats, countInAtMs}
+  level(), inputs(), lastTake(),
+}
+// events: "recording" (state), "recording-take" (take)
+```
 
 ## Live DAW room: `dawRoom`
 

@@ -56,7 +56,9 @@ export class AudacityRecordingView{
   const take=this.take;
   if(take?.phase==='recording')return this.stop();
   if(take?.phase==='arming')return this.cancel();
-  if(take?.phase==='saving')return this.status('The previous take is still being saved in Freestyle.');
+  // Saved and only waiting for its waveform to show: the next take can start.
+  if(take?.saved)this.clear();
+  else if(take?.phase==='saving')return this.status('The previous take is still being saved in Freestyle.');
   return this.start({newTrack});
  }
  async start({newTrack=false}={}){
@@ -67,7 +69,8 @@ export class AudacityRecordingView{
   this.mark();this.status('Starting the microphone…');this.sync();
   try{
    if(engine.playing)await engine.stop();
-   if(plan.newTrack){
+   // Freestyle's own recorder adds the track itself, inside the click the microphone needs.
+   if(plan.newTrack&&!engine.hostRecording){
     if(!this.createTrack)throw new Error('Add an audio track before recording.');
     this.status('Adding a track for the recording…');const created=await this.createTrack();if(this.take!==take)return null;
     take.laneId=created?.laneId||created;if(!take.laneId)throw new Error('Freestyle did not confirm the new recording track.');w.render?.();this.sync();
@@ -75,6 +78,7 @@ export class AudacityRecordingView{
    const result=await engine.startRecording({laneId:take.laneId,startSec:take.startSec});
    if(this.take!==take){if(result)try{this.recorder.cancel();}catch{}return null;}
    if(!result){this.clear();return null;}
+   if(!take.laneId&&result.laneId)take.laneId=result.laneId;
    take.phase='recording';take.startedAt=this.now();take.mode=result.mode;take.levels.length=0;this.timings.armMs=Math.round(take.startedAt-clicked);
    take.startedTransport=result.startedTransport===true;
    this.mark();this.status(result.mode==='capture-upload'?'Recording (the take is uploaded when you stop).':'Recording…');this.startLoop();this.sync();
@@ -93,7 +97,7 @@ export class AudacityRecordingView{
    // Placed: the clip is on its track and already plays; Freestyle finishes scanning and storing it in the background.
    const confirming=!!result?.placed&&!result?.persisted&&typeof result?.confirmed?.then==='function';
    this.status(result?.placementPending?'Take uploaded to Freestyle; its timeline placement is waiting for engine sync.':confirming?'Take is on the track. Freestyle is finishing the save…':'Recording saved.');
-   this.w.render?.();await this.settle(take,result?.clipId);this.timings.saveMs=Math.round(this.now()-stopped);
+   take.saved=true;this.w.render?.();await this.settle(take,result?.clipId);this.timings.saveMs=Math.round(this.now()-stopped);
    if(confirming)this.confirm(result,stopped);
    return result;
   }catch(error){this.onTakeFailed?.(error,engine.lastTake);throw error;}
@@ -121,6 +125,7 @@ export class AudacityRecordingView{
  }
  clear(){this.take=null;this.stopLoop();this.mark();this.meter(0);for(const node of this.w.root?.querySelectorAll('.au-recording-clip')||[])node.remove();}
  state(detail){
+  if(detail?.state==='stopped'&&this.take?.phase==='saving')this.take.saved=true;
   // The uplink dropped or the engine refused: never leave a phantom take on screen.
   if(detail?.state==='error'&&this.take&&this.take.phase!=='saving'){this.clear();}
  }

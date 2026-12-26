@@ -1,3 +1,5 @@
+import {freestyleHost} from './freestyle-host-actions.js';
+import {installHostRecording} from './host-recording.js';
 import './freestyle-standalone-host.js';
 import {StudioRealtime} from './cloud-studio-realtime.js';
 import {AudacityWorkspace} from './audacity-ui.js';
@@ -20,7 +22,7 @@ import {presentationPattern,presentationChannel,presentationChannelId} from './a
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const uid=()=>crypto.randomUUID().slice(0,8), clone=x=>JSON.parse(JSON.stringify(x)), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const colors=['#8fab99','#ae929b','#9aaac1','#b2a783','#98b2b1','#a798bc','#b39a85'];
-const engine=new CloudEngine({realtime:new StudioRealtime()});
+const engine=new CloudEngine({realtime:new StudioRealtime()});installHostRecording(engine,{host:freestyleHost(),request:options=>({laneId:options.laneId,startSec:options.startSec}),onHostEnded:()=>toggleRecord().catch(fail)});
 window.addEventListener('pagehide',()=>engine.stopRealtime());
 window.addEventListener('pageshow',event=>{if(event.persisted&&engine.ready)engine.startRealtime();});
 let stepPage=0,pianoTarget='',pianoNeedsFocus=true,pianoCursor=0,pianoClipboard=null;const selectedNotes=new Set();let pianoRoll=null;

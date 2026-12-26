@@ -28,15 +28,15 @@ export async function uplinkLevel(peer){
 }
 
 export class LiveRecordingClip{
- constructor({pyramid,painter,getLaneGrid,getPeer,getBpm,audioWaveMarkup,now=()=>performance.now(),raf=fn=>requestAnimationFrame(fn),caf=id=>cancelAnimationFrame(id),setInterval:every=(fn,ms)=>setInterval(fn,ms),clearInterval:stopEvery=id=>clearInterval(id),document:doc=globalThis.document}={}){
+ constructor({pyramid,painter,getLaneGrid,getPeer,getLevel=null,getBpm,audioWaveMarkup,now=()=>performance.now(),raf=fn=>requestAnimationFrame(fn),caf=id=>cancelAnimationFrame(id),setInterval:every=(fn,ms)=>setInterval(fn,ms),clearInterval:stopEvery=id=>clearInterval(id),document:doc=globalThis.document}={}){
   if(!pyramid||!painter||typeof getLaneGrid!=='function')throw new TypeError('LiveRecordingClip needs pyramid, painter and getLaneGrid.');
-  Object.assign(this,{pyramid,painter,getLaneGrid,getPeer,getBpm,audioWaveMarkup,now,raf,caf,every,stopEvery,doc});this.take=null;
+  Object.assign(this,{pyramid,painter,getLaneGrid,getPeer,getLevel,getBpm,audioWaveMarkup,now,raf,caf,every,stopEvery,doc});this.take=null;
  }
  get active(){return !!this.take;}
  start({takeId,laneId,startSec=0,name='Recording'}={}){
   this.remove();
   const take={id:`live:${takeId||Date.now()}`,laneId,startSec,name,startedAt:this.now(),levels:[],frozenMs:null,element:null,frame:null,timer:null};this.take=take;
-  take.timer=this.every(async()=>{if(this.take!==take||take.frozenMs!==null)return;const level=await uplinkLevel(this.getPeer?.());if(this.take!==take||take.frozenMs!==null)return;pushLevel(take.levels,level??0);},LEVEL_INTERVAL_MS);
+  take.timer=this.every(async()=>{if(this.take!==take||take.frozenMs!==null)return;const level=this.getLevel?.()??await uplinkLevel(this.getPeer?.());if(this.take!==take||take.frozenMs!==null)return;pushLevel(take.levels,level??0);},LEVEL_INTERVAL_MS);
   const tick=()=>{if(this.take!==take)return;this.paint();take.frame=this.raf(tick);};take.frame=this.raf(tick);this.paint();return take.id;
  }
  elapsedMs(){const take=this.take;return take?(take.frozenMs??Math.max(0,this.now()-take.startedAt)):0;}

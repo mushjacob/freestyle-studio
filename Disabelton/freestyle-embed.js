@@ -63,7 +63,7 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
   // continuousTransport: the next view picks up the rolling engine where it is, so a hidden view
   // leaves playback alone. A take is still finished here (its recorder lives in this document).
   const keepRolling=(()=>{try{return host.capabilities?.continuousTransport===true;}catch{return false;}})();
-  const taking=engine.recorder?.recording||engine.recordingContext;
+  const taking=engine.recorder?.recording||engine.recordingContext||engine.noteTaking;
   try{if(taking||!keepRolling&&(engine.playing||engine.previewing||engine.playAttempt))Promise.resolve(pause()).catch(()=>{});}catch{}
   try{releaseInput();}catch{}try{engine.releaseNotes?.();}catch{}
   try{engine.monitor.silence?.();}catch{}

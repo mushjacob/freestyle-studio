@@ -968,7 +968,7 @@ export function installAblClipView(api){
  // lane's pad audition, like the Fold rows. Piano-key clicks keep auditioning the open clip's channel (app.js).
  const midiHint=text=>{const node=doc.querySelector('#hint');if(node)node.textContent=text;};
  // ---- MIDI record take: armed (● Rec) + transport rolling → captured notes, one edit per take ----
- const takeInfo=()=>{const p=api.pattern(),placed=placementClip();return{patternBeats:api.patternBeats(p),clipStart:placed?placed.start:0,grid:state.snap?gridBeats():0,linear:!!state.takeLinear&&!!placed};};
+ const takeInfo=()=>{const p=api.pattern(),placed=placementClip();return{patternBeats:api.patternBeats(p),clipStart:placed?placed.start:0,grid:0/* as played: Live's Record Quantization is off until chosen */,linear:!!state.takeLinear&&!!placed};};
  let takeTimer=null;
  const take={active:()=>state.midiRec&&state.kind==='midi'&&!!api.transportPlaying?.(),beat:()=>api.transportBeat?.(),
   commit:events=>{const info=takeInfo(),notes=midiTakeNotes(events,info);clearLiveTake();if(!notes.length)return;try{api.addTakeNotes?.(notes,{linear:info.linear,clipId:info.linear?state.clipId:null});api.toast?.(`Recorded ${notes.length} note${notes.length===1?'':'s'}`);}catch(error){api.fail(error);}sync();}};

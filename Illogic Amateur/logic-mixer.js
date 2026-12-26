@@ -176,7 +176,7 @@ export function logicStripSections(document,spec,handlers={}){
  }else if(lane){
   // Logic: an audio strip's Input slot names its input (stereo “Input 1-2”), never a plug-in; every
   // effect of an audio track (Channel EQ, Free Comp, …) is an insert in the Audio FX area below.
-  const input=button(document,'logic-slot logic-input',LOGIC_AUDIO_INPUT_NAME,{title:LOGIC_UNSUPPORTED.input,disabled:true,label:`${row.name||row.id} input: ${LOGIC_AUDIO_INPUT_NAME} (stereo)`});input.dataset.inputFormat='stereo';top.append(input);
+  const choose=typeof handlers.onInputMenu==='function',inputName=choose&&handlers.inputName?.()||LOGIC_AUDIO_INPUT_NAME,input=button(document,'logic-slot logic-input',inputName,{title:choose?'Input: click to choose the microphone':LOGIC_UNSUPPORTED.input,disabled:!choose,label:`${row.name||row.id} input: ${inputName}`});if(choose)input.onclick=event=>{event.stopPropagation();call('onInputMenu',event);};input.dataset.inputFormat='stereo';top.append(input);
  }
  // Bus and Stereo Out strips have no MIDI FX or Input rows in Logic: blank, never relabelled.
  else spacer('input');
