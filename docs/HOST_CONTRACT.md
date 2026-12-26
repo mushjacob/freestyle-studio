@@ -172,6 +172,13 @@ host.dawRoom = {
   `POST /api/v1/media/upload` with `daw_clip_key`. A host whose `dawRoom` lacks these three
   leaves those parts read-only or absent; nothing else depends on them. The standalone dev host and the
   embedded Freestyle host both have them (the view checks `typeof dawRoom.sendOps === 'function'`).
+- **What an automation clip moves:** `at/<c>` = `{c: channel, k}` with `k` `channel_volume` / `channel_pan` (the
+  channel's volume and pan) or `vol` / `pan` (FL's volume multiplier and pan offset); `{mt: mixer track, k: "vol" |
+  "pan"}` for a mixer track. A desktop app lists the newer words it knows in its roster entry, `peers()[].file.knows`.
+  Make a clip with `channel_volume` / `channel_pan` only while every connected FL member with the owner or editor role
+  lists both (Vegetable Studio: `flChannelWordsKnown`): an older app cannot make such a clip.
+  Vegetable Studio does not make them yet (`FL_CHANNEL_AUTOMATION`): the entry stays hidden until the live room keeps
+  these words when an older app reports none.
 - `peers[]` entries are the room's presence: `id`, `name`, `role` (`owner`/`editor`/`viewer`), `daw`,
   `dawConnected`, and when sent `liveEdits`, `unsynced`, `media`, `file`.
 - `iceServers` are the room's TURN credentials, valid in the browser (`new RTCPeerConnection({iceServers})`);
