@@ -1,4 +1,5 @@
 /** UI-facing cloud controller. Every sound and project mutation is handled by Freestyle. */
+import {CollabSync} from './collab-sync.js';
 import {CloudSession,assertCompletePattern,cloudOperationError,hasCanonicalTruncation} from './cloud-session.js';
 import {assertPreviewScheduled,previewScheduleStatus,patternPreviewPosition} from './preview-clock.js';
 import {CloudMonitor} from './cloud-monitor.js';
@@ -96,7 +97,8 @@ export class CloudEngine{
  if(interactiveOptions!==false&&origin&&typeof Socket==='function'){
   this.interactive=new CloudInteractiveSession({...interactiveOptions,origin,WebSocket:Socket,call:(name,args)=>this.session.call(name,args),getScope:()=>this.interactiveScope(),
    onClock:frame=>{if(this.ready&&!this.loading&&this.projectId===this.session.projectId)this.session.acceptInteractiveClock?.(frame,{projectId:this.projectId,trackId:this.session.trackId,generation:this.interactive.generation});},
-   onPatch:()=>this.scheduleInteractiveRefresh(true),onSnapshot:()=>this.scheduleInteractiveRefresh(true),onResync:()=>this.scheduleInteractiveRefresh(true),onStatus:state=>this.onInteractive(state)});
+   onPatch:()=>this.scheduleInteractiveRefresh(true),onSnapshot:()=>this.scheduleInteractiveRefresh(true),onResync:()=>this.scheduleInteractiveRefresh(true),onStatus:state=>{this.onInteractive(state);this.collab?.status(state);}});
+  this.collab=new CollabSync({engine:this,log:clientLog});
   this.session.interactive=this.interactive;
  }
  }
@@ -108,7 +110,12 @@ export class CloudEngine{
  scheduleInteractiveRefresh(changed=false){
   if(changed){this.interactiveRefreshNeeded=true;this.interactiveRefreshScope=JSON.stringify(this.interactiveScope());}
   if(!this.interactiveRefreshNeeded||this.interactiveRefreshTimer||this.interactiveRefreshing)return;
-  this.interactiveRefreshTimer=setTimeout(()=>{this.interactiveRefreshTimer=null;this.refreshInteractiveState().catch(error=>{if(error?.name!=='AbortError')this.onStatus('Interactive state refresh unavailable; use Reload to inspect the project.');});},80);
+  this.interactiveRefreshTimer=setTimeout(()=>{this.interactiveRefreshTimer=null;this.refreshInteractiveState().then(done=>{if(done)this.interactiveRefreshFailures=0;}).catch(error=>{
+   // Often another member's write in progress. The change is still unseen: read again after a pause instead of dropping it.
+   const failures=this.interactiveRefreshFailures=(this.interactiveRefreshFailures||0)+1,scope=this.interactiveRefreshScope;
+   if(error?.name!=='AbortError'&&(failures===1||failures%5===0))this.onStatus('Interactive state refresh unavailable; trying again.');
+   const retry=setTimeout(()=>{if(scope===JSON.stringify(this.interactiveScope()))this.scheduleInteractiveRefresh(true);},Math.min(15000,500*2**Math.min(failures-1,5)));retry?.unref?.();
+  });},80);
  }
  interactiveIdle(){return this.ready&&!this.loading&&!this.session.closed&&!this.applying&&!this.pending&&!this.inFlight&&!this.interacting&&!this.session.actionPending&&this.canInteractiveRefresh();}
  async refreshInteractiveState(){

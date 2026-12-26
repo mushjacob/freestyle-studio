@@ -11,7 +11,7 @@
 //                      like the Freestyle Studio, and engine_clock is pushed.
 //   * push          -> interactive-session WebSocket (ticket bound to this origin).
 // Inside Freestyle (a parent host exists) this module does nothing.
-const VIEW_ID = 'illogic-amateur';
+const VIEW_ID = 'trashlab';
 const APP_NAME = 'Trashlab';
 
 const parentHost = (() => { try { return globalThis.parent !== globalThis ? globalThis.parent.__freestyleStudioHost || null : null; } catch { return null; } })();
