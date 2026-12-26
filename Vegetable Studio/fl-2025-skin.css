@@ -175,3 +175,12 @@
 #rack .rack-channel > .channel-selected {border:1px solid #2d363b;background:#4d565b;box-shadow:inset 0 1px #5a636833;}
 #rack .rack-channel > .channel-selected[aria-pressed="true"] {border-color:#a8e44a;background:#4d565b;box-shadow:inset 0 0 0 1px #2d363b;}
 #rack > .panel-heading {background-color:#3f484d;border-bottom-color:#323b40;}
+
+/* Recording (fl-record.js): arm disk, "What would you like to record?", armed Record button. */
+#mixer .mixer-strip {position:relative;}
+#mixer .mixer-strip .strip-arm {position:absolute;right:2px;bottom:2px;width:12px;height:12px;min-height:12px;padding:0;border:1px solid #4a555b;border-radius:50%;background:radial-gradient(circle,#2b3338 0 2px,#59646a 2.5px 100%);}
+#mixer .mixer-strip .strip-arm.on {border-color:#ff8a3c;background:radial-gradient(circle,#4a1c08 0 2px,#ff7a2a 2.5px 100%);box-shadow:0 0 5px #ff7a2a99;}
+.fl-record-dialog .fl-record-choices {display:grid;gap:6px;min-width:300px;}
+.fl-record-dialog .fl-record-choices button {min-height:30px;padding:0 10px;text-align:left;}
+.fl-record-dialog .fl-record-hide {display:flex;align-items:center;gap:6px;margin-top:10px;}
+#record.record-armed:not(.recording) {color:#ff7a2a;box-shadow:inset 0 0 0 1px #ff7a2a;}

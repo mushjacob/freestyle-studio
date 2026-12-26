@@ -1,3 +1,4 @@
+import {installHostRecording} from './host-recording.js';
 import {prepareRecordedAudio} from './native-audio-drop.js';
 import {startBrowserTake,stopBrowserTake} from './browser-take.js';
 import './freestyle-standalone-host.js';
@@ -174,7 +175,7 @@ import {installLiveDaw} from './live-daw.js';
 import {installLiveMixer} from './abl-native-room.js';
 import {installLiveSet} from './abl-live-set.js';
 import {ablLayout} from './abl-layout.js';
-const engine=new CloudEngine();
+const engine=new CloudEngine();installHostRecording(engine,{host:ablWaveformHost(),mode:'live-ingest',request:options=>({laneId:options.laneId,startSec:options.startSec??undefined,countInBeats:options.countInBeats}),onHostEnded:()=>toggleRecord().catch(fail)});
 let liveDaw=null,liveSet=null;
 // Automation envelopes live inside clips ; the Playlist shows them as FL automation clips.
 const automationStore=new AutomationStore({call:(name,args,options)=>engine.session.call(name,args,options),studio:{call:(...args)=>restMixer.client.call(...args)},getProjectId:()=>engine.ready?project?.cloud?.projectId||project?.id||null:null});
@@ -3649,7 +3650,7 @@ async function ablCountInPlay(beats){
   return false;
  }finally{stopCountInDisplay();}
 }
-const ablMidiTake=new AblMidiRecordTake({ensureClip:ablEnsureMidiTakeClip,clipView:()=>window.ablClipView,playing:()=>!!engine.playing,startTransport:()=>{if(engine.playing)return null;const beats=Number(logicRegionTools?.recordTarget?.()?.countInBeats)||0;return beats>0?ablCountInPlay(beats):togglePlay();},toast,onChange:()=>{try{paintRecordingButton();logicRegionTools?.paintTrackRecord?.();}catch{}}});
+const ablMidiTake=new AblMidiRecordTake({ensureClip:ablEnsureMidiTakeClip,clipView:()=>window.ablClipView,playing:()=>!!engine.playing,startTransport:async()=>{if(engine.playing)return null;try{await engine.prepareNoteTake?.();}catch(error){clientLog('abl-midi-take-prepare',{message:String(error?.message||error).slice(0,160)});}const beats=Number(logicRegionTools?.recordTarget?.()?.countInBeats)||0;return beats>0?ablCountInPlay(beats):togglePlay();},toast,onChange:take=>{if(take?.active)engine.markNoteTake?.();else if(!take?.starting)engine.finishNoteTake?.();try{paintRecordingButton();logicRegionTools?.paintTrackRecord?.();}catch{}}});
 /** Studio API live-ingest take stop: take_stop + finalizeRecording (cloud-recorder.js stopStudio), recorded as ONE
  * undo step through the audio-import history controller (Undo removes the take's clip, Redo restores it; the lane's
  * other clips are untouched, as API takes keep existing clips). */
@@ -3706,12 +3707,14 @@ async function toggleRecord({transportStop=false}={}){
    Promise.resolve(engine.cancelRecording()).catch(fail);paintRecordingButton();toast('Microphone connection cancelled.');return;
   }
   if(ablMidiTake.active){ablMidiTake.stop();toast('MIDI take ended.');return;}
-  if(engine.recorder.recording&&engine.recorder.mode==='live-ingest'){const take=await stopLiveIngestTake();toast(take.historyError?`Take ${take.saving?'placed':'saved'} in Freestyle (not added to Undo History: ${take.historyError})`:take.saving?'Take placed on the track; Freestyle is finishing the save. ⌘Z removes it.':'Take saved in Freestyle. ⌘Z removes it.');return;}
+  if(engine.recorder.recording&&engine.recorder.mode==='live-ingest'){const take=await stopLiveIngestTake();/* Live arms the track it made for the take */if(!logicRegionTools?.recordTarget?.()?.laneId&&take.laneId&&take.projectId===engine.projectId){logicRegionTools?.arm?.(take.laneId,'audio');logicRegionTools?.paintTrackRecord?.();}toast(take.historyError?`Take ${take.saving?'placed':'saved'} in Freestyle (not added to Undo History: ${take.historyError})`:take.saving?'Take placed on the track; Freestyle is finishing the save. ⌘Z removes it.':'Take saved in Freestyle. ⌘Z removes it.');return;}
   const target=logicRegionTools?.recordTarget?.()||{};
   if(!engine.recorder.recording&&target.midi){await ablMidiTake.start({laneId:target.laneId});return;}
   // QA r14: Live's Arrangement ● with no armed track records nothing — it only rolls the transport. Never fall back to
   // recording into the selected / first audio lane.
-  if(!engine.recorder.recording&&!engine.recordingContext&&!target.laneId){clientLog('abl-record-unarmed',{playing:!!engine.playing});toast(NO_ARMED_TRACK_MESSAGE);if(!engine.playing&&mode==='song')await togglePlay();return;}
+  // A Set without any audio track has nothing to arm: Freestyle adds the track and records into it.
+  const audioLanes=(engine.session.rawProject?.lanes||project.cloud?.rawProject?.lanes||[]).some(lane=>['audio','vocal'].includes(lane.kind));
+  if(!engine.recorder.recording&&!engine.recordingContext&&!target.laneId&&audioLanes){clientLog('abl-record-unarmed',{playing:!!engine.playing});toast(NO_ARMED_TRACK_MESSAGE);if(!engine.playing&&mode==='song')await togglePlay();return;}
   if(!engine.recorder.recording){engine.recorder.studio=studioRecordingHooks({client:ablStudioClient(),projectId:engine.projectId,countInBeats:()=>target.countInBeats||0,bpm:()=>Number(project.bpm)||null});const starting=engine.startRecording({...target,startSec:recordStartSec()});paintRecordingButton();const result=await starting;paintRecordingButton();toast(result.mode==='capture-upload'?'Recording microphone for upload to Freestyle.':result.mode==='live-ingest'?`Recording into the Freestyle cloud engine${result.countIn?.beats?` (after a ${result.countIn.beats}-beat count-in)`:''}.`:'Recording into the Freestyle cloud engine.');}
   else{const stopping=engine.stopRecording();paintRecordingButton();const result=await stopping;toast(result.currentProject===false?'Recording saved in its original Freestyle project.':result.placementPending||result.liveReloadPending?'Take saved in Freestyle. Its live timeline placement is waiting for engine sync.':'Recording saved in Freestyle.');}
  }catch(error){
@@ -4327,6 +4330,10 @@ let regionCreatePending=false;
 const regionKey=()=>globalThis.crypto?.randomUUID?.()||`region-create-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const regionBody=result=>result?.structuredContent?.response??result?.structuredContent??result?.response??result;
 const regionError=(message,fields={})=>Object.assign(new Error(message),fields);
+const regionErrorCode=error=>[error?.code,error?.data?.error?.code,error?.details?.code,error?.cause?.code].find(code=>code&&code!=='studio_http_error')||(/timeline changed since that revision/.test(error?.message||'')?'timeline_revision_conflict':null);
+// Another save can land between our read and our write (a project seconds old saves its first content, a beat import
+// finishes during the take). Freestyle then refuses with nothing applied, so read again and repeat the write.
+async function onFreshRevision(write){for(let tries=0;;tries++)try{return await write();}catch(error){if(tries>=4||regionErrorCode(error)!=='timeline_revision_conflict')throw error;await savedRaw();}}
 async function createPatternRegionAt(trackIndex,beat,kind='pattern'){
  if(!Number.isInteger(trackIndex)||trackIndex<0||!Number.isFinite(beat)||beat<0||!['pattern','midi'].includes(kind)){toast('Choose a place on a track to create the region.');return null;}
  if(regionCreatePending||!engine.ready||engine.loading||engine.applying||engine.interacting||activePlaylistCancel||activePianoCancel||activeRackCancel||workspaceBusy()||rangeBusy()||sliceBusy()||engine.patternHistory?.externalPending){toast('Finish the current edit before creating a region.');return null;}
@@ -4345,8 +4352,9 @@ async function createPatternRegionAt(trackIndex,beat,kind='pattern'){
    const id=[made?.placement?.id,made?.placementId,made?.placement_id,made?.id].find(value=>typeof value==='string'&&value);if(!id)throw regionError('Freestyle placed the region without returning its ID. Reload the project to inspect it.',{operationUncertain:true});placementId=id;};
   const confirm=async present=>{const raw=await savedRaw(),hasPattern=raw.patterns.some(row=>row.id===patternId),hasPlacement=raw.placements.some(row=>row.id===placementId&&row.patternId===patternId);if(present?!(hasPattern&&hasPlacement):hasPattern||raw.placements.some(row=>row.id===placementId))throw regionError(`Freestyle has not confirmed the ${present?'new':'removed'} region.`,{operationUncertain:true});return raw;};
   pending=history.beginExternalStep({kind:'pattern_region_create',label});
-  const made=regionBody(await engine.session.action('create_pattern',{pattern:patternDto},options()));patternId=made?.pattern?.id||made?.patternId||made?.pattern_id||made?.id;if(!patternId)throw regionError('Freestyle created a pattern without returning its ID. Reload the project to inspect it.',{operationUncertain:true});
-  await placeRegion();await confirm(true);
+  const made=regionBody(await onFreshRevision(()=>engine.session.action('create_pattern',{pattern:patternDto},options())));patternId=made?.pattern?.id||made?.patternId||made?.pattern_id||made?.id;if(!patternId)throw regionError('Freestyle created a pattern without returning its ID. Reload the project to inspect it.',{operationUncertain:true});
+  await onFreshRevision(placeRegion);
+  await confirm(true);
   // Undo: only the untouched empty pattern and its one region are removed; anything newer refuses (nothing sent).
   const undo=async()=>{const raw=await savedRaw(),saved=raw.patterns.find(row=>row.id===patternId),placement=raw.placements.find(row=>row.id===placementId);
    if(!saved||!placement||placement.laneId!==laneId||(saved.pattern?.events||[]).length||raw.placements.some(row=>row.patternId===patternId&&row.id!==placementId))throw regionError('That region or its pattern changed after it was created. Undo will not overwrite newer data.',{dispatched:false});
@@ -4464,7 +4472,7 @@ renderAll();getCloudStatus().catch(()=>{});
 /** Another Freestyle view took the screen: pause in place (the Default studio keeps the
  * position); pattern previews and takes have no pause, so they stop. */
 async function pauseForHiddenView(){
- if(engine.previewing||engine.playAttempt||engine.recorder?.recording||engine.recordingContext||mode==='pattern'&&engine.playing)return stop();
+ if(engine.previewing||engine.playAttempt||engine.recorder?.recording||engine.recordingContext||engine.noteTaking||mode==='pattern'&&engine.playing)return stop();
  if(!engine.playing)return;++transportUiVersion;await engine.pause();
  if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;
  try{setPlaylistCursor(engine.positionAt().beat);}catch{}$('#play').classList.remove('playing');$('#play').textContent='▶';$('#status-message').textContent='Paused';
