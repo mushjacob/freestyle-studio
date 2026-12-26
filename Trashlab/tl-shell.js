@@ -48,11 +48,11 @@ export function savedDateLabel(value){
 }
 /** Add Track cards. `kind` is the fork's new-track type; cards without one are not backed by the engine. */
 export const ADD_TRACK_CARDS=Object.freeze([
- {id:'voice',label:'Voice/Mic',hint:'Record vocals or any microphone',icon:'mic',color:'#b400ff',kind:'vocal'},
- {id:'instruments',label:'Instruments',hint:'Play a software instrument',icon:'keys',color:'#3d8bff',kind:'instrument'},
+ {id:'voice',label:'Voice/Mic',hint:'Record vocals or any microphone',icon:'mic',color:'#b400ff',kind:'vocal',track:'Voice/Audio'},
+ {id:'instruments',label:'Instruments',hint:'Play a software instrument',icon:'keys',color:'#3d8bff',kind:'instrument',track:'Instrument'},
  /* a new step pattern placed at bar 1 on a new track, opened in the Drum Machine drawer */
  {id:'drums',label:'Drum Machine',hint:'A step pattern on a new track',icon:'drums',color:'#ff8a1f',command:'drums'},
- {id:'guitar',label:'Guitar/Bass',hint:'Record a plugged-in instrument',icon:'guitar',color:'#17c964',kind:'audio'},
+ {id:'guitar',label:'Guitar/Bass',hint:'Record a plugged-in instrument',icon:'guitar',color:'#17c964',kind:'audio',track:'Guitar/Bass'},
  {id:'import',label:'Import file',hint:'Audio or MIDI from your computer',icon:'importFile',color:'#f5c518',command:'import'},
  {id:'sampler',label:'Sampler',hint:'Play your own sounds',icon:'sampler',color:'#ff4d6d',reason:'Freestyle has no sampler track type yet.'}
 ]);
@@ -167,7 +167,8 @@ export function installTrashlabShell(api){
  }
  function toggleFx(force){const next=typeof force==='boolean'?force:!fxOpen();if(next&&editorOpen())closeEditor();api.toggleMixer(next);paintDrawers();return next;}
  function trackEffects(row){if(Number.isInteger(row))shell?.selectTrack(row);return toggleFx(true);}
- on($('#tl-fx'),'click',safe(()=>toggleFx()));
+ // The button is the selected track's chain (the first track when none is chosen yet); Mastering opens the Master's.
+ on($('#tl-fx'),'click',safe(()=>{if(fxOpen())return toggleFx(false);const lanes=api.getProject?.()?.cloud?.timelineLaneIds||[],chosen=shell?.state?.selectedTrack,row=Number.isInteger(chosen)&&lanes[chosen]?chosen:lanes.findIndex(Boolean);return row>=0?trackEffects(row):toggleFx(true);}));
  // Editor: the audio editor for a selected audio region, the fork's choice for a pattern region, else the Piano Roll.
  on($('#tl-editor'),'click',safe(()=>{if(editorOpen()){closeEditor();return paintDrawers();}if(fxOpen())api.toggleMixer(false);let kind=null;try{kind=api.selectedRegionKind?.();}catch{}if(kind==='pattern')toggleEditor();else openEditor(kind==='audio'?'audio':'piano');paintDrawers();}));
  on($('#tl-sounds'),'click',safe(()=>{shell?.togglePane('loops');paintDrawers();}));
@@ -186,7 +187,7 @@ export function installTrashlabShell(api){
  observe(doc.body,{attributes:true,attributeFilter:['class']},()=>{const fx=$('#tl-fx');if(fx&&(fx.getAttribute('aria-pressed')==='true')!==fxOpen()||($('#tl-editor')?.getAttribute('aria-pressed')==='true')!==editorOpen()||($('#tl-sounds')?.getAttribute('aria-pressed')==='true')!==soundsOpen())paintDrawers();});
  // Close buttons for the drawers (the fork's panes have their own; the Effects drawer gets one here).
  const mixerBar=$('#mixer>.panel-heading');
- if(mixerBar&&!mixerBar.querySelector('.tl-drawer-close')){mixerBar.insertAdjacentHTML('afterbegin','<span class="tl-drawer-title"><b>Effects</b><small id="tl-fx-track"></small></span>');const close=doc.createElement('button');close.type='button';close.className='tl-drawer-close';close.title='Close Effects';close.setAttribute('aria-label','Close Effects');close.innerHTML=TL_ICONS.close;mixerBar.append(close);on(close,'click',safe(()=>toggleFx(false)));}
+ if(mixerBar&&!mixerBar.querySelector('.tl-drawer-close')){mixerBar.insertAdjacentHTML('afterbegin','<span class="tl-drawer-title"><i class="tl-drawer-icon" aria-hidden="true"></i><b>Effects</b><small id="tl-fx-track"></small></span>');const close=doc.createElement('button');close.type='button';close.className='tl-drawer-close';close.title='Close Effects';close.setAttribute('aria-label','Close Effects');close.innerHTML=TL_ICONS.close;mixerBar.append(close);on(close,'click',safe(()=>toggleFx(false)));}
  const fxTrack=$('#tl-fx-track'),mixerTitle=$('#mixer-selected-title');
  const paintFxTrack=()=>{if(!fxTrack||!mixerTitle)return;const text=String(mixerTitle.textContent||'').replace(/^-\s*/,'');if(fxTrack.textContent!==text)fxTrack.textContent=text;};
  observe(mixerTitle,{childList:true,characterData:true,subtree:true},paintFxTrack);paintFxTrack();
@@ -218,12 +219,12 @@ export function installTrashlabShell(api){
   const cards=ADD_TRACK_CARDS.map(card=>{const backed=!!(card.kind||card.command);return `<button type="button" class="tl-card" data-card="${card.id}" style="--tl-card:${card.color}" ${backed?'':'disabled'} title="${esc(backed?card.hint:card.reason)}"><span class="tl-card-icon">${TL_ICONS[card.icon]}</span><b>${esc(card.label)}</b><small>${esc(backed?card.hint:'Not available')}</small></button>`;}).join('');
   const d=api.dialog('New Track',`<p class="tl-add-lead">Choose what to add to your project.</p><div class="tl-card-grid">${cards}</div>`,{className:'tl-modal tl-add-track-dialog'});addDialog=d;
   d.addEventListener('close',()=>{if(addDialog===d)addDialog=null;});
-  for(const button of d.querySelectorAll('.tl-card'))button.addEventListener('click',()=>{const card=ADD_TRACK_CARDS.find(item=>item.id===button.dataset.card);if(!card)return;d.close();safe(()=>{if(card.command==='import')return api.importFile();if(card.command==='drums'){const made=api.newDrumMachineTrack?.();if(made)showPatterns();return made;}return api.newTrackOfKind(card.kind);})();});
+  for(const button of d.querySelectorAll('.tl-card'))button.addEventListener('click',()=>{const card=ADD_TRACK_CARDS.find(item=>item.id===button.dataset.card);if(!card)return;d.close();safe(()=>{if(card.command==='import')return api.importFile();if(card.command==='drums'){const made=api.newDrumMachineTrack?.();if(made)showPatterns();return made;}return api.newTrackOfKind(card.kind,{name:card.track});})();});
   d.addEventListener('click',event=>{if(event.target===d)d.close();});
   return d;
  }
  on($('#tl-add-track'),'click',safe(()=>openAddTrack()));
- // The fork's own "New Tracks…" entry points (menu, ⌥⌘N, double-click below the tracks) keep its New track dialog.
+ // The fork's own "New Tracks…" entry points (menu, ⌥⌘N, double-click below the tracks) open these cards too.
 
  // ── Musical Typing button, metronome options, Automation and Track view buttons
  const typing=$('#musical-typing'),midiButton=$('#tl-midi');
