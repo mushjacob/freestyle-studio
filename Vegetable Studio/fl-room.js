@@ -9,7 +9,7 @@
  * | --- | --- |
  * | `mx/<track>/<slot 1-10>` | the effect in a mixer slot `{n: plug-in name, m: mix 0..1, st?: FL's reference to its state}`; null removes it (track 0 = Master) |
  * | `fx/<track>/<slot-1>/enabled` | `[plug-in name, 1|0]`: on or bypassed (a bare 1|0 from older members is read too). It can outlive a removed effect: `mx/<track>/<slot>` says what is loaded |
- * | `at/<channel>` | what an automation clip controls: `{c: channel, k: "vol"|"pan"}` or `{mt: mixer track, k: "vol"|"pan"}`; an FL without that channel makes the clip from it (the channel must be the next free one) |
+ * | `at/<channel>` | what an automation clip controls. A channel: `{c: channel, k}` with `k` `"channel_volume"` / `"channel_pan"` (its volume and pan) or `"vol"` / `"pan"` (FL's volume MULTIPLIER and pan OFFSET, not its knobs). A mixer track: `{mt: mixer track, k: "vol"|"pan"}` (its fader and pan). Apps list the newer words they know in their presence, `file.knows`; an FL without that channel makes the clip from it (the channel must be the next free one) |
  * | `am/<channel>` | the automation clip's points `[[tick, value 0..1, tension, shape], ...]`, ticks from the clip's start |
  * | `pl/<track>/<id>` | a Playlist clip; `{au: channel, s: start tick, l: length ticks}` is an automation clip, `{p: pattern, s, l, o?, m?}` a pattern clip (`o` = ticks trimmed off its start, `m` = 1 muted) |
  * | `pat/<n>/name` | a pattern's name |
@@ -128,10 +128,24 @@ export function flAutomationPoints(value){
  if(!Array.isArray(value))return[];
  return value.filter(point=>Array.isArray(point)&&finite(point[0])&&point[0]>=0&&finite(point[1])).map(point=>[point[0],clamp(point[1],0,1),finite(point[2])?clamp(point[2],-1,1):0,int(point[3])&&point[3]>=0?point[3]:0]).sort((a,b)=>a[0]-b[0]);
 }
+/** The words for a channel's own volume and pan. Apps from before them cannot make or keep such a clip. */
+export const FL_CHANNEL_WORDS=Object.freeze(['channel_volume','channel_pan']);
+/** Whether every connected FL Studio member who may edit says it knows both words (`file.knows` in the presence), and
+ * there is one. A member that has said nothing (yet) does not know them; viewers and other DAWs do not count. */
+export function flChannelWordsKnown(peers){
+ const members=(Array.isArray(peers)?peers:[]).filter(peer=>record(peer)&&peer.dawConnected===true&&peer.role!=='viewer'&&typeof peer.daw==='string'&&/^fl(?![a-z])/i.test(peer.daw.trim()));
+ return members.length>0&&members.every(peer=>{const known=peer.file?.knows;return Array.isArray(known)&&FL_CHANNEL_WORDS.every(word=>known.includes(word));});
+}
+/** Where a channel's volume or pan knob stands, 0..1 as an automation point (FL's defaults when the room has none). */
+export function flChannelKnobValue(state,channel,control){
+ if(control==='channel_pan'){const pan=state?.[`ch/${channel}/pan`];return finite(pan)?clamp((pan+1)/2,0,1):.5;}
+ const volume=state?.[`ch/${channel}/vol`];return finite(volume)?clamp(volume,0,1):.78125;
+}
+const CHANNEL_CONTROLS={channel_volume:'volume',channel_pan:'pan',vol:'volume multiplier',pan:'pan offset',sep:'stereo separation'},MIXER_CONTROLS={vol:'volume',pan:'pan',sep:'stereo separation'};
 /** What an automation clip controls, in words, from its `at/<channel>` value. */
 export function flAutomationTargetLabel(state,target){
  if(!record(target))return null;
- const control={vol:'volume',pan:'pan',sep:'stereo separation'}[target.k]||(int(target.p)?`parameter ${target.p+1}`:null);if(!control)return null;
+ const control=(int(target.mt)?MIXER_CONTROLS:CHANNEL_CONTROLS)[target.k]||(int(target.p)?`parameter ${target.p+1}`:null);if(!control)return null;
  if(int(target.mt)){const name=state?.[`mx/${target.mt}/name`];const where=target.mt===0?'Master':typeof name==='string'&&name.trim()?name:`Insert ${target.mt}`;return int(target.sl)?`${where} slot ${target.sl} ${control}`:`${where} ${control}`;}
  if(int(target.c)){const name=state?.[`ch/${target.c}/name`];return `${typeof name==='string'&&name.trim()?name:`Channel ${target.c+1}`} ${control}`;}
  return null;
@@ -154,10 +168,11 @@ export function flAutomationClips(state){
 const clipValue=clip=>({au:clip.channel,s:Math.round(clip.start),l:Math.max(1,Math.round(clip.length)),o:clip.offset>0?Math.round(clip.offset):0,m:clip.muted===true});
 /** Ops that make a new automation clip: its channel (the next free one), what it controls, its points and its
  * Playlist clip, in the order an FL Studio needs them. The channel's count, name and kind are FL's to report (it
- * names the clip itself), so they are not sent. `target` is `{channel, control}` or `{mixerTrack, control}`
- * with control `vol` or `pan`. Returns `{ops, channel, key}`. */
+ * names the clip itself), so they are not sent. `target` is `{channel, control}` with control `channel_volume` or
+ * `channel_pan` (only when `flChannelWordsKnown`), or `{mixerTrack, control}` with control `vol` or `pan`.
+ * Returns `{ops, channel, key}`. */
 export function flAutomationCreateOps(state,{target,playlistTrack,start,length,value=.5,id,name=null}){
- const control=target?.control;if(control!=='vol'&&control!=='pan')throw fail('Automation clips from the browser control volume or pan.');
+ const control=target?.control,words=int(target?.mixerTrack)?['vol','pan']:FL_CHANNEL_WORDS;if(!words.includes(control))throw fail('Automation clips from the browser control volume or pan.');
  let at;
  if(int(target.mixerTrack))at={mt:track(target.mixerTrack),k:control};
  else if(int(target.channel)&&target.channel>=0)at={c:target.channel,k:control};
