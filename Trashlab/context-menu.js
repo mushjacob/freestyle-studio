@@ -47,12 +47,32 @@ export const SUBMENU_HOVER_DELAY_MS=180;
 /** The menu level (root or `.context-submenu`) a button belongs to, and that level's own buttons. */
 const levelOf=(root,button)=>button.parentElement?.closest('.context-submenu')||root;
 const levelItems=(root,level)=>[...level.querySelectorAll('button')].filter(button=>levelOf(root,button)===level);
+/** Space kept between a menu and the window's edges. */
+export const MENU_EDGE=8;
+/** A list taller than the window scrolls. Only then: a scrolling box would clip its own side menus. */
+export function fitMenu(level,height=globalThis.innerHeight){
+ if(!level||!(height>0))return;level.classList.remove('menu-scroll');level.style.removeProperty('max-height');
+ if(level.offsetHeight>height-2*MENU_EDGE){level.classList.add('menu-scroll');level.style.setProperty('max-height',`${height-2*MENU_EDGE}px`,'important');}
+}
+/** Keep an open side menu inside the window: it moves up as far as it must, and opens to the left when the right side is full. */
+export function placeSubmenu(menu,{width=globalThis.innerWidth,height=globalThis.innerHeight}={}){
+ if(!menu||!(width>0)||!(height>0))return;
+ for(const name of ['position','top','left','right'])menu.style.removeProperty(name);
+ fitMenu(menu,height);
+ const set=(name,value)=>menu.style.setProperty(name,value,'important'),owner=menu.parentElement.getBoundingClientRect();
+ // offsetWidth / offsetHeight ignore the opening animation's scale; the client rectangle does not.
+ const box={width:menu.offsetWidth,height:menu.offsetHeight};if(!box.width||!box.height)return;
+ const top=Math.max(MENU_EDGE,Math.min(owner.top-9,height-MENU_EDGE-box.height)),fitsRight=owner.right-2+box.width<=width-MENU_EDGE,left=fitsRight?owner.right-2:Math.max(MENU_EDGE,owner.left+2-box.width);
+ // Inside a scrolling list an absolute box would be cut off by it; a fixed one is not.
+ if(menu.parentElement.closest('.menu-scroll')){set('position','fixed');set('top',`${top}px`);set('left',`${left}px`);return;}
+ set('top',`${top-owner.top}px`);if(!fitsRight)set('left',`${left-owner.left}px`);
+}
 /** Open or close one submenu; opening closes its siblings, closing closes everything inside it. */
 export function setSubmenuOpen(root,sub,state){
  const mark=(node,open)=>{node.classList.toggle('open',open);node.firstElementChild?.setAttribute('aria-expanded',String(open));};
  if(state)for(const button of levelItems(root,levelOf(root,sub.firstElementChild)))if(button.parentElement!==sub&&button.parentElement.classList.contains('open'))setSubmenuOpen(root,button.parentElement,false);
  if(!state)for(const inner of sub.querySelectorAll('.menu-sub.open'))mark(inner,false);
- mark(sub,state);
+ mark(sub,state);if(state)placeSubmenu(sub.querySelector(':scope>.context-submenu'));
 }
 /** Highlight one item of its level (keyboard focus follows when asked). */
 function highlight(root,button,{focus=false}={}){
@@ -96,4 +116,5 @@ export function bindMenu(element,items,{run,close}){
  for(const button of element.querySelectorAll('button[data-submenu]')){const sub=button.parentElement;button.onclick=event=>{event.stopPropagation();later(null);if(!button.disabled){setSubmenuOpen(element,sub,true);highlight(element,button);}};sub.onpointerenter=()=>{if(!button.disabled)later(()=>{if(sub.isConnected)setSubmenuOpen(element,sub,true);});};sub.onpointerleave=()=>{later(null);setSubmenuOpen(element,sub,false);};}
  for(const button of element.querySelectorAll('button[data-action]'))button.onclick=()=>{later(null);const item=menuItemAt(items,button.dataset.action);close();if(item&&!item.disabled&&typeof item.run==='function')run(item);};
  element.onpointerover=event=>{const button=event.target?.closest?.('button');if(button&&element.contains(button)&&!button.disabled&&!button.classList.contains('menu-active'))highlight(element,button,{focus:element.contains(element.ownerDocument?.activeElement)});};
+ fitMenu(element);{const box=element.getBoundingClientRect?.();if(box&&box.bottom>globalThis.innerHeight-MENU_EDGE&&box.height)element.style.top=`${Math.max(MENU_EDGE,globalThis.innerHeight-MENU_EDGE-element.offsetHeight)}px`;}
 }

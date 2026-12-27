@@ -1,3 +1,4 @@
+import {MicLevelMeter} from './mic-level.js';
 import {hostFetch} from './freestyle-host-transport.js';
 /** Stream microphone input into Freestyle's live-ingest uplink (Studio API sendLiveIngestOffer).
  *
@@ -92,8 +93,8 @@ export class CloudRecorder extends EventTarget {
    * {songStartSec?, takeStart?, transportStarted?, captureOnly?, disarm?};
    * finalize({target,takeId,laneId,songStartSec,songEndSec,signal}) → receipt.
    */
-  constructor({fetch:fetchImpl=(...args)=>hostFetch(...args),peerFactory=config=>new RTCPeerConnection(config),mediaDevices=globalThis.navigator?.mediaDevices,MediaRecorder:Recorder=globalThis.MediaRecorder,offerIngest=null,closeIngest=null,iceServers=null,keepaliveIntervalMs=KEEPALIVE_INTERVAL_MS,keepaliveTimeoutMs=KEEPALIVE_TIMEOUT_MS,interval=(fn,ms)=>setInterval(fn,ms),clearInterval:clear=id=>clearInterval(id),now=()=>performance.now(),codecCapabilities=()=>globalThis.RTCRtpSender?.getCapabilities?.('audio')?.codecs||[],allowOverlay=()=>nativeAllowOverlayCandidates()}={}) {
-    super();Object.assign(this,{fetch:fetchImpl,peerFactory,mediaDevices,Recorder,offerIngest,closeIngest,iceServersFor:iceServers,keepaliveIntervalMs,keepaliveTimeoutMs,interval,clearTimer:clear,now,codecCapabilities,allowOverlay});this._state='idle';this.generation=0;this.attempt=null;
+  constructor({fetch:fetchImpl=(...args)=>hostFetch(...args),peerFactory=config=>new RTCPeerConnection(config),mediaDevices=globalThis.navigator?.mediaDevices,MediaRecorder:Recorder=globalThis.MediaRecorder,offerIngest=null,closeIngest=null,iceServers=null,keepaliveIntervalMs=KEEPALIVE_INTERVAL_MS,keepaliveTimeoutMs=KEEPALIVE_TIMEOUT_MS,interval=(fn,ms)=>setInterval(fn,ms),clearInterval:clear=id=>clearInterval(id),now=()=>performance.now(),codecCapabilities=()=>globalThis.RTCRtpSender?.getCapabilities?.('audio')?.codecs||[],allowOverlay=()=>nativeAllowOverlayCandidates(),openMeter=track=>MicLevelMeter.open(track)}={}) {
+    super();Object.assign(this,{fetch:fetchImpl,peerFactory,mediaDevices,Recorder,offerIngest,closeIngest,iceServersFor:iceServers,keepaliveIntervalMs,keepaliveTimeoutMs,interval,clearTimer:clear,now,codecCapabilities,allowOverlay,openMeter});this._state='idle';this.generation=0;this.attempt=null;
   }
   get state(){return this._state;}
   get recording(){return this._state==='recording';}
@@ -102,9 +103,12 @@ export class CloudRecorder extends EventTarget {
   current(attempt){return this.owns(attempt)&&!attempt.released;}
   check(attempt){if(!this.current(attempt))throw cancelled();}
   setState(state,detail={}){this._state=state;emit(this,'state',{state,...detail});}
-  /** Microphone level (0..1) from the uplink's WebRTC media-source statistics, or null. Display only: nothing is decoded or processed locally. */
+  /** Microphone level (0..1) since the last call, or null: the captured track's own peak (mic-level.js), else the uplink's WebRTC media-source statistics. Display only. */
   async inputLevel(){
-    const attempt=this.attempt,source=attempt?.sender?.getStats?attempt.sender:attempt?.peer;if(!source?.getStats)return null;
+    const attempt=this.attempt;
+    // The captured samples themselves: exact, and also there when a take is captured without an uplink.
+    if(attempt?.stream&&!attempt.released){if(attempt.meter===undefined)attempt.meter=this.openMeter(attempt.stream.getAudioTracks?.()[0]);if(attempt.meter&&!attempt.meter.stopped)return attempt.meter.take();}
+    const source=attempt?.sender?.getStats?attempt.sender:attempt?.peer;if(!source?.getStats)return null;
     try{const stats=await source.getStats();let level=null;stats.forEach(report=>{if(report.type==='media-source'&&(report.kind==='audio'||report.kind===undefined)&&typeof report.audioLevel==='number')level=report.audioLevel;});return level;}catch{return null;}
   }
   /** Phase timing in ms since the Record gesture (recording-timing diagnostic). */
@@ -313,7 +317,7 @@ export class CloudRecorder extends EventTarget {
         const pending=this.waitForMessage(message=>String(message.take_id)===takeId&&(message.type==='take_stopped'||message.type==='live_placement'&&message.reason==='take_stop'),4000,attempt);pending.catch(()=>{});
         this.send({type:'take_stop',take_id:takeId,song_end_sec:end,capture_end_sec:captureSec},attempt);attempt.takeSent=false;markStop('take_stop_sent');
         try{await attempt.sender?.replaceTrack(null);}catch{}this.check(attempt);
-        attempt.stream?.getTracks().forEach(track=>track.stop());
+        attempt.meter?.stop();attempt.stream?.getTracks().forEach(track=>track.stop());
         try{receipt=await pending;}catch(error){if(error.code!=='cloud_ack_timeout')throw error;}this.check(attempt);markStop(receipt?'take_stopped':'take_stop_unacknowledged');
         try{file=await filePromise;}catch{file=null;}this.check(attempt);
         if(attempt.finalize){
@@ -355,7 +359,7 @@ export class CloudRecorder extends EventTarget {
   }
   release(attempt=this.attempt) {
     if(!attempt)return Promise.resolve();this.clearTimer(attempt.syncTimer);attempt.syncTimer=null;this.stopKeepalive(attempt);
-    if(!attempt.released){attempt.released=true;this.rejectWaiters(cancelled(),attempt);if(attempt.recorder?.state==='recording')try{attempt.recorder.stop();}catch{}this.closePeer(attempt);attempt.stream?.getTracks().forEach(track=>track.stop());attempt.stream=null;}
+    if(!attempt.released){attempt.released=true;this.rejectWaiters(cancelled(),attempt);if(attempt.recorder?.state==='recording')try{attempt.recorder.stop();}catch{}this.closePeer(attempt);attempt.meter?.stop();attempt.stream?.getTracks().forEach(track=>track.stop());attempt.stream=null;}
     return this.cleanupIngest(attempt);
   }
   cancel() {

@@ -4,8 +4,8 @@
  * playhead, drawing the microphone level as it arrives. After Stop it stays
  * ("saving") until Freestyle's saved clip replaces it.
  *
- * Levels come from the microphone uplink's WebRTC statistics (media-source
- * audioLevel); nothing is decoded, analysed or played locally.
+ * Levels come from CloudRecorder.inputLevel (the captured track's own peak, or the
+ * uplink's WebRTC statistics); nothing is played locally.
  */
 export const RECORDING_LEVEL_HZ=20;
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
@@ -59,9 +59,9 @@ export function paintRecordingLevels(context,levels,{width,height,seconds,color=
  * the Tracks area re-renders (call mount()).
  */
 export class RecordingRegionView{
- constructor({host,pixelsPerBeat,document:doc=globalThis.document,name='Recording'}={}){
+ constructor({host,pixelsPerBeat,document:doc=globalThis.document,name='Recording',color}={}){
   if(typeof host!=='function'||typeof pixelsPerBeat!=='function')throw new TypeError('RecordingRegionView needs host and pixelsPerBeat.');
-  Object.assign(this,{host,pixelsPerBeat,doc,name});this.levels=new RecordingLevels();this.state='idle';this.element=null;this.take=null;
+  Object.assign(this,{host,pixelsPerBeat,doc,name,color});this.levels=new RecordingLevels();this.state='idle';this.element=null;this.take=null;
  }
  get active(){return this.state!=='idle';}
  /** `painter(context,{width,height,seconds})` replaces the level envelope (a MIDI take draws its notes). */
@@ -99,6 +99,6 @@ export class RecordingRegionView{
   if(canvas.width!==cssWidth)canvas.width=cssWidth;if(canvas.height!==cssHeight)canvas.height=cssHeight;
   canvas.style.width=`${cssWidth}px`;canvas.style.height=`${cssHeight}px`;
   const seconds=Math.max(1/RECORDING_LEVEL_HZ,this.take.nowSec-this.take.startSec);
-  if(this.take.painter)this.take.painter(context,{width:cssWidth,height:cssHeight,seconds});else paintRecordingLevels(context,this.levels,{width:cssWidth,height:cssHeight,seconds});
+  if(this.take.painter)this.take.painter(context,{width:cssWidth,height:cssHeight,seconds});else paintRecordingLevels(context,this.levels,{width:cssWidth,height:cssHeight,seconds,color:this.color});
  }
 }

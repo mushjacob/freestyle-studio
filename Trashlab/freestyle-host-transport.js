@@ -25,7 +25,8 @@ const now=()=>globalThis.performance?.now?.()??Date.now();
 const round=value=>Math.round(value*1000)/1000;
 const uuid=()=>globalThis.crypto?.randomUUID?.()||`illogic-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,12)}`;
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-export const VIEW_ID='illogic-amateur';
+/** This view's id in the host contract: getActiveView() and the "view" event name it. */
+export const VIEW_ID='trashlab';
 
 // ---------------------------------------------------------------- host access
 /** The Freestyle host bridge (contract v1), or null outside Freestyle. */

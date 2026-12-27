@@ -618,6 +618,20 @@ export class CloudSession extends EventTarget {
     this.rawProject=nextRaw;this.rawState=nextState;this.project=next;this.projectedRevision=revision;this.lastClipTimingProjection={projected:true,writes:writes.length,revision};
     emit(this,'state',{project:next,raw:nextState,source:'clip-timing-receipt'});return true;
   }
+  /** Draw a lane that Freestyle just created from its create reply; the background read that follows fills in the rest.
+   * Returns false when it cannot be shown yet (the read then draws it). */
+  projectNewLane({lane,revision=null}={},scope={}){
+    if(this.closed||!lane?.id||this.projectId!==scope.projectId||this.trackId!==scope.trackId||(this.contextVersion||0)!==(scope.contextVersion||0))return false;
+    const raw=this.rawProject,state=this.rawState||{};if(!raw||raw.id!==scope.projectId||!Array.isArray(raw.lanes))return false;
+    if(raw.lanes.some(item=>item.id===lane.id))return true;
+    const orders=raw.lanes.map(item=>Number(item.order)).filter(Number.isFinite),saved={...lane,...orders.length?{order:Math.max(...orders)+1}:{}},lanes=[...raw.lanes,saved];
+    const nextRaw={...raw,lanes,...raw.counts?{counts:{...raw.counts,lanes:lanes.length}}:{}},rows=state.tracks?.tracks;
+    const nextState={...state,...state.project?{project:nextRaw}:{},...Array.isArray(state.persistedLanes)?{persistedLanes:lanes}:{},...Array.isArray(rows)&&!rows.some(row=>row?.db_track_id===lane.id)&&state.tracks.live!==true?{tracks:{...state.tracks,tracks:[...rows,{db_track_id:lane.id,label:lane.name,kind:lane.kind,gain:lane.volume,pan:lane.pan,muted:lane.muted,soloed:lane.solo,bus_id:lane.busId}]}}:{}};
+    let next;try{next=normalizeCloudProject(nextRaw,nextState,{projectId:this.projectId,trackId:this.trackId});}catch{return false;}
+    if(next.patterns.some(pattern=>pattern.id===this.project?.selectedPattern))next.selectedPattern=this.project.selectedPattern;
+    this.rawProject=nextRaw;this.rawState=nextState;this.project=next;if(revision!=null)this.projectedRevision=revision;
+    emit(this,'state',{project:next,raw:nextState,source:'lane-create-receipt'});return true;
+  }
   /** Abort the in-flight background refresh (QA round 19: a 12.4 s background
    * snapshot delayed a user Undo). Returns true when one was aborted. */
   preemptBackgroundRead(reason='user'){

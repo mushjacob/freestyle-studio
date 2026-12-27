@@ -1,7 +1,7 @@
 /** Embedded lifecycle inside Freestyle Studio (docs/HOST_CONTRACT.md).
  *
  * - Boot: open the project that Freestyle Studio has open (no sign-in, no picker).
- * - host "project": follow it. host "project-updated": refresh on next activation.
+ * - host "project": follow it. host "project-updated": background refresh (on next activation while hidden).
  * - host "view": when another view is active, stop playback (unless the host
  *   declares continuousTransport: then only a take is finished), fade the monitor
  *   out and stop the 50 ms tick / transport poll / meter painting / idle
@@ -30,6 +30,7 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
  // Interactive patches arriving while hidden stay pending (interactiveRefreshNeeded) until activation.
  const canRefresh=engine.canInteractiveRefresh||(()=>true);
  engine.canInteractiveRefresh=()=>active&&canRefresh();
+ if(engine.collab)engine.collab.isActive=()=>active;
 
  async function rememberedTrack(projectId){
   try{const response=await hostFetch('/api/workspace');const context=response.ok?await response.json():null;return context?.projectId===projectId&&typeof context.trackId==='string'?context.trackId:'';}catch{return '';}
@@ -95,7 +96,11 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
  const view=id=>String(id||'default')===VIEW_ID?activate():deactivate();
  const unsubscribe=[
   host.on('project',next=>{const id=String(next?.id||'');if(id!==wanted)load(id);}),
-  host.on('project-updated',()=>{if(!active)dirty=true;}),
+  // Fires for other people's edits too. Hidden: read on the next activation. Shown: one coalesced background read.
+  host.on('project-updated',next=>{const id=String(next?.id||'');if(id&&id!==wanted)return;if(!active){dirty=true;return;}
+   // The host also reports this view's own edits: a revision already shown needs no read.
+   const seen=next?.timelineRevision??next?.timeline_revision,shown=session.projectedRevision??session.rawProject?.timelineRevision;if(seen!=null&&String(seen)===String(shown))return;
+   engine.scheduleInteractiveRefresh?.(true);}),
   host.on('view',view),
  ];
  let initial='default';try{initial=host.getActiveView();}catch{}
