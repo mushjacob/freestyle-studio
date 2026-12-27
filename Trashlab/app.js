@@ -1,4 +1,5 @@
-import {installHostRecording} from './host-recording.js';
+import {HostRecorder,installHostRecording} from './host-recording.js';
+import {hostLevelToLinear} from './mic-level.js';
 import './freestyle-standalone-host.js';
 import {syncProjectStepPiano,projectStepPiano,isStepPianoNote} from './step-piano.js';
 import {STUDIO_VIEWS,activeStudioView,embeddedInFreestyle,openFreestyleMozart,openFreestyleShare,hostCan,importFreestyleYouTube,switchStudioView} from './freestyle-host-actions.js';
@@ -3758,7 +3759,9 @@ function beginRecordingRegion({laneId,startSec}){
    let seconds=NaN;if(position?.playing===true&&Number.isFinite(Number(position.seconds))){const value=Number(position.seconds),allowed=take.nowSec+(now-(take.acceptedAt??now))/1000+.75;if(value>=take.startSec-1e-3&&value<=allowed){seconds=value;take.acceptedAt=now;}else if(take.acceptedAt===undefined)take.acceptedAt=now;}
    // No usable transport position (a paused or late clock): the take itself still runs, so time it from its first captured moment.
    if(!capturing)capturingAt=null;else{capturingAt??=now-(take.nowSec-take.startSec)*1000;if(!Number.isFinite(seconds)&&now-(take.acceptedAt??0)>300&&now-capturingAt>300)seconds=take.startSec+(now-capturingAt)/1000;}
-   const level=capturing&&Number.isFinite(seconds)?await engine.recorder.inputLevel():null;recordingRegion.update({nowSec:seconds,level});
+   const recorder=engine.recorder,heard=capturing&&Number.isFinite(seconds)?await recorder.inputLevel():null;
+   // Freestyle's recorder answers on a dB scale; this view's own (loop takes, standalone) already gives a linear peak.
+   recordingRegion.update({nowSec:seconds,level:recorder instanceof HostRecorder?hostLevelToLinear(heard):heard});
   }catch{}finally{busy=false;}
  },1000/20);recordingRegionTimer?.unref?.();
 }

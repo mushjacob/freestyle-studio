@@ -4,8 +4,8 @@
  * playhead, drawing the microphone level as it arrives. After Stop it stays
  * ("saving") until Freestyle's saved clip replaces it.
  *
- * Levels come from CloudRecorder.inputLevel (the captured track's own peak, or the
- * uplink's WebRTC statistics); nothing is played locally.
+ * Levels are linear 0..1: CloudRecorder.inputLevel (the captured track's own peak, or the
+ * uplink's WebRTC statistics), or Freestyle's recorder through hostLevelToLinear. Nothing is played locally.
  */
 export const RECORDING_LEVEL_HZ=20;
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
