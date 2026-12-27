@@ -28,3 +28,10 @@ export class MicLevelMeter{
  take(){if(!this.heard)return null;const peak=this.peak;this.peak=0;return peak;}
  stop(){if(this.stopped)return;this.stopped=true;try{this.copy.stop();}catch{}try{Promise.resolve(this.reader.cancel()).catch(()=>{});}catch{}}
 }
+
+/** `host.recording.level()` as the linear amplitude the region draws: the host answers 0..1 on a dB scale
+ * (0 = -60 dBFS, 1 = -6 dBFS). Its 0 is silence; null (nothing heard yet) stays null. */
+export function hostLevelToLinear(level){
+ if(level===null||level===undefined||!Number.isFinite(Number(level)))return null;
+ const value=Math.min(1,Number(level));return value>0?10**((value*54-60)/20):0;
+}
