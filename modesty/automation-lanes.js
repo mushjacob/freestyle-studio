@@ -8,6 +8,7 @@
  * AutomationStore; Undo/Redo is the store's owned history.
  */
 import {CLIP_GAIN_TARGET,CURVES,copyPoints,displayMapping,evaluate,formatAutomationValue,lastIndexAt,normalizeEnvelopePoints,nudgePoints,pastePoints,pointKeys,selectedIndices,setCurve,snapTime,transformPoints,defaultEnvelopePoints} from './automation-model.js';
+import {pluginDisplayName} from './plugin-names.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
 const LANE_HEIGHT=64,MAX_VISIBLE_POINTS=1200;
@@ -53,15 +54,15 @@ export class AutomationLanesPanel{
   }
   fillAddMenu(){
     const select=this.root.querySelector('.automation-add'),plugins=this.listPlugins(this.clip)||[];
-    select.innerHTML=`<option value="">Choose a target…</option><option value="gain">Volume (clip gain)</option><option value="pan" disabled title="Freestyle automation targets clip gain and plugin parameters only">Pan — no automation target in Freestyle</option>${plugins.map(plugin=>`<option value="plugin:${plugin.index}">${esc(plugin.name||'Plugin')} parameter…</option>`).join('')}`;
+    select.innerHTML=`<option value="">Choose a target…</option><option value="gain">Volume (clip gain)</option><option value="pan" disabled title="Freestyle automation targets clip gain and plugin parameters only">Pan — no automation target in Freestyle</option>${plugins.map(plugin=>`<option value="plugin:${plugin.index}">${esc(pluginDisplayName(plugin,'Plugin'))} parameter…</option>`).join('')}`;
     select.onchange=()=>{const value=select.value;select.value='';if(value==='gain')this.createTarget({...CLIP_GAIN_TARGET},.25);else if(value.startsWith('plugin:'))this.pickParameter(plugins.find(plugin=>plugin.index===Number(value.slice(7))));};
   }
   async pickParameter(plugin){
-    const picker=this.root.querySelector('.automation-param-picker');picker.hidden=false;picker.innerHTML=`<span>Reading ${esc(plugin?.name||'plugin')} parameters…</span>`;
+    const picker=this.root.querySelector('.automation-param-picker');picker.hidden=false;picker.innerHTML=`<span>Reading ${esc(pluginDisplayName(plugin,'plugin'))} parameters…</span>`;
     try{
       const parameters=(await this.listParameters({clip:this.clip,plugin})).filter(parameter=>parameter.automatable!==false);
       const live=parameters.plugin||plugin;
-      picker.innerHTML=`<label>${esc(plugin.name||'Plugin')} <input type="search" class="automation-param-search" placeholder="Search parameters" aria-label="Search plugin parameters"></label><select class="automation-param-list" size="6" aria-label="Plugin parameter">${parameters.map((parameter,i)=>`<option value="${i}">${esc(parameter.name)}${parameter.unit?` (${esc(parameter.unit)})`:''}</option>`).join('')}</select><button type="button" class="automation-param-add">Automate</button><button type="button" class="automation-param-cancel">Cancel</button>`;
+      picker.innerHTML=`<label>${esc(pluginDisplayName(plugin,'Plugin'))} <input type="search" class="automation-param-search" placeholder="Search parameters" aria-label="Search plugin parameters"></label><select class="automation-param-list" size="6" aria-label="Plugin parameter">${parameters.map((parameter,i)=>`<option value="${i}">${esc(parameter.name)}${parameter.unit?` (${esc(parameter.unit)})`:''}</option>`).join('')}</select><button type="button" class="automation-param-add">Automate</button><button type="button" class="automation-param-cancel">Cancel</button>`;
       const list=picker.querySelector('.automation-param-list'),search=picker.querySelector('.automation-param-search');
       search.oninput=()=>{const q=search.value.toLowerCase();for(const option of list.options)option.hidden=!!q&&!option.textContent.toLowerCase().includes(q);};
       picker.querySelector('.automation-param-cancel').onclick=()=>{picker.hidden=true;picker.innerHTML='';};

@@ -616,7 +616,7 @@ export class CloudSession extends EventTarget {
     const metadata=saved._studioApi,rest=metadata&&typeof metadata==='object'&&!Array.isArray(metadata)&&metadata.projectId===projectId;
     if(metadata?.projectId!=null&&metadata.projectId!==projectId)throw new Error('The saved project metadata belongs to another project.');
     this.rawProject=saved;this.trackId=expectedTrackId=expectedTrackId||saved.clips?.find(clip=>clip?.id&&!clip.deleted&&!clip.isBacking&&clip.id!=='backing')?.id||saved.lanes?.find(lane=>lane?.id&&lane.id!=='backing')?.id||saved.lanes?.[0]?.id;
-    if(!this.trackId)throw new Error('This Freestyle project has no track. Create an audio lane in the cloud panel, then load it again.');
+    if(!this.trackId)throw Object.assign(new Error('This Freestyle project has no track. Create an audio lane in the cloud panel, then load it again.'),{code:'project_has_no_track'});
     if(rest){
       // get_project is already the adapter's complete, revisioned saved read.
       // Cold Mozart startup is not required to display/edit that persisted score.

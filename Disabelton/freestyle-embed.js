@@ -11,6 +11,7 @@
  * The engine session itself is loaded by the Default studio ; nothing here reloads it.
  */
 import {freestyleHost,hostFetch,VIEW_ID} from './freestyle-host-transport.js';
+import {FirstTrackWait,engineBusy} from './first-track.js';
 
 const noop=()=>{};
 export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=noop,onLoaded=noop,onStatus=noop,onError=noop,repaint=noop,log=noop}={}){
@@ -19,6 +20,7 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
  const session=engine.session,root=globalThis.document?.documentElement;
  let active=false,dirty=false,loading=null,wanted='';
  const state={get active(){return active;},get projectId(){return wanted;}};
+ const firstTrack=new FirstTrackWait({load:id=>{if(wanted===id)load(id);},isActive:()=>active,isBusy:()=>engineBusy(engine)});
 
  // Loops that cost CPU while hidden: the session's 50 ms tick and transport poll.
  const startTicking=session.startTicking.bind(session);
@@ -35,7 +37,7 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
   try{const response=await hostFetch('/api/workspace');const context=response.ok?await response.json():null;return context?.projectId===projectId&&typeof context.trackId==='string'?context.trackId:'';}catch{return '';}
  }
  function load(projectId){
-  if(wanted!==projectId)loading=null;
+  if(wanted!==projectId){loading=null;firstTrack.stop();}
   wanted=projectId;
   if(!projectId){onStatus({hint:'Open a project in Freestyle Studio to use Disabelton.',status:'No Freestyle project open',session:'NO PROJECT'});return Promise.resolve(null);}
   if(wanted===projectId&&loading)return loading;
@@ -52,10 +54,13 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
     log('embedded-load-retry',{reason:String(error?.message||error).slice(0,160)});
     await engine.load(projectId,'');
    }
-   if(wanted===projectId&&engine.projectId===projectId)onLoaded();
+   if(wanted===projectId&&engine.projectId===projectId){firstTrack.stop();onLoaded();}
    return engine.project;
   })();
-  loading=run;run.catch(error=>{if(wanted===projectId&&error?.name!=='AbortError')onError(error);}).finally(()=>{if(loading===run)loading=null;});
+  loading=run;run.catch(error=>{
+   if(wanted!==projectId||error?.name==='AbortError')return;
+   if(firstTrack.handles(projectId,error))onStatus({hint:'Waiting for the first track of this project…',status:'New project',session:'WAITING FOR A TRACK'});else onError(error);
+  }).finally(()=>{if(loading===run)loading=null;});
   return run;
  }
  function deactivate(){
@@ -67,14 +72,14 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
   try{if(taking||!keepRolling&&(engine.playing||engine.previewing||engine.playAttempt))Promise.resolve(pause()).catch(()=>{});}catch{}
   try{releaseInput();}catch{}try{engine.releaseNotes?.();}catch{}
   try{engine.monitor.silence?.();}catch{}
-  engine.monitor.suspended=true;pauseTicking();
+  engine.monitor.suspended=true;pauseTicking();firstTrack.pause();
   if(was)log('embedded-view',{active:false});
  }
  function activate(){
   if(active)return;active=true;if(root)root.dataset.vegetableActive='true';engine.monitor.suspended=false;
   log('embedded-view',{active:true});
   let hostProject='';try{hostProject=String(host.getProjectId()||'');}catch{}
-  if(hostProject!==wanted||hostProject&&engine.projectId!==hostProject&&!engine.loading){load(hostProject);return;}
+  if(hostProject!==wanted||hostProject&&(engine.projectId!==hostProject||firstTrack.waitsFor(hostProject))&&!engine.loading){load(hostProject);return;}
   if(session.project&&!session.closed&&session.tickingDeferred){session.tickingDeferred=false;startTicking();}
   if(!engine.ready||engine.loading){repaint();return;}
   // Peer health: reconnect a peer that dropped while hidden; otherwise just resample its stats.
@@ -95,7 +100,7 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
  const view=id=>String(id||'default')===VIEW_ID?activate():deactivate();
  const unsubscribe=[
   host.on('project',next=>{const id=String(next?.id||'');if(id!==wanted)load(id);}),
-  host.on('project-updated',()=>{if(!active)dirty=true;}),
+  host.on('project-updated',next=>{if(!firstTrack.changed(String(next?.id||''))&&!active)dirty=true;}),
   host.on('view',view),
  ];
  let initial='default';try{initial=host.getActiveView();}catch{}

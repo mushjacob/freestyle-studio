@@ -12,6 +12,7 @@
  * Unsupported Logic features (MIDI FX, Sends, Group, write automation modes,
  * audio Input selection) are drawn disabled with a tooltip saying why.
  */
+import {pluginDisplayName} from './plugin-names.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const LOGIC_FX_MIN_SLOTS=1;
 export const LOGIC_UNSUPPORTED=Object.freeze({
@@ -28,7 +29,7 @@ const pluginIndex=plugin=>Number.isInteger(plugin?.index)?plugin.index:Number.is
 export function logicPluginName(plugin){
  const type=String(plugin?.type_id??plugin?.typeId??plugin?.type??'');
  if(type==='native-eq')return 'Channel EQ';
- return String(plugin?.name||plugin?.label||type||'Plug-in');
+ return String(pluginDisplayName(plugin,'Plug-in'));
 }
 /**
  * Split a lane's chain into Logic's instrument slot and Audio FX inserts. Only a

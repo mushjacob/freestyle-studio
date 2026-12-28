@@ -245,7 +245,7 @@ export class CloudSession extends EventTarget {
     if(initial?.id===projectId&&!this.trackId&&!initial.lanes?.length&&!initial.clips?.length&&initial.role!=='viewer'){try{await this.call('execute_pro_action',{project_id:projectId,action:'create_empty_lane',arguments:{kind:'audio',label:'Audio 1'}});check();initial=body(await this.call('get_project',{project_id:projectId}));check();}catch(error){if(error?.name==='AbortError')throw error;}}
     if(initial?.id!==projectId)throw new Error('The initial canonical project belongs to another cloud context.');
     this.rawProject=initial;expectedTrackId=(this.trackId!=='backing'&&this.trackId) || initial.lanes?.find(lane=>lane?.id&&lane.id!=='backing')?.id || initial.clips?.find(clip=>clip?.id&&clip.id!=='backing')?.id || initial.lanes?.[0]?.id;this.trackId=expectedTrackId;
-    if(!this.trackId)throw new Error('This Freestyle project has no track. Create an audio lane in the cloud panel, then load it again.');
+    if(!this.trackId)throw Object.assign(new Error('This Freestyle project has no track. Create an audio lane in the cloud panel, then load it again.'),{code:'project_has_no_track'});
     const cancellation=new AbortController(),audioClockContext=this.clockContextTrackId({fallback:false});
     // The Freestyle Studio negotiates its silent receive/control peer concurrently with native
     // inventory. Expose only proven canonical membership, never a normalized

@@ -265,10 +265,12 @@ export function installLogicShell(api){
 
  // ── Track headers (Logic: number, icon, name, M S R I, volume, pan; click selects)
  const trackRow=element=>Number(element?.closest?.('.track-label[data-track]')?.dataset.track);
- function selectTrack(row){if(!Number.isInteger(row))return;state.selectedTrack=row;const laneId=api.laneId(row);if(laneId)api.selectMixerLane?.(laneId);paintTrackSelection();renderInspector();}
+ function selectTrack(row){if(!Number.isInteger(row))return;state.selectedTrack=row;const laneId=api.laneId(row);if(laneId)api.selectMixerLane?.(laneId);paintTrackSelection();renderInspector();api.trackSelected?.(row);}
  // Logic selects a track on mouse-down: one capture-phase listener reads the row from the pressed header,
  // so the selection is in place before any later handler, render or key command (⌘D, ⌘⌫) runs.
  on($('#track-lanes'),'pointerdown',event=>{const label=event.target?.closest?.('.track-label[data-track]');if(!label||event.button!==0||!label.classList.contains('logic-track-header')||label.classList.contains('logic-track-empty')||event.target.closest('button,input,.logic-knob'))return;selectTrack(Number(label.dataset.track));},true);
+ // A press on a track's lane selects that track too (the timeline's own handlers still run).
+ on($('#track-lanes'),'pointerdown',event=>{const lane=event.target?.matches?.('.lane-grid[data-track]')?event.target:null;if(!lane||event.button!==0)return;const row=Number(lane.dataset.track);if(row!==state.selectedTrack&&api.laneId(row))selectTrack(row);},true);
  function paintTrackSelection(){for(const label of $$('#track-lanes .track-label[data-track]')){const selected=Number(label.dataset.track)===state.selectedTrack;label.classList.toggle('logic-track-selected',selected);label.closest('.track-lane')?.classList.toggle('logic-track-selected',selected);}}
  function mixerValues(row){
   let mixer=null;try{mixer=api.trackMixerRow(row);}catch{}

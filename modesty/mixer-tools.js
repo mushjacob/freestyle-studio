@@ -2,6 +2,7 @@ import {NativeEqEditor,isNativeEqPlugin} from './plugin-editor-native-eq.js';
 import {isInstanceMismatch} from './plugin-editor-http.js';
 import {isParameterConflict,parameterGuard,mixKey,MIX_CHANGED_NOTICE} from './mix-sync.js';
 import {bridgeFetch} from './freestyle-host-transport.js';
+import {pluginDisplayName} from './plugin-names.js';
 /** Cloud mixer controls. No local audio processing. */
 // Freestyle's native plug-in catalog (the live list comes from the plugins API).
 export const NATIVE_PLUGIN_CATALOG = Object.freeze([
@@ -147,7 +148,7 @@ async function defaultCall(name,args){
   return unpackMixerResult(data);
 }
 export function normalizeLoadedPlugins(value){
-  return list(value).map(plugin=>({...plugin,index:Number.isInteger(plugin.index)?plugin.index:Number.isInteger(plugin.plugin_index)?plugin.plugin_index:null,name:plugin.name||plugin.label||plugin.plugin_name||plugin.type_id||'Cloud plugin',bypassed:plugin.bypassed===true})).sort((a,b)=>(a.index??Infinity)-(b.index??Infinity));
+  return list(value).map(plugin=>({...plugin,index:Number.isInteger(plugin.index)?plugin.index:Number.isInteger(plugin.plugin_index)?plugin.plugin_index:null,name:pluginDisplayName(plugin),bypassed:plugin.bypassed===true})).sort((a,b)=>(a.index??Infinity)-(b.index??Infinity));
 }
 export function normalizePluginParameters(raw){
   const snapshot=raw?.snapshot||raw?.state||raw?.plugin||raw||{};
@@ -170,7 +171,7 @@ export function pluginCatalog(state={}){
   const tracks=list(state.tracks?.tracks||state.tracks),buses=list(state.buses?.buses||state.buses);
   for(const plugin of [...tracks,...buses].flatMap(item=>list(item.plugins))){
     const path=plugin.path||plugin.plugin_path;if(typeof path!=='string'||!path)continue;
-    entries.set(path,{...entries.get(path),path,name:plugin.name||plugin.label||entries.get(path)?.name||'Loaded cloud plugin',category:entries.get(path)?.category||'Loaded in this session',availability:'loaded',kind:entries.get(path)?.kind||'plugin',hostGated:false});
+    entries.set(path,{...entries.get(path),path,name:pluginDisplayName(plugin,'')||entries.get(path)?.name||'Loaded cloud plugin',category:entries.get(path)?.category||'Loaded in this session',availability:'loaded',kind:entries.get(path)?.kind||'plugin',hostGated:false});
   }
   return [...entries.values()].sort((a,b)=>(a.availability==='loaded'?0:1)-(b.availability==='loaded'?0:1)||a.name.localeCompare(b.name));
 }
@@ -555,7 +556,7 @@ export async function openMixerTools(options){
       if(controller.target.kind!=='lane'){content.innerHTML='<p class="mix-empty">Choose a lane to browse and apply complete chain presets.</p>';return;}
       content.innerHTML='<h3>Chain presets</h3><p class="mix-note">Applying a preset replaces the selected lane’s processing chain.</p><div class="mix-preset-list">Loading your cloud preset library…</div><div class="mix-preset-preview"></div>';
       const sources=controller.targets().filter(item=>item.kind==='lane'&&item.id!==controller.target.id&&!['instrument','pattern','midi','bus'].includes(String(item.raw?.kind??item.raw?.type??'').toLowerCase()));if(sources.length){const copy=document.createElement('div');copy.className='mix-copy-chain';copy.innerHTML=`<label>Copy effects from <select aria-label="Effect chain source">${sources.map(item=>`<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')}</select></label><button>Replace this lane’s effect chain</button>`;content.prepend(copy);copy.querySelector('button').onclick=()=>run(()=>controller.copyChain(copy.querySelector('select').value));}
-      try{const presets=await controller.chainPresets();if(generation!==viewGeneration||!dialog.isConnected)return;const container=content.querySelector('.mix-preset-list');container.innerHTML=presets.map(preset=>`<button data-preset="${esc(preset.id)}"><span>${esc(preset.name)}</span><small>${esc(preset.chainKind||'Chain')}</small></button>`).join('')||'<p class="mix-empty">No chain presets returned.</p>';for(const button of container.querySelectorAll('[data-preset]'))button.onclick=async()=>{const preview=content.querySelector('.mix-preset-preview');preview.textContent='Reading the selected preset…';try{const result=await controller.inspectPreset(button.dataset.preset);if(generation!==viewGeneration)return;preview.innerHTML=`<strong>${esc(result.preset?.name||button.textContent)}</strong><p>${list(result.chain?.plugins).map(plugin=>esc(plugin.name||plugin.label||plugin.type||'Plugin')).join(' → ')||'Cloud processing chain'}</p><button class="primary mix-apply-preset">Apply to ${esc(controller.targetInfo?.name)}</button>`;preview.querySelector('button').onclick=()=>run(()=>controller.applyPreset(button.dataset.preset));}catch(error){preview.textContent=error.message;}};
+      try{const presets=await controller.chainPresets();if(generation!==viewGeneration||!dialog.isConnected)return;const container=content.querySelector('.mix-preset-list');container.innerHTML=presets.map(preset=>`<button data-preset="${esc(preset.id)}"><span>${esc(preset.name)}</span><small>${esc(preset.chainKind||'Chain')}</small></button>`).join('')||'<p class="mix-empty">No chain presets returned.</p>';for(const button of container.querySelectorAll('[data-preset]'))button.onclick=async()=>{const preview=content.querySelector('.mix-preset-preview');preview.textContent='Reading the selected preset…';try{const result=await controller.inspectPreset(button.dataset.preset);if(generation!==viewGeneration)return;preview.innerHTML=`<strong>${esc(result.preset?.name||button.textContent)}</strong><p>${list(result.chain?.plugins).map(plugin=>esc(pluginDisplayName(plugin,'Plugin'))).join(' → ')||'Cloud processing chain'}</p><button class="primary mix-apply-preset">Apply to ${esc(controller.targetInfo?.name)}</button>`;preview.querySelector('button').onclick=()=>run(()=>controller.applyPreset(button.dataset.preset));}catch(error){preview.textContent=error.message;}};
       }catch(error){if(generation===viewGeneration)content.querySelector('.mix-preset-list').textContent=error.message;}return;
     }
     const plugin=controller.plugins.find(item=>item.index===controller.selectedIndex);

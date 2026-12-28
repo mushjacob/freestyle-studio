@@ -15,6 +15,7 @@ import {isInstanceMismatch} from './plugin-editor-http.js';
 import {isParameterConflict,parameterGuard} from './mix-sync.js';
 import {NativeEqEditor,isNativeEqPlugin} from './plugin-editor-native-eq.js';
 import {normalizePluginParameters,unpackMixerResult} from './mixer-tools.js';
+import {pluginDisplayName} from './plugin-names.js';
 import {bridgeFetch,viewHidden,viewActivity} from './freestyle-host-transport.js';
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -26,7 +27,7 @@ const typeOf=plugin=>String(plugin?.type_id??plugin?.typeId??plugin?.type??'').t
 /** Editor target from a channel/lane plugin row (runtime `instance_id`/`type_id` or persisted `pluginKey`/`type`). */
 export function editorTargetFromPlugin(plugin,{laneId,index}={}){
   const pluginIndex=Number.isInteger(plugin?.index)?plugin.index:Number.isInteger(plugin?.plugin_index)?plugin.plugin_index:Number.isInteger(plugin?.position)?plugin.position:index;
-  return{laneId:String(laneId||''),pluginIndex:Number.isInteger(pluginIndex)?pluginIndex:null,instanceId:instanceOf(plugin),type:typeOf(plugin),name:String(plugin?.name||plugin?.label||typeOf(plugin)||'Plug-in')};
+  return{laneId:String(laneId||''),pluginIndex:Number.isInteger(pluginIndex)?pluginIndex:null,instanceId:instanceOf(plugin),type:typeOf(plugin),name:String(pluginDisplayName(plugin,'Plug-in'))};
 }
 /** Show the engine's text while it still describes the value, else a percentage. */
 export function parameterText(parameter,value=parameter?.normalized){const numeric=Math.max(0,Math.min(1,Number(value)||0));return Math.abs(numeric-Number(parameter?.normalized))<5e-4&&parameter?.display?String(parameter.display):`${Math.round(numeric*1000)/10}%`;}
