@@ -184,7 +184,7 @@ engine.monitor.addEventListener('meters',animate);engine.session.addEventListene
 const scopeContext=$('#scope').getContext('2d');scopeContext.strokeStyle='#9daf9c';scopeContext.beginPath();scopeContext.moveTo(0,17);scopeContext.lineTo(160,17);scopeContext.stroke();
 $('#browser-wave').innerHTML='<path d="M0 26H180" stroke="currentColor" opacity=".25"/><text x="0" y="17" fill="currentColor" font-size="8" letter-spacing="2">FREESTYLE LIBRARY</text>';
 function applyProjectUi(next){project=next;selectedChannel=presentationChannelId(project,selectedChannel);renderAll();animate();completeProjectUi();}
-function completeProjectUi(){const projectId=project.cloud?.projectId||project.id;if(engine.loading&&project.cloud?.provisional&&engine.canonicalReadable?.(projectId))audacityUi?.refreshCloudCapabilities().catch(fail);const afterLoad=()=>{if((project.cloud?.projectId||project.id)!==projectId)return;audacityUi?.refreshCloudCapabilities().catch(fail);if(audacityUi?.importView.hasPending())queueMicrotask(()=>audacityUi.importView.resumePending().catch(fail));};if(engine.loading)engine.loadQueue?.then(afterLoad).catch(fail);else afterLoad();}
+function completeProjectUi(){const projectId=project.cloud?.projectId||project.id;if(engine.loading&&project.cloud?.provisional&&engine.canonicalReadable?.(projectId))audacityUi?.refreshCloudCapabilities().catch(fail);const afterLoad=()=>{if((project.cloud?.projectId||project.id)!==projectId)return;audacityUi?.refreshCloudCapabilities().catch(fail);if(audacityUi?.importView.hasPending())queueMicrotask(()=>audacityUi.importView.resumePending().catch(fail));};if(engine.loading)engine.loadQueue?.then(afterLoad,()=>{/* reported where the load was started */}).catch(fail);else afterLoad();}
 engine.onProject=next=>{if(windows.dragging){queuedProject=next;return;}applyProjectUi(next);};
 engine.onError=fail;engine.monitor.addEventListener('warning',e=>toast(e.detail.message));engine.monitor.attachLifecycle?.();engine.monitor.addEventListener('state',e=>{$('#session-status').textContent=e.detail.state==='connected'?'CLOUD AUDIO LIVE':e.detail.state==='error'?'CLOUD AUDIO BLOCKED':'CLOUD ENGINE';});engine.onStatus=message=>{$('#status-message').textContent=message;};
 // Modesty stays Audacity-simple: no piano roll, pattern builder or automation-lanes panel is mounted.
@@ -211,8 +211,14 @@ renderAll();animate();
 // contract is fetched in parallel), follow project switches, and go silent while another Studio view is active.
 function noHostProject(){engine.monitor.stop();engine.stopRealtime();$('#project-title').textContent='No project open';$('#hint').textContent='Open a project in Freestyle Studio to edit it in Modesty.';toast('Open a project in Freestyle Studio to edit it in Modesty.');}
 const firstTrack=new FirstTrackWait({load:id=>{if(id===hostProjectId())openHostProject(id);},isActive:()=>studioViewActive(),isBusy:()=>engineBusy(engine)||recording});
-function openHostProject(id){setCloudPanelProject(id);if(id!==firstTrack.projectId)firstTrack.stop();if(!id){noHostProject();return;}
- if(id!==engine.projectId||!engine.ready&&!engine.loading)engine.load(id).then(()=>firstTrack.stop(),error=>{if(id===hostProjectId()&&firstTrack.handles(id,error))$('#hint').textContent='Waiting for the first track of this project…';else fail(error);});}
+let opening=null;/* the running load: {id} */
+function openHostProject(id){
+ setCloudPanelProject(id);if(id!==firstTrack.projectId)firstTrack.stop();if(!id){opening=null;noHostProject();return;}
+ // One load per project: a second one would cancel the first. Another project always replaces it.
+ if(opening?opening.id===id:id===engine.projectId&&(engine.ready||engine.loading))return;
+ const mine=opening={id},settle=done=>result=>{if(opening!==mine)return;opening=null;done(result);};
+ engine.load(id).then(settle(()=>{if(firstTrack.waitsFor(id))$('#hint').textContent='';firstTrack.stop();}),settle(error=>{if(id===hostProjectId()&&firstTrack.handles(id,error))$('#hint').textContent='Waiting for the first track of this project…';else fail(error);})).catch(fail);
+}
 let hostRefreshTimer=null,hostChangedWhileHidden=false;
 function refreshFromHost(){clearTimeout(hostRefreshTimer);hostRefreshTimer=setTimeout(()=>{hostRefreshTimer=null;if(engine.ready&&!engine.loading&&!engine.interacting&&studioViewActive())engine.refresh().catch(fail);},250);}
 function suspendView(){
@@ -228,7 +234,9 @@ function suspendView(){
 function resumeView(){
  // Active again: resume at once, re-check the peer, and pick up what changed in the other view.
  engine.realtime?.subscribeClock?.(true);syncPlayButton(engine.playing);
- if(!engine.ready||engine.loading){const id=hostProjectId();if(id&&(id!==engine.projectId||firstTrack.waitsFor(id)&&!engine.loading))openHostProject(id);return;}
+ // The host may have moved to another project meanwhile: a load that failed while hidden leaves the previous one open here.
+ const id=hostProjectId();if(id&&id!==(opening?.id??engine.projectId)){openHostProject(id);return;}
+ if(!engine.ready||engine.loading)return;
  engine.session.startTicking?.();
  // Playback may have started or stopped in another view: read the engine clock now, not on the next poll.
  Promise.resolve(engine.session.refreshTransportClock?.()).then(()=>syncPlayButton(engine.playing),()=>{});

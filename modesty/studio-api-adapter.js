@@ -640,6 +640,9 @@ export class StudioApiAdapter {
 
   static etagOf(response) { const value = headerOf(response?.headers || {}, 'etag'); return value == null ? null : String(value); }
 
+  /** The project's own tag is "<revision>.<suffix>", its lists carry "<revision>": only the revision part says whether they belong together. */
+  static sameRevision(a, b) { const revision = tag => tag.replace(/^W\/|"/g, '').split('.')[0]; return revision(a) === revision(b); }
+
   async pages(operationId, args, expectedEtag = null, ctx = {}) {
     const rows = [], seen = new Set();
     let cursor = args.cursor ?? null;
@@ -651,7 +654,7 @@ export class StudioApiAdapter {
       if (cursor) pageArgs.cursor = cursor;
       const response = await this.execute(this.request(operationId, pageArgs), ctx);
       const current = StudioApiAdapter.etagOf(response);
-      if (expectedEtag != null && current != null && current !== expectedEtag) throw new StudioOperationError('studio_revision_changed', 'The project changed while its pages were read. Refresh it before editing.', 412);
+      if (expectedEtag != null && current != null && !StudioApiAdapter.sameRevision(current, expectedEtag)) throw new StudioOperationError('studio_revision_changed', 'The project changed while its pages were read. Refresh it before editing.', 412);
       expectedEtag = expectedEtag || current;
       const data = response.data;
       if (!isObject(data) || !Array.isArray(data.data) || !isObject(data.pagination)) throw new StudioOperationError('studio_incomplete_page', 'Studio returned no complete resource page.', 502);
