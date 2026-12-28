@@ -620,6 +620,13 @@ class StudioApiAdapter:
     def _etag(response):
         return next((str(value) for key, value in (response.headers or {}).items() if key.lower() == "etag"), None)
 
+    @staticmethod
+    def _same_revision(a, b):
+        """The project's own tag is "<revision>.<suffix>", its lists carry "<revision>"; a compressed answer adds "-gzip" or alike."""
+        def revision(tag):
+            return re.sub(r"-(?:gzip|br|zstd|deflate)$", "", re.sub(r'^W/|"', "", tag)).split(".")[0]
+        return revision(a) == revision(b)
+
     def _pages(self, operation_id, args, expected_etag=None):
         rows, cursor, seen = [], args.get("cursor"), set()
         limit_schema = next((_schema(self.spec, parameter.get("schema", {})) for parameter in self.operations[operation_id][2].get("parameters", []) if parameter.get("in") == "query" and parameter.get("name") == "limit"), {})
@@ -630,7 +637,7 @@ class StudioApiAdapter:
                 page_args["cursor"] = cursor
             response = self._execute(self._request(operation_id, page_args))
             current = self._etag(response)
-            if expected_etag is not None and current is not None and current != expected_etag:
+            if expected_etag is not None and current is not None and not self._same_revision(current, expected_etag):
                 raise StudioOperationError("studio_revision_changed", "The project changed while its pages were read. Refresh it before editing.", 412)
             expected_etag = expected_etag or current
             data = response.data
