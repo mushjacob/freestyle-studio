@@ -14,7 +14,6 @@
 import {StudioApiClient,STUDIO_API_OPERATIONS} from './studio-api-client.js';
 import {adoptStudioWrite} from './studio-api-bridge.js';
 import {hostFetch} from './freestyle-host-transport.js';
-import {retunedEvents} from './channel-settings.js';
 
 export const CHANNEL_OPERATIONS=Object.freeze(['addPatternChannel','updatePatternChannel','deletePatternChannel','assignPatternChannelToNewTrack']);
 const clone=value=>value==null?value:structuredClone(value);
@@ -140,12 +139,11 @@ export class PatternChannelOps{
   * @param read async () => void: canonical re-read adopted by the engine/UI
   * @param revision () => current saved timelineRevision (after read)
   * @param savedSources (patternId) => saved sources[] of that pattern, or null
-  * @param savedScore (patternId) => the saved {sources, events} of that pattern, or null
   * @param history engine.patternHistory (beginExternalStep/finishExternalStep/failExternalStep)
   * @param flush async () => void: queued local edits saved before this step
   */
- constructor({client=new StudioApiClient(),getScope,read,adopt=null,revision,savedSources,savedScore=()=>null,history,flush=async()=>{},onChange=()=>{}}={}){
-  Object.assign(this,{client,getScope,read,adopt,revision,savedSources,savedScore,history,flush,onChange});this.busy=false;this.last=null;this.receipts=[];
+ constructor({client=new StudioApiClient(),getScope,read,adopt=null,revision,savedSources,history,flush=async()=>{},onChange=()=>{}}={}){
+  Object.assign(this,{client,getScope,read,adopt,revision,savedSources,history,flush,onChange});this.busy=false;this.last=null;this.receipts=[];
  }
  assertScope(scope){if(JSON.stringify(scope)!==JSON.stringify(this.getScope()))throw Object.assign(new Error('The project changed during this Channel Rack edit.'),{name:'AbortError',code:'pattern_channel_scope_changed'});}
  channel(patternId,channelId){const sources=this.savedSources(patternId);if(!Array.isArray(sources))throw notApplied('Reload the saved pattern before editing its channels.');return sources.find(source=>source?.id===channelId)??null;}
@@ -169,7 +167,7 @@ export class PatternChannelOps{
   * write of the step was a pattern-only channel write; otherwise one read. */
  async settle(){
   const receipts=this.receipts;this.receipts=[];const last=receipts.at(-1);
-  if(typeof this.adopt==='function'&&receipts.length&&receipts.every(item=>['updatePattern','updatePatternChannel','addPatternChannel','deletePatternChannel'].includes(item.operationId))&&this.adopt(last.data)===true)return'adopted';
+  if(typeof this.adopt==='function'&&receipts.length&&receipts.every(item=>['updatePatternChannel','addPatternChannel','deletePatternChannel'].includes(item.operationId))&&this.adopt(last.data)===true)return'adopted';
   await this.read();return'read';
  }
  async guarded412(scope,run){
@@ -207,13 +205,6 @@ export class PatternChannelOps{
  }
  sendRequest(request,scope,options){return this.send(request.operationId,request.path,request.body,scope,options);}
 
- /** Before a change of the pitch or root note: the channel's hits rewritten to follow it, when any has to be. Returns the
-  * revision the channel change goes on top of. */
- async retune(patternId,channelId,fields,scope){
-  const source='rootPitch'in fields||'sampler'in fields?this.savedScore(patternId)?.sources.find(item=>String(item?.id)===String(channelId)):null;if(!source)return undefined;
-  const score=this.savedScore(patternId),events=retunedEvents(score.events,channelId,source,{...source,...fields});if(!events)return undefined;
-  return(await this.send('updatePattern',{pattern_id:patternId},{pattern:{sources:clone(score.sources),events}},scope)).timelineRevision;
- }
  /** Merge fields into one channel (and/or move it). Undo PATCHes the before-values back. */
  update(patternId,channelId,fields,{label='Channel settings',position}={}){
   if(!id(patternId)||!id(channelId)||!record(fields))throw fail('Choose one saved channel to edit.');
@@ -223,11 +214,11 @@ export class PatternChannelOps{
    forward:async scope=>{
     const current=this.channel(patternId,channelId);if(!current)throw notApplied('That channel is no longer in the saved pattern.');
     if(same(values(current),values(fields))&&(position===undefined||this.position(patternId,channelId)===position))return{unchanged:true};
-    const data=await this.sendRequest({...target,body},scope,{revision:await this.retune(patternId,channelId,fields,scope)});
+    const data=await this.sendRequest({...target,body},scope);
     return{patternId,channelId,after:values(data.channel??fields),undoRequest:this.undoRequest(data.undo,'update',target,scope),redoRequest:{...target,body}};
    },
-   undo:async(state,scope)=>{const current=this.channel(patternId,channelId);if(!current||!same(values(current),state.after))throw notApplied(`${label} was not undone: the channel changed elsewhere.`);const data=await this.sendRequest(state.undoRequest,scope,{revision:await this.retune(patternId,channelId,state.undoRequest.body?.channel??{},scope)});state.redoRequest=this.undoRequest(data.undo,'update',target,scope);return{channelId};},
-   redo:async(state,scope)=>{const current=this.channel(patternId,channelId),before=Object.fromEntries(keys.map(key=>[key,state.undoRequest.body?.channel?.[key]??null]));if(!current||!same(values(current),before))throw notApplied(`${label} was not redone: the channel changed elsewhere.`);const data=await this.sendRequest(state.redoRequest,scope,{revision:await this.retune(patternId,channelId,state.redoRequest.body?.channel??{},scope)});state.undoRequest=this.undoRequest(data.undo,'update',target,scope);state.after=values(data.channel??state.after);return{channelId};}});
+   undo:async(state,scope)=>{const current=this.channel(patternId,channelId);if(!current||!same(values(current),state.after))throw notApplied(`${label} was not undone: the channel changed elsewhere.`);const data=await this.sendRequest(state.undoRequest,scope);state.redoRequest=this.undoRequest(data.undo,'update',target,scope);return{channelId};},
+   redo:async(state,scope)=>{const current=this.channel(patternId,channelId),before=Object.fromEntries(keys.map(key=>[key,state.undoRequest.body?.channel?.[key]??null]));if(!current||!same(values(current),before))throw notApplied(`${label} was not redone: the channel changed elsewhere.`);const data=await this.sendRequest(state.redoRequest,scope);state.undoRequest=this.undoRequest(data.undo,'update',target,scope);state.after=values(data.channel??state.after);return{channelId};}});
  }
 
  /** FL Insert above/below: a new channel at `position` (0-based). Undo deletes it; Redo restores the same id. */

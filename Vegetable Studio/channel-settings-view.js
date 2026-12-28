@@ -4,7 +4,7 @@
  * laid over the saved channel (`pending`) and sent through the injected `update(channel, fields, label)`, one Undo step per
  * gesture, one request at a time; the newest value of a control replaces an unsent older one. `sync()` repaints from the
  * project, so edits made elsewhere (rack, menu, undo, another editor) show up here. */
-import {ENGINE_CONTROLS,NEEDS_ENGINE,MAX_RELEASE_SEC,SAMPLE_PLAYBACK_MODES,STEP_LABELS,VOLUME,fieldsFor,gridStep,knobArc,knobPoint,pitchOf,pitchText,playbackModeLabel,rangeFromTurns,rangeTurns,releaseApplies,rootNoteName,sampleFile,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
+import {ENGINE_CONTROLS,NEEDS_ENGINE,MAX_RELEASE_SEC,SAMPLE_PLAYBACK_MODES,STEP_LABELS,VOLUME,fieldsFor,gridStep,knobArc,knobPoint,pitchText,playbackModeLabel,rangeFromTurns,rangeTurns,releaseApplies,rootNoteName,sampleFile,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
@@ -37,7 +37,7 @@ const number=(name,label,style)=>`<button type="button" class="sw-number" role="
 const FIXED='Freestyle chooses this for every sample';
 const samplerPage=()=>`<div class="sw-page" data-page="smp">
  ${panel(12,78,268,35)}${text('File',20,95,'strong')}<span class="sw-file" style="left:45px;top:95px"></span>
- <button type="button" class="sw-button" data-action="load" aria-label="Load a sample from your computer" title="Load a sample from your computer" style="${box(204,84,31,22)}">${icon('folder')}</button><button type="button" class="sw-button" data-action="project" aria-label="Choose a sample of this project" title="Choose a sample of this project" style="${box(236,84,18,22)}">${icon('tree')}</button><button type="button" class="sw-button" data-action="whole" aria-label="Clear the sample settings" title="Clear the sample settings: whole sample, original pitch" style="${box(255,84,18,22)}">${icon('cross',14)}</button>
+ <button type="button" class="sw-button" data-action="load" aria-label="Load a sample from your computer" title="Load a sample from your computer" style="${box(204,84,31,22)}">${icon('folder')}</button><button type="button" class="sw-button" data-action="project" aria-label="Choose a sample of this project" title="Choose a sample of this project" style="${box(236,84,18,22)}">${icon('tree')}</button><button type="button" class="sw-button" data-action="whole" aria-label="Clear the sample settings" title="Clear the sample settings: use the whole sample" style="${box(255,84,18,22)}">${icon('cross',14)}</button>
  ${panel(12,120,268,111,'Content',46)}${fixedLed('Keep on disk',25,157,{why:FIXED})}${fixedLed('Resample',25,177,{on:true,why:FIXED})}${fixedLed('Load regions',153,157,{on:true,dim:true,why:FIXED})}${fixedLed('Load slice markers',153,177,{dim:true,why:FIXED})}
  ${text('Declicking mode',21,208,'strong')}${select('declick','Declicking mode',123,197,147)}
  ${panel(288,78,268,76,'Time stretching',83)}${knob('stretch.pitchCents',312,120,32,'amber','Pitch',142)}${knob('stretch.multiplier',356,120,32,'amber','Mul',142)}${knob('stretch.timeSec',392,120,32,'amber','Time',142)}${text('Mode',415,111,'strong')}${select('stretch.mode','Stretching mode',455,100,94)}
@@ -112,8 +112,7 @@ export class ChannelSettingsView{
   const model=this.model(),editable=this.editable(),source=this.channel()?.cloudSource,engine=this.engine();if(!model)return null;
   if(name==='volume')return{turn:VOLUME.turn(model.volume),origin:0,rest:VOLUME.turn(1),label:'Channel volume',text:VOLUME.text(model.volume),ready:editable,change:turn=>['volume',VOLUME.at(turn)],step:.01};
   if(name==='pitch'){
-   if(engine.has('pitchCents')){const cents=samplerValue(source,'pitchCents'),span=this.pitchRange(model)*100;return{turn:clamp(.5+cents/span/2,0,1),origin:.5,rest:.5,label:'Channel pitch',text:ENGINE_CONTROLS.pitchCents.text(cents),ready:editable,change:turn=>['pitchCents',Math.round((turn-.5)*2*span)],step:10/span/2};}
-   const span=this.pitchRange(model);return{turn:.5+model.pitch/span/2,origin:.5,rest:.5,label:'Channel pitch',text:pitchText(model.pitch),ready:editable,change:turn=>['pitch',Math.round((turn-.5)*2*span)],step:1/span/2};
+   const span=this.pitchRange(model),ready=engine.has('pitch');return{turn:clamp(.5+model.pitch/span/2,0,1),origin:.5,rest:.5,label:'Channel pitch',text:pitchText(model.pitch),ready:editable&&ready,why:ready?'':NEEDS_ENGINE,change:turn=>['pitch',Number(((turn-.5)*2*span).toFixed(2))],step:1/span/2};
   }
   if(name==='smpStart'||name==='length'){
    const turns=rangeTurns(model.range),start=name==='smpStart';
@@ -137,7 +136,7 @@ export class ChannelSettingsView{
  }
  numberState(name){
   const model=this.model(),editable=this.editable();if(!model)return null;
-  if(name==='range'){const value=this.pitchRange(model);return{text:String(value),ready:editable,label:`${value} semitones up and down`,step:delta=>{this.ranges.set(this.channelId,clamp(value+delta,Math.max(1,Math.abs(model.pitch)),MAX_PITCH_RANGE));return null;}};}
+  if(name==='range'){const value=this.pitchRange(model);const ready=this.engine().has('pitch');return{text:String(value),ready:editable&&ready,why:ready?'':NEEDS_ENGINE,label:`${value} semitones up and down`,step:delta=>{this.ranges.set(this.channelId,clamp(value+delta,Math.max(1,Math.abs(model.pitch)),MAX_PITCH_RANGE));return null;}};}
   if(name==='cutGroup'){const value=model.cutGroup??0;return{text:value?String(value):'-',ready:editable,label:value?`Cut group ${value}`:'No cut group',step:delta=>['cutGroup',clamp(value+delta,0,64)||null]};}
   const lanes=[null,...this.deps.lanes().map(lane=>lane.id)],index=Math.max(0,lanes.indexOf(model.outputLaneId)),shown=this.deps.mixerNumber?.(this.channel())??'-',lane=this.deps.lanes().find(item=>item.id===model.outputLaneId);
   return{text:shown,ready:editable,label:lane?`Mixer track: ${lane.name||'Track'}`:'Mixer track of the pattern clip',step:delta=>{const next=clamp(index+delta,0,lanes.length-1);return next===index?null:['outputLaneId',lanes[next]];},items:()=>lanes.map(id=>({label:id===null?'Pattern clip’s track':this.deps.lanes().find(item=>item.id===id)?.name||'Track',checked:id===lanes[index],run:()=>this.save('outputLaneId',id)}))};
@@ -190,7 +189,7 @@ export class ChannelSettingsView{
   on('[data-action="load"]','click',()=>this.$('.sw-upload').click());
   on('.sw-upload','change',event=>{const file=event.target.files?.[0];event.target.value='';this.loadFile(file);});
   on('[data-action="project"]','click',event=>{const channel=this.deps.getChannel(this.channelId),samples=channel?this.deps.samples(channel):[];this.openMenu(event.currentTarget,samples.length?samples.map(sample=>({label:sample.name,run:()=>this.deps.useSample(channel,sample)})):[{label:'No other samples in this project',disabled:true}]);});
-  on('[data-action="whole"]','click',()=>this.save('whole',null,{sampleRange:null,...pitchOf(this.channel()?.cloudSource)?this.fields('pitch',0):{}}));
+  on('[data-action="whole"]','click',()=>this.save('whole',null,{sampleRange:null,...this.engine().has('pitch')?this.fields('pitch',0):{}}));
   on('.sw-name','change',event=>this.save('name',event.target.value));on('.sw-name','keydown',event=>{if(event.key==='Enter')event.target.blur();});
   on('.sw-color','change',event=>this.save('color',event.target.value));
   const wave=this.$('.sw-wave');wave.addEventListener('pointerdown',event=>{if(event.button===0)this.play();});wave.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();this.play();}});

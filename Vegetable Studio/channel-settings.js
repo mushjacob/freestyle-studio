@@ -4,8 +4,6 @@
  * the channel PATCH already accepts (name, color, volume, outputLaneId).
  * Settings the engine does not play yet are in ENGINE_CONTROLS. */
 import {flNoteName} from './fl-note-name.js';
-import {clampRootPitch,ownNote,pitchOf} from './step-piano.js';
-export {clampRootPitch,ownNote,pitchOf,playbackRate} from './step-piano.js';
 
 export const NEEDS_ENGINE='Freestyle’s sampler does not play this setting yet';
 export const MIN_RANGE_SEC=.01;
@@ -34,6 +32,7 @@ export const isKnownPlaybackMode=mode=>SAMPLE_PLAYBACK_MODES.some(item=>item.val
 export const releaseApplies=mode=>!['one-shot','loop'].includes(normalizePlaybackMode(mode));
 
 /** Root note: an integer MIDI note 0..127 (default 60); FL names 60 as C5. */
+export function clampRootPitch(value,fallback=60){const n=Number(value??NaN);return Number.isFinite(n)?clamp(Math.round(n),0,127):fallback;}
 export function rootNoteName(pitch){return flNoteName(clampRootPitch(pitch));}
 
 /** Release time (seconds), 0..2. */
@@ -73,8 +72,7 @@ export function fieldsFor(control,value,{full=null,source=null}={}){
   case'volume':return finite(value)&&value>=0&&value<=2?{volume:value}:null;
   case'outputLaneId':return value===null||(typeof value==='string'&&value&&value.length<=64)?{outputLaneId:value}:null;
   case'range':{const field=sampleRangeField(value);return value&&finite(value.fullSec)?{sampleRange:field}:null;}
-  case'rootPitch':{const n=Number(value);return!Number.isInteger(n)||n<0||n>127?null:pitchOf(source)?tuneFields(source,{note:n}):{rootPitch:n};}
-  case'pitch':return Number.isInteger(value)&&Math.abs(value)<=127?tuneFields(source,{pitch:value}):null;
+  case'rootPitch':{const n=Number(value);return Number.isInteger(n)&&n>=0&&n<=127?{rootPitch:n}:null;}
   case'muted':return typeof value==='boolean'?{muted:value}:null;
   case'cutGroup':return value===null||Number.isInteger(value)&&value>0&&value<=64?{cutGroup:value}:null;
   case'samplePlaybackMode':return isKnownPlaybackMode(value)?{samplePlaybackMode:normalizePlaybackMode(value)}:null;
@@ -83,15 +81,15 @@ export function fieldsFor(control,value,{full=null,source=null}={}){
  }
 }
 /** History step label per control (one undo step each). */
-export const STEP_LABELS=Object.freeze({name:'Rename channel',color:'Change color',volume:'Channel volume',outputLaneId:'Route to mixer track',range:'Sample start/end',rootPitch:'Root note',pitch:'Channel pitch',samplePlaybackMode:'Sample playback mode',sampleReleaseTauSec:'Sample release',muted:'Channel on/off',cutGroup:'Cut group'});
+export const STEP_LABELS=Object.freeze({name:'Rename channel',color:'Change color',volume:'Channel volume',outputLaneId:'Route to mixer track',range:'Sample start/end',rootPitch:'Root note',samplePlaybackMode:'Sample playback mode',sampleReleaseTauSec:'Sample release',muted:'Channel on/off',cutGroup:'Cut group'});
 
 /** Every value the window shows for one channel. */
 export function settingsModel(channel,waveform=null){
  const source=channel?.cloudSource??null,full=fullDuration(source,waveform),mode=normalizePlaybackMode(source?.samplePlaybackMode);
  return{
-  name:channel?.name??'',color:typeof source?.color==='string'?source.color:null,volume:finite(channel?.volume)?channel.volume:finite(source?.volume)?source.volume:1,muted:typeof channel?.mute==='boolean'?channel.mute:source?.muted===true,cutGroup:Number.isInteger(source?.cutGroup)&&source.cutGroup>0?source.cutGroup:null,pitch:pitchOf(source),
+  name:channel?.name??'',color:typeof source?.color==='string'?source.color:null,volume:finite(channel?.volume)?channel.volume:finite(source?.volume)?source.volume:1,muted:typeof channel?.mute==='boolean'?channel.mute:source?.muted===true,cutGroup:Number.isInteger(source?.cutGroup)&&source.cutGroup>0?source.cutGroup:null,pitch:samplerValue(source,'pitch'),
   outputLaneId:source?.outputLaneId??null,range:markerRange(source,full),full,
-  rootPitch:ownNote(source),mode,modeKnown:isKnownPlaybackMode(source?.samplePlaybackMode),release:releaseOf(source),releaseEnabled:releaseApplies(mode)
+  rootPitch:clampRootPitch(source?.rootPitch),mode,modeKnown:isKnownPlaybackMode(source?.samplePlaybackMode),release:releaseOf(source),releaseEnabled:releaseApplies(mode)
  };
 }
 
@@ -113,7 +111,7 @@ export const ENGINE_CONTROLS=Object.freeze({
  'stretch.mode':{label:'Stretching mode',rest:'resample',options:[['resample','Resample'],['stretch','Stretch']]},
  removeDc:{label:'Remove DC offset',flag:true},normalize:{label:'Normalize',flag:true},reverse:{label:'Reverse',flag:true},reversePolarity:{label:'Reverse polarity',flag:true},fadeStereo:{label:'Fade stereo',flag:true},swapStereo:{label:'Swap stereo',flag:true},
  fadeIn:{label:'Fade in',min:0,max:1,rest:0,step:.001,text:pct},fadeOut:{label:'Fade out',min:0,max:1,rest:0,step:.001,text:pct},crossfade:{label:'Crossfade',min:0,max:1,rest:0,step:.001,text:pct},trim:{label:'Trim threshold',min:0,max:1,rest:0,step:.001,text:pct},
- pitchCents:{label:'Pitch',min:-4800,max:4800,rest:0,step:1,text:cents},
+ pitch:{label:'Channel pitch',min:-48,max:48,rest:0,step:.01,text:value=>pitchText(value)},
  'envelope.delaySec':{label:'Volume delay',min:0,max:10,rest:0,step:.001,text:time},'envelope.attackSec':{label:'Volume attack',min:0,max:10,rest:0,step:.001,text:time},'envelope.holdSec':{label:'Volume hold',min:0,max:10,rest:0,step:.001,text:time},'envelope.decaySec':{label:'Volume decay',min:0,max:10,rest:0,step:.001,text:time},'envelope.sustain':{label:'Volume sustain',min:0,max:1,rest:1,step:.01,text:pct}
 });
 /** Names the running engine plays. */
@@ -132,29 +130,7 @@ export function valueAt(control,turn){const {min,max,log,step}=control,at=clamp(
 /** Channel volume: 100% (0 dB) sits at 78% of the turn, the top is twice as loud. */
 export const VOLUME_REST=.78125;
 export const VOLUME={label:'Volume',min:0,max:2,rest:1,turn:value=>value<=1?value*VOLUME_REST:VOLUME_REST+(value-1)*(1-VOLUME_REST),at:turn=>round3(turn<=VOLUME_REST?turn/VOLUME_REST:1+(turn-VOLUME_REST)/(1-VOLUME_REST)),text:value=>`${Math.round(VOLUME.turn(value)*100)}% / ${value>0?`${(20*Math.log10(value)).toFixed(1)} dB`:'−∞ dB'}`};
-/** Channel fields for a pitch and the note that plays the sample at its own speed. */
-export function tuneFields(source,{pitch=pitchOf(source),note=ownNote(source)}={}){const root=clamp(note-pitch,0,127);return{rootPitch:root,sampler:{...source?.sampler,pitch:note-root}};}
-const MIN_SPEED=.25,MAX_SPEED=4,speed=semitones=>clamp(2**(semitones/12),MIN_SPEED,MAX_SPEED);
-/** The hits of one channel after its source changes from `before` to `after`, or null when they can stay as they are.
- * A step without a note plays at the sample's own speed whatever the root is; once the channel is tuned it gets the sample's own
- * note. A drawn note whose stored speed only repeats its note and the root loses that copy, so it follows the channel too;
- * a speed somebody chose is moved by the same amount. */
-export function retunedEvents(events,channelId,before,after){
- if(!Array.isArray(events))return null;const root=clampRootPitch(before?.rootPitch),own=ownNote(before),next=ownNote(after),pitch=pitchOf(after),delta=pitch-pitchOf(before);let changed=false;
- const out=events.map(event=>{
-  if(event?.type!=='sample'||String(event.sourceId)!==String(channelId))return event;
-  const note=event.note??event.pitch,noted=finite(note),step=event.durationTick==null,put=value=>({...event,note:value,...event.pitch==null?{}:{pitch:value}});let next_=event;
-  if(finite(event.playbackRate)){
-   if(!noted||event.rootPitch!=null&&event.rootPitch!==root||Math.abs(event.playbackRate-speed(note-root))>1e-6)next_=delta?{...event,playbackRate:clamp(event.playbackRate*2**(delta/12),MIN_SPEED,MAX_SPEED)}:event;
-   else{const{playbackRate,rootPitch,...rest}=event;next_=rest;}
-  }else if(event.rootPitch!=null&&event.rootPitch!==root)next_=delta?{...event,rootPitch:clampRootPitch(event.rootPitch-delta)}:event;
-  else if(!noted)next_=pitch?put(next):event;
-  else if(step&&note===own&&next!==own)next_=put(next);
-  if(next_!==event)changed=true;return next_;
- });
- return changed?out:null;
-}
-export const pitchText=semitones=>`${semitones>0?'+':''}${semitones} semitone${Math.abs(semitones)===1?'':'s'}`;
+export const pitchText=semitones=>`${semitones>0?'+':''}${Number(semitones.toFixed(2))} semitone${Math.abs(semitones)===1?'':'s'}`;
 /** Sample start and length as knob turns: the length is the part of what is left after the start. */
 export function rangeTurns(range){if(!range)return{start:0,length:1};const left=range.fullSec-range.startSec;return{start:range.startSec/range.fullSec,length:left>0?clamp((range.endSec-range.startSec)/left,0,1):1};}
 export function rangeFromTurns({start,length},full){if(!finite(full)||full<=0)return null;const startSec=round3(clamp(start,0,1)*Math.max(0,full-MIN_RANGE_SEC)),endSec=clamp(startSec+clamp(length,0,1)*(full-startSec),startSec+Math.min(MIN_RANGE_SEC,full),full);return{startSec,endSec:round3(endSec),fullSec:full};}

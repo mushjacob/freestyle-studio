@@ -59,7 +59,6 @@ import {flFaderLevelScale,flFaderGainToPosition} from './fl-fader-scale.js';
 import {attachMixerPanKnob} from './mixer-pan-knob.js';
 import {attachChannelLevelKnob} from './channel-level-knob.js';
 import {ChannelSettingsView} from './channel-settings-view.js';
-import {pitchOf,tuneFields} from './channel-settings.js';
 import {knobMenuItems,knobOff,setLastTweaked,getLastTweaked} from './knob-context-menu.js'; import {initSongWithPosition} from './automation-init-song.js';
 import {mountMonitorVolumeControl} from './monitor-volume-control.js';
 import {FileDropController} from './file-drop-controller.js';
@@ -3586,7 +3585,6 @@ function replaceChannelSample(id,sample,{queued=false}={}){const c=project.chann
 let rackChannelOps=null;const rackWaveforms=new SampleWaveformCache(),rackWaveformChannels=new Set();
 function channelOpsReady(c){return !!c?.patternSource&&typeof c.patternId==='string'&&!!c.patternId&&typeof c.sourceId==='string'&&!!c.sourceId&&engine.session.rawState?.studioApi===true&&patternChannelOpsSupported();}
 function savedPatternSources(patternId){const row=(engine.session.rawProject?.patterns||[]).find(item=>item?.id===patternId),dto=row?.data?.pattern?row.data:row,sources=dto?.pattern?.sources;return Array.isArray(sources)?sources.map((source,index)=>({source,index})).sort((a,b)=>(a.source?.order??a.index)-(b.source?.order??b.index)).map(item=>item.source):null;}
-function savedPatternScore(patternId){const row=(engine.session.rawProject?.patterns||[]).find(item=>item?.id===patternId),score=(row?.data?.pattern?row.data:row)?.pattern;return Array.isArray(score?.sources)&&Array.isArray(score.events)?score:null;}
 async function readChannelRack(){const scope=fileImportScope(),result=await engine.session.call('get_project',{project_id:scope.projectId});if(JSON.stringify(scope)!==JSON.stringify(fileImportScope()))throw Object.assign(new Error('The project changed while reading the Channel Rack.'),{name:'AbortError'});const saved=projectPlaylistCloneRead(engine,result,scope);engine.session.rawProject=saved.rawProject;engine.session.rawState=saved.rawState;engine.session.project=saved.project;engine.accept(saved.project);}
 /** QA round 19: a channel write's receipt carries the full saved pattern row and
  * the new revision. Adopt it (the pattern row, its joined copies on placements
@@ -3602,7 +3600,7 @@ function adoptChannelReceipt(data){
  if(next.patterns.some(pattern=>pattern.id===project.selectedPattern))next.selectedPattern=project.selectedPattern;
  s.rawProject=nextRaw;s.rawState=nextState;s.project=next;engine.accept(next);return true;
 }
-function channelOps(){rackChannelOps||=new PatternChannelOps({getScope:fileImportScope,read:readChannelRack,adopt:adoptChannelReceipt,revision:()=>engine.session.rawProject?.timelineRevision,savedSources:savedPatternSources,savedScore:savedPatternScore,history:engine.patternHistory,flush:()=>engine.flush()});rackChannelOps.history=engine.patternHistory;return rackChannelOps;}
+function channelOps(){rackChannelOps||=new PatternChannelOps({getScope:fileImportScope,read:readChannelRack,adopt:adoptChannelReceipt,revision:()=>engine.session.rawProject?.timelineRevision,savedSources:savedPatternSources,history:engine.patternHistory,flush:()=>engine.flush()});rackChannelOps.history=engine.patternHistory;return rackChannelOps;}
 const samplerWaveforms=new SampleWaveformCache({buckets:2048});
 channelSettings=new ChannelSettingsView({
  getChannel:id=>project.channels.find(c=>c.id===id)||null,getProjectId:()=>engine.projectId,waveforms:samplerWaveforms,roughWaveform:(projectId,fileId)=>rackWaveforms.peek(projectId,fileId),
@@ -3611,7 +3609,7 @@ channelSettings=new ChannelSettingsView({
  samples:c=>replacementSamples(c),useSample:(c,sample)=>loadChannelSample(c,sample),uploadSample:async(c,file)=>{if(!rackUploadSupported())throw new Error('Loading a file needs a Freestyle Studio project.');await engine.flush();const{sample,audioFileId}=await rackSampleUpload.upload(file);if(!await loadChannelSample(c,{...sample,audioFileId}))throw new Error('The sample was uploaded, but the channel was not changed.');},
  raise:d=>windows.raise(d),openWindow:(title,html)=>dialog(title,html,{modeless:true})});
 /** Another sample for one channel, played whole: the old start, length and pitch belonged to the old sample. */
-function loadChannelSample(c,sample){return updateRackChannel(c,{audioFileId:sample.audioFileId,durationSec:sample.durationSec,...sample.audioUrl?{audioUrl:sample.audioUrl}:{},...sample.mimeType?{mimeType:sample.mimeType}:{},name:sample.name,sampleRange:null,...pitchOf(c.cloudSource)?tuneFields(c.cloudSource,{pitch:0,note:60}):{rootPitch:null}},'Load sample');}
+function loadChannelSample(c,sample){return updateRackChannel(c,{audioFileId:sample.audioFileId,durationSec:sample.durationSec,...sample.audioUrl?{audioUrl:sample.audioUrl}:{},...sample.mimeType?{mimeType:sample.mimeType}:{},name:sample.name,sampleRange:null,rootPitch:null},'Load sample');}
 function rackChannelEdit(c,run){
  if(!channelOpsReady(c)){toast(CHANNEL_MENU_UNSUPPORTED.channelOps);return false;}
  const scope=JSON.stringify(fileImportScope());

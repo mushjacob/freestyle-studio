@@ -9,7 +9,6 @@
  */
 import {freestyleHost} from './freestyle-host-transport.js';
 import {clientLog} from './client-diagnostics.js';
-import {playbackRate} from './channel-settings.js';
 
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
 const PREWARM_RETRY_MS=15000,PREWARM_MAX_SAMPLES=64;
@@ -28,7 +27,7 @@ export class CloudSampleAudition{
   const raw=channel?.cloudRaw||{},audioFileId=raw.audioFileId||raw.audio_file_id;
   if(typeof audioFileId!=='string'||!audioFileId||audioFileId.length>64)return null;
   const busId=raw.busId||raw.bus_id||channel.busId||'master';
-  return {audioFileId,busId:String(busId),sampleRange:raw.sampleRange||raw.sample_range||null,rate:playbackRate(raw),loop:(raw.samplePlaybackMode||raw.sample_playback_mode)==='loop'};
+  return {audioFileId,busId:String(busId),sampleRange:raw.sampleRange||raw.sample_range||null,loop:(raw.samplePlaybackMode||raw.sample_playback_mode)==='loop'};
  }
  /** Open peer + control channel of THIS project, and the engine did not report this asset as broken. */
  realtimeReady(source){
@@ -44,7 +43,7 @@ export class CloudSampleAudition{
   const projectId=e.projectId,started=performance.now();
   const send=()=>{
    if(e.projectId!==projectId||!this.realtimeReady(source))return false;
-   const message={type:'sample_preview',audio_file_id:source.audioFileId,bus_id:source.busId,...source.sampleRange?{sampleRange:source.sampleRange}:{},duration_sec:0,gain:clamp((Number(velocity)||.9)*(Number.isFinite(Number(channel.volume))?Number(channel.volume):1)*.92,0,2),playback_rate:source.rate};
+   const message={type:'sample_preview',audio_file_id:source.audioFileId,bus_id:source.busId,...source.sampleRange?{sampleRange:source.sampleRange}:{},duration_sec:0,gain:clamp((Number(velocity)||.9)*(Number.isFinite(Number(channel.volume))?Number(channel.volume):1)*.92,0,2),playback_rate:1};
    try{e.monitor.sendControl(message);}catch{return false;}
    this.log=[...this.log.slice(-49),{at:Date.now(),audioFileId:source.audioFileId,dispatchMs:Math.round(performance.now()-started)}];
    clientLog('sample-step-audition',{route:'realtime',dispatchMs:Math.round(performance.now()-started)});return true;

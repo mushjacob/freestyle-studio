@@ -1,4 +1,4 @@
-import {FirstTrackWait} from './first-track.js';
+import {FirstTrackWait,engineBusy} from './first-track.js';
 import {freestyleHost} from './freestyle-host-actions.js';
 import {installHostRecording} from './host-recording.js';
 import './freestyle-standalone-host.js';
@@ -210,7 +210,7 @@ renderAll();animate();
 // Embedded in Freestyle Studio: no sign-in and no project picker. Open the host's project at once (the live
 // contract is fetched in parallel), follow project switches, and go silent while another Studio view is active.
 function noHostProject(){engine.monitor.stop();engine.stopRealtime();$('#project-title').textContent='No project open';$('#hint').textContent='Open a project in Freestyle Studio to edit it in Modesty.';toast('Open a project in Freestyle Studio to edit it in Modesty.');}
-const firstTrack=new FirstTrackWait({load:id=>{if(id===hostProjectId())openHostProject(id);},isActive:()=>studioViewActive()});
+const firstTrack=new FirstTrackWait({load:id=>{if(id===hostProjectId())openHostProject(id);},isActive:()=>studioViewActive(),isBusy:()=>engineBusy(engine)||recording});
 function openHostProject(id){setCloudPanelProject(id);if(id!==firstTrack.projectId)firstTrack.stop();if(!id){noHostProject();return;}
  if(id!==engine.projectId||!engine.ready&&!engine.loading)engine.load(id).then(()=>firstTrack.stop(),error=>{if(id===hostProjectId()&&firstTrack.handles(id,error))$('#hint').textContent='Waiting for the first track of this project…';else fail(error);});}
 let hostRefreshTimer=null,hostChangedWhileHidden=false;
@@ -218,7 +218,7 @@ function refreshFromHost(){clearTimeout(hostRefreshTimer);hostRefreshTimer=setTi
 function suspendView(){
  // Another Studio view is active: go silent and pause clock/poll/render loops (the peer stays up). Playback stops
  // too, unless the host keeps the transport rolling across views (continuousTransport); a take always ends here.
- clearTimeout(hostRefreshTimer);
+ clearTimeout(hostRefreshTimer);firstTrack.pause();
  if(recording)toggleRecord().catch(fail);
  const keepRolling=hostCapability('continuousTransport');
  const halt=engine.ready&&!keepRolling&&(engine.playing||engine.previewing||engine.playAttempt)?engine.pause().catch(()=>{}):Promise.resolve();
@@ -228,7 +228,7 @@ function suspendView(){
 function resumeView(){
  // Active again: resume at once, re-check the peer, and pick up what changed in the other view.
  engine.realtime?.subscribeClock?.(true);syncPlayButton(engine.playing);
- if(!engine.ready||engine.loading){const id=hostProjectId();if(id&&id!==engine.projectId)openHostProject(id);return;}
+ if(!engine.ready||engine.loading){const id=hostProjectId();if(id&&(id!==engine.projectId||firstTrack.waitsFor(id)&&!engine.loading))openHostProject(id);return;}
  engine.session.startTicking?.();
  // Playback may have started or stopped in another view: read the engine clock now, not on the next poll.
  Promise.resolve(engine.session.refreshTransportClock?.()).then(()=>syncPlayButton(engine.playing),()=>{});

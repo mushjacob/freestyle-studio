@@ -11,7 +11,7 @@
  * The engine session itself is loaded by the Default studio ; nothing here reloads it.
  */
 import {freestyleHost,hostFetch,VIEW_ID} from './freestyle-host-transport.js';
-import {FirstTrackWait} from './first-track.js';
+import {FirstTrackWait,engineBusy} from './first-track.js';
 
 const noop=()=>{};
 export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=noop,onLoaded=noop,onStatus=noop,onError=noop,repaint=noop,log=noop}={}){
@@ -20,7 +20,7 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
  const session=engine.session,root=globalThis.document?.documentElement;
  let active=false,dirty=false,loading=null,wanted='';
  const state={get active(){return active;},get projectId(){return wanted;}};
- const firstTrack=new FirstTrackWait({load:id=>{if(wanted===id)load(id);},isActive:()=>active});
+ const firstTrack=new FirstTrackWait({load:id=>{if(wanted===id)load(id);},isActive:()=>active,isBusy:()=>engineBusy(engine)});
 
  // Loops that cost CPU while hidden: the session's 50 ms tick and transport poll.
  const startTicking=session.startTicking.bind(session);
@@ -72,14 +72,14 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
   try{if(taking||!keepRolling&&(engine.playing||engine.previewing||engine.playAttempt))Promise.resolve(pause()).catch(()=>{});}catch{}
   try{releaseInput();}catch{}try{engine.releaseNotes?.();}catch{}
   try{engine.monitor.silence?.();}catch{}
-  engine.monitor.suspended=true;pauseTicking();
+  engine.monitor.suspended=true;pauseTicking();firstTrack.pause();
   if(was)log('embedded-view',{active:false});
  }
  function activate(){
   if(active)return;active=true;if(root)root.dataset.vegetableActive='true';engine.monitor.suspended=false;
   log('embedded-view',{active:true});
   let hostProject='';try{hostProject=String(host.getProjectId()||'');}catch{}
-  if(hostProject!==wanted||hostProject&&engine.projectId!==hostProject&&!engine.loading){load(hostProject);return;}
+  if(hostProject!==wanted||hostProject&&(engine.projectId!==hostProject||firstTrack.waitsFor(hostProject))&&!engine.loading){load(hostProject);return;}
   if(session.project&&!session.closed&&session.tickingDeferred){session.tickingDeferred=false;startTicking();}
   if(!engine.ready||engine.loading){repaint();return;}
   // Peer health: reconnect a peer that dropped while hidden; otherwise just resample its stats.

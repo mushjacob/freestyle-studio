@@ -317,8 +317,10 @@ function trackEditorKind(row=selectedTrackRow()){
  return project.channels.some(item=>!item.patternSource&&item.laneId===laneId&&(item.type==='instrument'||item.instrumentType))||(project.clips||[]).some(item=>item.patternId&&item.track===row)?'piano':'audio';
 }
 const findClip=id=>allClips().find(c=>c.id===id);
-/* Trashlab MIDI editor: it belongs to the selected track (tl-piano-model.js). `pianoDraft` stands in for the pattern of
+/* Trashlab MIDI editor: it belongs to the selected track (tl-piano-model.js). `pianoDrafts` keeps notes that are not in a saved
+ * region yet, per track, until Freestyle has them. `pianoDraft` is the shown one; it stands in for the pattern of
  * an instrument track that has no region yet; pianoView0 is what the last render resolved (region, lane, song position). */
+const pianoDrafts=new Map();
 let pianoDraft=null,pianoFocus=null,pianoClipId=null,pianoShown={state:'none',row:null,laneId:null,clip:null,origin:0},pianoSmart={on:false,root:'C',scale:'Chromatic'};
 const pattern=()=>pianoDraft||project.patterns.find(p=>p.id===project.selectedPattern)||project.patterns[0];
 const channel=()=>project.channels.find(c=>c.id===selectedChannel)||project.channels[0];
@@ -2006,7 +2008,8 @@ let effectAdds=Promise.resolve();
 const effectChainIdle=async key=>{for(let waited=0;(mixerFxStates.get(key)?.busy||mixerFxStates.get(key)?.reading)&&waited<8000;waited+=60)await new Promise(done=>setTimeout(done,60));};
 /** Several removals in a row wait for each other; each finds its effect by identity, whatever its slot is by then. */
 function removeEffect(c,row,plugin){
- const owner=engine.projectId,run=async()=>{await effectChainIdle(mixerFxKey(row));if(owner!==engine.projectId)return false;return editEffectSlot(c,plugin,row,JSON.stringify(mixerScope()),project,async(controller,current)=>{await controller.remove(current);return `${plugin.name} removed.`;});};
+ const owner=engine.projectId,run=async()=>{await effectChainIdle(mixerFxKey(row));if(owner!==engine.projectId)return null;
+  const removed=await editEffectSlot(c,plugin,row,JSON.stringify(mixerScope()),project,async(controller,current)=>{await controller.remove(current);return `${plugin.name} removed.`;});if(removed===false)throw new Error(`${plugin.name} was not removed: this track’s effects are still being changed. Try again in a moment.`);return removed;};
  const done=effectAdds.then(run,run);effectAdds=done.catch(()=>{});return done;
 }
 function addEffect(c,row,item,replacing=null){
@@ -2848,9 +2851,12 @@ function pianoStroke(event,{erase=false}={}){
 /** What the editor shows now (tl-piano-model.js), from the selected track, region or pattern. */
 function resolvePianoNow(){return resolvePiano({laneIds:project?.cloud?.timelineLaneIds||[],clips:project?.clips||[],channels:project?.channels||[],patterns:project?.patterns||[],focus:pianoFocus,selectedClipId:selectedClip,clipId:pianoClipId,selectedChannelId:selectedChannel,beat:editCursorBeat});}
 function syncPiano(){
- if($('#piano').classList.contains('hidden')){if(!pianoDraft?.tl.saving)pianoDraft=null;return;}
- if(pianoDraft?.tl.saving&&pianoDraft.tl.projectId===engine.projectId){/* its region is on the way: a refresh in between keeps showing these notes on this track */const own=project.channels.find(item=>!item.patternSource&&item.laneId===pianoDraft.tl.laneId&&(item.type==='instrument'||item.instrumentType));if(own){selectedChannel=own.id;pianoShown={...pianoShown,channel:own};}return;}
- const view=resolvePianoNow(),key=`${engine.projectId}|${view.laneId}`;
+ if($('#piano').classList.contains('hidden')){pianoDraft=null;return;}
+ const view=resolvePianoNow(),key=`${engine.projectId}|${view.laneId}`,kept=unsavedPianoNotes(key);
+ // Notes on their way to Freestyle stay on screen until they are there, unless another region is opened.
+ if(kept&&(view.state==='draft'||!pianoFocus?.patternId&&!(view.clip&&view.clip.id===selectedClip&&selectedClip!==kept.tl.over))){
+  const own=pianoLaneInstrument(view.laneId);if(own){pianoDraft=kept;selectedChannel=own.id;pianoShown={state:'draft',row:view.row,laneId:view.laneId,clip:null,pattern:null,channel:own,origin:0};return;}
+ }
  if(view.state==='draft'){if(pianoDraft?.tl.key!==key)pianoDraft={id:'empty',name:project.trackNames?.[view.row]||view.channel.name||'MIDI',bars:1,steps:{},notes:{},tl:{key,row:view.row,laneId:view.laneId,projectId:engine.projectId,saving:false}};}
  else{pianoDraft=null;if(view.pattern&&project.selectedPattern!==view.pattern.id){project.selectedPattern=view.pattern.id;engine.selectedPattern=view.pattern.id;}pianoClipId=view.clip?.id||null;}
  if(view.channel)selectedChannel=view.channel.id;
@@ -2882,37 +2888,65 @@ function pianoOutside(event){
  const note={id:uid(),pitch:at.pitch,start:cellStart(song,event.altKey?0:pianoSnap()),duration:pianoNoteLength(),velocity:100/127},audition=pianoNotePreview(channel(),note.velocity);audition.play(note.pitch);audition.stop();
  startPianoDraft(pianoShown.row,[note]);
 }
+const pianoLaneInstrument=laneId=>project.channels.find(item=>!item.patternSource&&item.laneId===laneId&&(item.type==='instrument'||item.instrumentType))||null;
+/** The notes of a track that no saved region holds yet, or null. */
+function unsavedPianoNotes(key){
+ const draft=pianoDrafts.get(key);if(!draft||draft.tl.saving)return draft||null;if(Object.values(draft.notes).some(notes=>notes.length))return draft;clearTimeout(draft.tl.retry);pianoDrafts.delete(key);return null;
+}
+/** The region that already holds notes of this draft (its creation was saved, but the answer got lost), or null. */
+function regionOfDraft(draft){
+ const ids=new Set(Object.values(draft.notes).flat().map(note=>note.id)),notesOf=clip=>Object.values(project.patterns.find(item=>item.id===clip.patternId)?.notes||{}).flat(),clip=(project.clips||[]).find(clip=>clip.patternId&&clip.track===draft.tl.row&&notesOf(clip).some(note=>ids.has(note.id)));
+ return clip?{patternId:clip.patternId,clipId:clip.id,start:clip.start,notes:notesOf(clip)}:null;
+}
+function newPianoDraft(row,laneId,target,notes){return{id:'empty',name:project.trackNames?.[row]||target.name||'MIDI',bars:1,steps:{},notes:{[target.id]:notes},tl:{key:`${engine.projectId}|${laneId}`,row,laneId,projectId:engine.projectId,saving:false,over:selectedClip}};}
 /** Show `notes` (song beats) on a track at once and create the region that holds them. */
 function startPianoDraft(row,notes){
- const laneId=project.cloud?.timelineLaneIds?.[row],target=project.channels.find(item=>!item.patternSource&&item.laneId===laneId&&(item.type==='instrument'||item.instrumentType));if(!target)return false;
- pianoDraft={id:'empty',name:project.trackNames?.[row]||target.name||'MIDI',bars:1,steps:{},notes:{[target.id]:notes},tl:{key:`${engine.projectId}|${laneId}`,row,laneId,projectId:engine.projectId,saving:false}};
+ const laneId=project.cloud?.timelineLaneIds?.[row],target=pianoLaneInstrument(laneId);if(!target)return false;
+ const waiting=unsavedPianoNotes(`${engine.projectId}|${laneId}`);if(waiting){/* one unsaved set per track: these join it */(waiting.notes[target.id]||=[]).push(...notes);pianoDraft=waiting;}else pianoDraft=newPianoDraft(row,laneId,target,notes);pianoFocus={row};
  pianoShown={state:'draft',row,laneId,clip:null,pattern:null,channel:target,origin:0};selectedChannel=target.id;clearPianoSelection();for(const note of notes)selectedNotes.add(note.id);selectedNote=notes[0]?.id||null;commitPianoDraft();renderPiano();return true;
 }
 function paintPendingRegion(plan=null,row=null){
  $$('#playlist .tl-pending-region').forEach(node=>node.remove());if(!plan)return;const lane=$(`#playlist .lane-grid[data-track="${row}"]`);if(!lane)return;
  const node=document.createElement('div');node.className='tl-pending-region';node.style.left=`${plan.start/4*barWidth}px`;node.style.width=`${plan.length/4*barWidth}px`;node.innerHTML=`<b>${esc(project.trackNames?.[row]||'MIDI')}</b>`;lane.append(node);
 }
-/** Save a draft: one region on the track, created with its notes. Notes added while it saves are written right after. */
-async function commitPianoDraft(){
- const draft=pianoDraft;if(!draft||draft.tl.saving)return false;const all=()=>Object.values(draft.notes).flat(),plan=regionForNotes(all());if(!plan)return false;
- draft.tl.saving=true;const {row,laneId,projectId}=draft.tl,target=project.channels.find(item=>!item.patternSource&&item.laneId===laneId&&(item.type==='instrument'||item.instrumentType));let made=null;paintPendingRegion(plan,row);
+/** Save a draft: one region on the track, created with its notes. Notes added while it saves are written right after, also when
+ * another track is open by then. When Freestyle cannot save it, the notes stay and are sent again. */
+async function commitPianoDraft(draft=pianoDraft){
+ if(!draft||draft.tl.saving||draft.tl.projectId!==engine.projectId)return false;const {laneId,projectId,key}=draft.tl,all=()=>Object.values(draft.notes).flat(),plan=regionForNotes(all()),row=(project.cloud?.timelineLaneIds||[]).indexOf(laneId),target=pianoLaneInstrument(laneId);
+ clearTimeout(draft.tl.retry);if(!plan||row<0||!target){if(pianoDrafts.get(key)===draft)pianoDrafts.delete(key);return false;}
+ pianoDrafts.set(key,draft);draft.tl.row=row;draft.tl.saving=true;let done=false,problem=null;paintPendingRegion(plan,row);
+ const idle=async busy=>{for(let wait=0;wait<200&&busy();wait++)await new Promise(resolve=>setTimeout(resolve,40));},finished=()=>{done=true;draft.tl.saving=false;if(pianoDrafts.get(key)===draft)pianoDrafts.delete(key);};
  try{
-  for(let wait=0;wait<200&&(workspaceBusy()||engine.interacting||engine.applying||activePianoCancel);wait++)await new Promise(resolve=>setTimeout(resolve,40));
+  await idle(()=>workspaceBusy()||engine.interacting||engine.applying||activePianoCancel);
   if(engine.projectId!==projectId)return false;
-  const ready=regionForNotes(all());if(!ready)return false;/* everything was deleted again */
-  made=await createPatternRegionAt(row,ready.start,'midi',{notes:ready.notes,bars:ready.bars,channel:target,quiet:true});
+  let ready=regionForNotes(all()),made=null;if(!ready){finished();return false;}/* everything was deleted again */
+  if(draft.tl.tries){await engine.refresh();if(engine.projectId!==projectId)return false;made=regionOfDraft(draft);if(made)ready={...ready,start:made.start,notes:made.notes};}
+  made||=await createPatternRegionAt(row,ready.start,'midi',{notes:ready.notes,bars:ready.bars,channel:target,quiet:true,onFail:error=>{problem=error;}});
   if(!made||engine.projectId!==projectId)return false;
-  for(let wait=0;wait<200&&activePianoCancel;wait++)await new Promise(resolve=>setTimeout(resolve,40));
-  const picked=[...selectedNotes],late=draftDifference(ready.notes,all(),ready.start),shown=pianoDraft===draft;draft.tl.saving=false;
-  if(!shown)return true;/* another track was opened meanwhile */
-  pianoKeepView=true;pianoDraft=null;pianoClipId=made.clipId;selectedClip=made.clipId;playlistSelection.select([made.clipId]);selectPattern(made.patternId);
-  if(late?.notes.length||late&&!late.earlier.length)edit(()=>{const p=pattern(),c=channel(),saved=new Map((p.notes[c.id]||[]).map(note=>[note.id,note]));p.notes[c.id]=late.notes.map(note=>({...saved.get(note.id)||{},id:note.id,pitch:note.pitch,start:note.start,duration:note.duration,velocity:note.velocity}));growPatternForNotes(p,p.notes[c.id]);});
-  for(const id of picked)if((pattern().notes[channel().id]||[]).some(note=>note.id===id)){selectedNotes.add(id);selectedNote=id;}
-  renderPiano();paintPlaylistSelection();if(late?.earlier.length)startPianoDraft(row,late.earlier);
+  if(pianoDraft===draft)await idle(()=>activePianoCancel);
+  const picked=[...selectedNotes],late=draftDifference(ready.notes,all(),ready.start),shown=pianoDraft===draft&&!$('#piano').classList.contains('hidden');finished();
+  if(shown){pianoKeepView=true;pianoDraft=null;pianoClipId=made.clipId;selectedClip=made.clipId;playlistSelection.select([made.clipId]);selectPattern(made.patternId);}
+  else if(pianoDraft===draft)pianoDraft=null;
+  if(late?.notes.length||late&&!late.earlier.length){
+   if(!shown)await idle(()=>workspaceBusy()||engine.interacting||engine.applying);
+   const p=project.patterns.find(item=>item.id===made.patternId||item.cloudId===made.patternId),sent=new Set(ready.notes.map(note=>note.id)),id=p&&(Object.keys(p.notes||{}).find(id=>p.notes[id].some(note=>sent.has(note.id)))||(shown?channel().id:null));
+   if(!id)throw new Error(`The last notes on ${draft.name} could not be added to its new region. Open the region and add them again.`);
+   edit(()=>{const saved=new Map((p.notes[id]||[]).map(note=>[note.id,note]));p.notes[id]=late.notes.map(note=>({...saved.get(note.id)||{},id:note.id,pitch:note.pitch,start:note.start,duration:note.duration,velocity:note.velocity}));growPatternForNotes(p,p.notes[id]);});
+  }
+  if(shown){for(const id of picked)if((pattern().notes[channel().id]||[]).some(note=>note.id===id)){selectedNotes.add(id);selectedNote=id;}renderPiano();paintPlaylistSelection();}
+  if(late?.earlier.length){if(shown)startPianoDraft(row,late.earlier);else commitPianoDraft(newPianoDraft(row,laneId,target,late.earlier));}
   return true;
  }catch(error){fail(error);return false;}
- finally{draft.tl.saving=false;paintPendingRegion();if(!made&&pianoDraft===draft){pianoDraft=null;clearPianoSelection();renderPiano();}}
+ finally{draft.tl.saving=false;paintPendingRegion();if(!done&&engine.projectId===projectId)keepPianoDraft(draft,problem);}
 }
+/** The region was not created: its notes stay on the track. They are sent again by themselves unless Freestyle may have part of them. */
+function keepPianoDraft(draft,problem){
+ const tries=draft.tl.tries=(draft.tl.tries||0)+1,again=!problem?.operationUncertain&&!problem?.regionStarted&&tries<=PIANO_RETRY_MS.length;
+ if(again)draft.tl.retry=setTimeout(()=>{if(pianoDrafts.get(draft.tl.key)===draft)commitPianoDraft(draft);},PIANO_RETRY_MS[tries-1]);
+ if(problem||!again)fail(new Error(`The notes on ${draft.name} are not saved yet. ${again?'Trying again…':'Change a note to try again.'}${problem?.message?` (${problem.message})`:''}`));
+ if(pianoDraft===draft)renderPiano();
+}
+const PIANO_RETRY_MS=[2000,5000,15000];
 let pianoKeepView=false,pianoPanel=null;
 function paintPianoPanel(){
  if(!pianoPanel||$('#piano').classList.contains('hidden'))return;const p=pattern(),notes=(p.notes[channel().id]||[]).filter(note=>selectedNotes.has(note.id)),drums=Object.keys(p.cloudSources||{}).some(id=>project.channels.find(item=>item.id===id)?.type==='sample');
@@ -4769,11 +4803,11 @@ const regionErrorCode=error=>[error?.code,error?.data?.error?.code,error?.detail
 // Another save can land between our read and our write (a project seconds old saves its first content, a beat import
 // finishes during the take). Freestyle then refuses with nothing applied, so read again and repeat the write.
 async function onFreshRevision(write){for(let tries=0;;tries++)try{return await write();}catch(error){if(tries>=4||regionErrorCode(error)!=='timeline_revision_conflict')throw error;await savedRaw();}}
-async function createPatternRegionAt(trackIndex,beat,kind='pattern',{notes=null,bars=1,channel:source=null,quiet=false}={}){
+async function createPatternRegionAt(trackIndex,beat,kind='pattern',{notes=null,bars=1,channel:source=null,quiet=false,onFail=fail}={}){
  if(!Number.isInteger(trackIndex)||trackIndex<0||!Number.isFinite(beat)||beat<0||!['pattern','midi'].includes(kind)){toast('Choose a place on a track to create the region.');return null;}
  if(regionCreatePending||!engine.ready||engine.loading||engine.applying||engine.interacting||activePlaylistCancel||activePianoCancel||activeRackCancel||workspaceBusy()||rangeBusy()||sliceBusy()||engine.patternHistory?.externalPending){toast('Finish the current edit before creating a region.');return null;}
  const laneId=project.cloud?.timelineLaneIds?.[trackIndex];if(!laneId){toast('Create a track there first, then add the region.');return null;}
- const snap=Number($('#snap').value)||0,start=snap>0?Math.floor(beat/snap+1e-9)*snap:beat,label=kind==='midi'?'Create MIDI Region':'Create Pattern Region',history=engine.patternHistory;regionCreatePending=true;let pending=null;
+ const snap=Number($('#snap').value)||0,start=snap>0?Math.floor(beat/snap+1e-9)*snap:beat,label=kind==='midi'?'Create MIDI Region':'Create Pattern Region',history=engine.patternHistory;regionCreatePending=true;let pending=null,started=false;
  try{
   await engine.flush();const scope=fileImportScope(),options=extra=>({refresh:false,expectedContext:{projectId:scope.projectId,trackId:scope.trackId,contextVersion:engine.session.contextVersion||0},idempotencyKey:regionKey(),...extra});
   // Logic names a new region after its track ("Keys"); " 2", " 3"… only when a pattern already has that name.
@@ -4787,7 +4821,7 @@ async function createPatternRegionAt(trackIndex,beat,kind='pattern',{notes=null,
    const id=[made?.placement?.id,made?.placementId,made?.placement_id,made?.id].find(value=>typeof value==='string'&&value);if(!id)throw regionError('Freestyle placed the region without returning its ID. Reload the project to inspect it.',{operationUncertain:true});placementId=id;};
   const confirm=async present=>{const raw=await savedRaw(),hasPattern=raw.patterns.some(row=>row.id===patternId),hasPlacement=raw.placements.some(row=>row.id===placementId&&row.patternId===patternId);if(present?!(hasPattern&&hasPlacement):hasPattern||raw.placements.some(row=>row.id===placementId))throw regionError(`Freestyle has not confirmed the ${present?'new':'removed'} region.`,{operationUncertain:true});return raw;};
   pending=history.beginExternalStep({kind:'pattern_region_create',label});
-  const made=regionBody(await onFreshRevision(()=>engine.session.action('create_pattern',{pattern:patternDto},options())));patternId=made?.pattern?.id||made?.patternId||made?.pattern_id||made?.id;if(!patternId)throw regionError('Freestyle created a pattern without returning its ID. Reload the project to inspect it.',{operationUncertain:true});
+  const made=regionBody(await onFreshRevision(()=>engine.session.action('create_pattern',{pattern:patternDto},options())));patternId=made?.pattern?.id||made?.patternId||made?.pattern_id||made?.id;started=true;if(!patternId)throw regionError('Freestyle created a pattern without returning its ID. Reload the project to inspect it.',{operationUncertain:true});
   await onFreshRevision(placeRegion);
   await confirm(true);
   // Undo: only the untouched empty pattern and its one region are removed; anything newer refuses (nothing sent).
@@ -4801,7 +4835,7 @@ async function createPatternRegionAt(trackIndex,beat,kind='pattern',{notes=null,
   const uiPattern=project.patterns.find(row=>row.cloudId===patternId||row.id===patternId),uiClip=project.clips.find(row=>row.cloudId===placementId||row.id===placementId);
   if(!quiet){if(uiPattern)selectPattern(uiPattern.id);else renderAll();if(uiClip){pianoClipId=selectedClip=uiClip.id;playlistSelection.select([uiClip.id]);paintPlaylistSelection();}toast(`${label.replace('Create ','')} created.`);}
   return{patternId:uiPattern?.id??patternId,clipId:uiClip?.id??placementId};
- }catch(error){if(pending)history.failExternalStep(pending,error);fail(error);return null;}finally{regionCreatePending=false;}
+ }catch(error){if(pending)history.failExternalStep(pending,error);if(started)error.regionStarted=true;onFail(error);return null;}finally{regionCreatePending=false;}
 }
 window.illogic=Object.assign(window.illogic||{},{createPatternRegionAt});
 registerEditorsApi({open:openEditorPane,toggle:toggleEditorPane,close:closeEditorPane,toggleMusicalTyping:()=>toggleMusicalTyping(),quantize:quantizePianoSelection,setTool:tool=>{if(activeEditor()==='rack')return false;/* Logic's Tool menu id 'solo' is the Piano Roll's Solo (audition/scrub) tool */const id=tool==='solo'?'playback':tool==='brush'?'paint':tool;if(!logicPianoTool(id)||logicPianoTool(id).unsupported)return false;setPianoTool(id);return true;},active:()=>editorPaneVisible()?editorPaneKind:null});

@@ -3,14 +3,6 @@
  * Opening the Piano leaves the original unpitched event, including absent fields,
  * unchanged. Only an authored pitch/time/length edit becomes a pitched event.
  */
-export function clampRootPitch(value,fallback=60){const n=Number(value??NaN);return Number.isFinite(n)?Math.max(0,Math.min(127,Math.round(n))):fallback;}
-/** Channel pitch in semitones. It is kept beside the root note (`sampler.pitch`) and lowers the saved `rootPitch` by as much,
- * which is what the engine plays: three semitones up is a root three semitones lower. */
-export const pitchOf=source=>Number.isInteger(source?.sampler?.pitch)?Math.max(-127,Math.min(127,source.sampler.pitch)):0;
-/** The note that plays the sample at its own speed while the pitch knob is in the middle. */
-export const ownNote=source=>clampRootPitch(clampRootPitch(source?.rootPitch)+pitchOf(source));
-/** How fast a step plays the sample. */
-export const playbackRate=source=>2**(pitchOf(source)/12);
 const clone=value=>value==null||typeof value!=='object'?value:Array.isArray(value)?value.map(clone):Object.fromEntries(Object.entries(value).map(([key,item])=>[key,clone(item)]));
 const velocity=step=>typeof step==='number'?step:100/128;
 const freshId=()=>globalThis.crypto?.randomUUID?.()||`step-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -30,7 +22,7 @@ function convert(note){
  // A Rack hit is untransposed even when the sample source has a different root.
  // Supply that baseline to the existing pitched serializer, retaining tuning and
  // unknown event metadata; it computes any deliberately authored transposition.
- note.cloudRaw={...(note.cloudRaw||{}),id:note.id,note:60,pitch:60,playbackRate:note.cloudRaw?.playbackRate??marker.speed??1};
+ note.cloudRaw={...(note.cloudRaw||{}),id:note.id,note:60,pitch:60,playbackRate:note.cloudRaw?.playbackRate??1};
  delete note._stepPiano;
 }
 /** Reconcile edits before serialization or submitting an ordinary retained edit. */
@@ -86,7 +78,7 @@ export function projectStepPiano(pattern,channel){
   if(originals.length>1)return;
   const original=originals[0]??retiredSampleStep(retiredStepKey(pattern,sourceId,index*ppq/4),events)??undefined,id=String(original?.id??freshId());
   if(notes.some(note=>String(note.id)===id))throw new Error('A Rack step and Piano note share an event identity. Reload the canonical pattern.');
-  const note={id,pitch:60,start:index/4,duration:.25,velocity:velocity(active),...(original?{cloudRaw:clone(original)}:{}),_stepPiano:{id,index,sourceId,...pitchOf(source)?{speed:playbackRate(source)}:{}}};
+  const note={id,pitch:60,start:index/4,duration:.25,velocity:velocity(active),...(original?{cloudRaw:clone(original)}:{}),_stepPiano:{id,index,sourceId}};
   notes.push(note);state.entries.push({id,index,step:active,velocity:note.velocity});
  });
  return notes;

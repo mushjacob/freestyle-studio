@@ -1,6 +1,6 @@
 import {applyLaneRowHints,laneRowHints} from './playlist-row-hints.js';
 import {flPlaylistLayout,sortFlPatterns,flClipRow,flSliceRows,flSliceSource,flAdoptHintedLanes} from './fl-playlist-rows.js';
-import {ownNote,pitchOf,resolvedStepPianoPattern,isStepPianoNote,stepPianoEventId,retiredStepKey,retireSampleStep,retiredSampleStep} from './step-piano.js';
+import {resolvedStepPianoPattern,isStepPianoNote,stepPianoEventId,retiredStepKey,retireSampleStep,retiredSampleStep} from './step-piano.js';
 /** Authoritative Freestyle cloud DAW session; no local instruments or audio rendering. */
 import {patternLengthBeats} from './pattern-preview.js';
 import {placementTiming,wholePhaseMs,wholePlacementMs,audioDurationWithinSource,audioSourceSeconds} from './playlist-edits.js';
@@ -335,7 +335,7 @@ export function serializeCloudPattern(pattern,project) {
       else {const originals=oldEvents.filter(e=>!notes.some(note=>!isStepPianoNote(note)&&String(note.id)===String(e.id))&&rackStepHit(e,ppq)&&String(e.sourceId)===String(sourceId)&&Number(e.tick??e.startTick)===tick),oldEvent=originals.at(-1);
         if(originals.length&&active===(oldEvent.velocity??true))events.push(...originals);
         else {if(originals.length>1)throw new Error('This Rack cell contains several canonical hits. Edit them in Freestyle before changing its velocity.');// QA round 23: the Piano step projection reuses the retired id for its entry, so a step-piano id equal to it is the same hit.
-          const pianoId=stepPianoEventId(pattern,channel.id,index),retired=!oldEvent?retiredSampleStep(retiredKey,oldEvents):null,base=oldEvent||(retired&&(pianoId==null||String(pianoId)===String(retired.id))?retired:null);events.push({...(base || {}),id:base?.id || stepPianoEventId(pattern,channel.id,index) || uid(),type:'sample',sourceId,tick,...base?.note==null&&base?.playbackRate==null&&pitchOf(source)?{note:ownNote(source)}:{},velocity});}}
+          const pianoId=stepPianoEventId(pattern,channel.id,index),retired=!oldEvent?retiredSampleStep(retiredKey,oldEvents):null,base=oldEvent||(retired&&(pianoId==null||String(pianoId)===String(retired.id))?retired:null);events.push({...(base || {}),id:base?.id || stepPianoEventId(pattern,channel.id,index) || uid(),type:'sample',sourceId,tick,velocity});}}
 
     });
     for(const note of notes){
