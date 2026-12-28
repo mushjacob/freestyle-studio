@@ -640,8 +640,9 @@ export class StudioApiAdapter {
 
   static etagOf(response) { const value = headerOf(response?.headers || {}, 'etag'); return value == null ? null : String(value); }
 
-  /** The project's own tag is "<revision>.<suffix>", its lists carry "<revision>": only the revision part says whether they belong together. */
-  static sameRevision(a, b) { const revision = tag => tag.replace(/^W\/|"/g, '').split('.')[0]; return revision(a) === revision(b); }
+  /** The project's own tag is "<revision>.<suffix>", its lists carry "<revision>": only the revision part says whether they belong together.
+   * A compressed answer adds its encoding ("<revision>-gzip"). */
+  static sameRevision(a, b) { const revision = tag => tag.replace(/^W\/|"/g, '').replace(/-(?:gzip|br|zstd|deflate)$/, '').split('.')[0]; return revision(a) === revision(b); }
 
   async pages(operationId, args, expectedEtag = null, ctx = {}) {
     const rows = [], seen = new Set();

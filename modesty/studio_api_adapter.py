@@ -622,8 +622,10 @@ class StudioApiAdapter:
 
     @staticmethod
     def _same_revision(a, b):
-        """The project's own tag is "<revision>.<suffix>", its lists carry "<revision>"."""
-        return re.sub(r'^W/|"', "", a).split(".")[0] == re.sub(r'^W/|"', "", b).split(".")[0]
+        """The project's own tag is "<revision>.<suffix>", its lists carry "<revision>"; a compressed answer adds "-gzip" or alike."""
+        def revision(tag):
+            return re.sub(r"-(?:gzip|br|zstd|deflate)$", "", re.sub(r'^W/|"', "", tag)).split(".")[0]
+        return revision(a) == revision(b)
 
     def _pages(self, operation_id, args, expected_etag=None):
         rows, cursor, seen = [], args.get("cursor"), set()
