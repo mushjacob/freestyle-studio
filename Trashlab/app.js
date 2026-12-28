@@ -37,6 +37,7 @@ import {logicMainMenus} from './logic-main-menus.js';
 import {installTrashlabShell} from './tl-shell.js';
 import {InstantTracks} from './instant-track.js';
 import {EffectsPanel,instanceOf as effectInstance} from './tl-effects.js';
+import {EffectPicker} from './tl-effect-picker.js';
 import {LaneEqController,studioEqSender} from './eq-editor.js';
 import {valueBox,VALUE_BOX_DRAG_PX} from './fl-value-box.js';
 import {fillEachSteps,rotateSteps,advancedFillSteps,randomizeAdvancedFill,patternStepCount,rackRowLength,sameSteps,rackRotateCommand,wheelPoints,wheelStepAt,wheelRotation} from './rack-step-ops.js';
@@ -101,6 +102,8 @@ import {PianoGesture,movePianoGesture,velocityPianoGesture} from './piano-gestur
 import {PianoStroke,visiblePianoPasteBeat} from './piano-stroke.js';
 import {slicePianoLine} from './piano-slice.js';
 import {pianoGhostMarkup,isPianoGhostToggle} from './piano-ghosts.js';
+import {pianoRulerMarkup,resolvePiano,regionOrigin,pianoGridBeats,cellStart,drawnLength,regionForNotes,draftDifference,selectionVelocity,randomizeVelocity,setSelectionVelocity} from './tl-piano-model.js';
+import {mountPianoPanel} from './tl-piano.js';
 import {PIANO_DEFAULT_BAR_WIDTH,PIANO_ROW_HEIGHT,PIANO_KEY_WIDTH,PIANO_RULER_HEIGHT,PIANO_PITCH_COUNT,PIANO_VELOCITY_RANGE,pianoNoteTop,applyPianoGeometry} from './piano-geometry.js';
 import {patternPreviewSvg,patternLengthBeats} from './pattern-preview.js';
 import {setPatternLengthBars,growPatternForNotes} from './pattern-length.js';
@@ -129,6 +132,7 @@ import {CloudLibraryBrowser} from './library-browser.js';
 import {LibraryDragDiagnostics} from './library-drag-diagnostics.js';
 import {inspectLibraryPreviewError} from './library-preview-error.js';
 import {openMixerTools,openPasteChannelStripSheet,MixerToolsController,normalizeLoadedPlugins,expectedPluginFields,NATIVE_PLUGIN_CATALOG} from './mixer-tools.js';
+import {pluginDisplayName} from './plugin-names.js';
 import {fxSlotMenuItems,savedSlotPlugins} from './mixer-fx-slot-menu.js';
 import {registerPluginWindow,refreshPluginWindows} from './plugin-window-registry.js';
 import {rulerScale,rulerBarMarkup,rulerGridWidths} from './ruler-scale.js';
@@ -294,9 +298,29 @@ function paintClipWaves(){
   const label=element.querySelector('.audio-clip-label');if(label&&label.hidden===waiting)label.hidden=!waiting;
  }
 }
-function paintPlaylistSelection(){$$('#playlist .clip[data-clip]').forEach(el=>el.classList.toggle('selected',playlistSelection.has(el.dataset.clip)));try{paintAudioEditor();}catch{}playlistNavigator?.refresh();logicShellHooks.selection?.();}
+function paintPlaylistSelection(){$$('#playlist .clip[data-clip]').forEach(el=>el.classList.toggle('selected',playlistSelection.has(el.dataset.clip)));try{paintAudioEditor();}catch{}playlistNavigator?.refresh();logicShellHooks.selection?.();followEditorSelection();}
+/** The open editor shows what is selected: a MIDI region opens in the MIDI editor, an audio region in the audio editor. */
+let editorFollow='';
+function followEditorSelection(){
+ const clip=selectedClip&&playlistSelection.has(selectedClip)?findClip(selectedClip):null,key=clip?.id||'';if(key===editorFollow)return;editorFollow=key;if(!clip||typeof editorPaneKind==='undefined'||!editorPaneVisible()||editorPaneKind==='step')return;
+ if(clip.patternId){if(clip.id===pianoShown.clip?.id&&editorPaneKind==='piano')return;pianoFocus={row:clip.track};if(editorPaneKind==='piano')renderPiano();else setTimeout(()=>openEditorPane('piano'),0);}
+ else if(editorPaneKind==='piano')setTimeout(()=>openEditorPane('audio'),0);
+}
+function followEditorTrack(row){
+ const changedRow=pianoFocus?.patternId||pianoFocus?.row!==row;pianoFocus={row};if(!changedRow||!editorPaneVisible()||editorPaneKind==='step'||pianoDraft?.tl.saving&&pianoDraft.tl.row===row)return;
+ const kind=trackEditorKind(row);if(kind===editorPaneKind){if(kind==='piano')renderPiano();}else setTimeout(()=>openEditorPane(kind),0);
+}
+/** The editor a track opens: MIDI for an instrument (or a track that holds patterns), audio for the rest. */
+function trackEditorKind(row=selectedTrackRow()){
+ const clip=selectedClip?findClip(selectedClip):null;if(clip&&(row===null||clip.track===row))return clip.patternId?editorForPattern(project.patterns.find(item=>item.id===clip.patternId)):'audio';
+ if(row===null)return'piano';const laneId=project.cloud?.timelineLaneIds?.[row];
+ return project.channels.some(item=>!item.patternSource&&item.laneId===laneId&&(item.type==='instrument'||item.instrumentType))||(project.clips||[]).some(item=>item.patternId&&item.track===row)?'piano':'audio';
+}
 const findClip=id=>allClips().find(c=>c.id===id);
-const pattern=()=>project.patterns.find(p=>p.id===project.selectedPattern)||project.patterns[0];
+/* Trashlab MIDI editor: it belongs to the selected track (tl-piano-model.js). `pianoDraft` stands in for the pattern of
+ * an instrument track that has no region yet; pianoView0 is what the last render resolved (region, lane, song position). */
+let pianoDraft=null,pianoFocus=null,pianoClipId=null,pianoShown={state:'none',row:null,laneId:null,clip:null,origin:0},pianoSmart={on:false,root:'C',scale:'Chromatic'};
+const pattern=()=>pianoDraft||project.patterns.find(p=>p.id===project.selectedPattern)||project.patterns[0];
 const channel=()=>project.channels.find(c=>c.id===selectedChannel)||project.channels[0];
 // Hardware MIDI input (assigned after the typing audition below) and FL's
 // Piano roll "preview notes" helper, which is on by default.
@@ -305,7 +329,7 @@ function queueRackControlSync(){if(rackControlSyncTimer!==null)return;rackContro
 function toast(message){queueRackControlSync();/* Illogic: Logic wording (region, Tracks area, Step Sequencer) on every toast */$('#toast').textContent=logicCopy(message);$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),3500);$('#status-message').textContent=filePickerFeedbackMessage(playClockReadFeedback(message));}
 function fail(e){if(e?.name==='AbortError'||e?.rollbackShown)return;/* 409 tempo_stretch_* (a running/finished Adapt Project Tempo job): Logic wording; follow a running job */{const tempoMessage=e&&typeof e==='object'?tempoStretchMessage(e):null;if(tempoMessage&&String(e.code||'').startsWith('tempo_')){e.message=tempoMessage;if(e.code==='tempo_stretch_in_progress')window.vegetableStudio?.tempoAdapt?.controller?.watch(e.details?.job_id||e.data?.error?.details?.job_id);}}/* a refused save is shown once, by engine.onEditRejected */if(isMixRevisionConflict(e)){e.message=MIX_CONFLICT_NOTICE;noteMixConflict(e);}lastOperationError={message:e.message||String(e),code:e.code||'',status:e.status||'',at:Date.now()};try{clientLog('operation-error',{message:String(lastOperationError.message).slice(0,200),code:lastOperationError.code||null,stack:String(e?.stack||'').split('\n').slice(1,4).join(' | ').slice(0,300)});}catch{}if(historyUiOperation)historyUiOperation.error=lastOperationError.message;if(audioImportFeedback?.active&&audioImportFeedback.scope===JSON.stringify(fileImportScope()))audioImportFeedback.error=lastOperationError.message;const reading=currentPlayClockRead();if(reading)reading.error=lastOperationError.message;console.error(e);toast(lastOperationError.message);}
 function checkpoint(){}
-function changed(render=true){syncProjectStepPiano(project);audioRangeRevision++;dirty=true;engine.update(project);if(render)renderAll();else renderSummary();}
+function changed(render=true){if(pianoDraft)commitPianoDraft();syncProjectStepPiano(project);audioRangeRevision++;dirty=true;engine.update(project);if(render)renderAll();else renderSummary();}
 function edit(fn,render=true){if(tempoAdaptBlocked())return false;if(importEditQueue.length&&!importDraining&&!fileImportInFlight())drainImportQueue();if(workspaceBusy()&&importEditGate()||importEditQueue.length&&!importDraining){/* Logic/FL: an edit made during a file import queues behind it (never refused) */return queueBehindImport('Edit',()=>edit(fn,render));}if(workspaceBusy()){clientLog('edit-refused',{blockers:cloudBlockerReasons().map(reason=>({reason,forMs:Math.round(performance.now()-(cloudBlockerSince.get(reason)??performance.now()))}))});toast('Wait for the cloud operation to finish.');return false;}if(rackClipboardBusy){toast('Wait for the Channel Rack clipboard operation to finish.');return false;}if(rackGraph?.writing&&!rackGraphLocalCommit){toast('Wait for the step velocity edit to finish.');return false;}if(rangeBusy()){toast('Wait for the current audio range request to finish.');return false;}if(sliceBusy()){toast('Wait for the cloud pattern slice to finish.');return false;}if(cloudLibrary?.writeBusy){toast('Wait for the cloud library operation to finish.');return false;}if(engine.editBlocked){toast('Waiting for Freestyle to finish the previous edit…');return false;}if(!engine.ready){openCloudPanel().catch(fail);return false;}activePlaylistCancel?.();activePianoCancel?.();if(!rackEditKeepsGesture)activeRackCancel?.();checkpoint();const lengthsBefore=patternLengthsNow();fn();rackViewCache=null;/* edits mutate `project` in place: the identity-keyed rack view must be rebuilt */changed(render);followPatternLengths(lengthsBefore);return true;}
 // Round 12: the rack's own step saves (source registration, queued-click
 // replay) must not cancel the click the user is holding; it commits per cell
@@ -640,7 +664,7 @@ function patternSliceStep(controller){
 // Journaled slices leave Undo/Redo routing to the journal. Only an in-flight or
 // uncertain slice, or an unjournaled receipt that can still apply, owns it here.
 function sliceOwnsHistory(redo=false){if(sliceRecords().some(controller=>{const state=controller.snapshot();return state.busy||state.status==='uncertain';}))return true;const controller=sliceHistoryController(redo);return !!controller&&!controller.journaled;}
-function selectPattern(id){clearPianoSelection();stepPage=0;engine.selectedPattern=id;project.selectedPattern=id;selectedNote=null;const p=pattern();selectedChannel=Object.keys(p.notes||{}).find(k=>p.notes[k].length)||Object.keys(p.cloudSources||{})[0]||selectedChannel;syncRackFocus();renderAll();}
+function selectPattern(id){pianoDraft=null;pianoFocus={patternId:id,row:selectedTrackRow()};clearPianoSelection();stepPage=0;engine.selectedPattern=id;project.selectedPattern=id;selectedNote=null;const p=pattern();selectedChannel=Object.keys(p.notes||{}).find(k=>p.notes[k].length)||Object.keys(p.cloudSources||{})[0]||resolvePianoNow().channel?.id||selectedChannel;syncRackFocus();renderAll();}
 function addPattern(){const applied=edit(()=>{const p={id:'local-'+uid(),name:`Pattern ${project.patterns.length+1}`,bars:1,steps:{},notes:{}};project.patterns=project.patterns.filter(p=>p.id!=='empty');project.patterns.push(p);project.selectedPattern=p.id;});if(applied)toast('New pattern. Add steps or draw notes.');}
 function uiFeature(feature,options={}){return studioApiFeatureAvailability(feature,{project,...options});}
 function requireUiFeature(feature,options={}){return assertStudioApiFeature(feature,{project,...options});}
@@ -943,7 +967,7 @@ function renderBarRuler(ruler,bars,pxPerBar,{attribute='data-beat',subLabels=tru
 }
 let pianoRulerBars=16;
 /** Piano Roll ruler and grid at the editor's own zoom (called on render and on every zoom). */
-function renderPianoRuler(bars=pianoRulerBars){pianoRulerBars=bars;const ruler=$('#piano-ruler');if(ruler)renderBarRuler(ruler,bars,pianoBarWidth,{attribute:'data-piano-beat',subLabels:false,host:$('#piano')});}
+function renderPianoRuler(bars=pianoRulerBars){pianoRulerBars=bars;const ruler=$('#piano-ruler'),host=$('#piano');if(!ruler)return;const grid=pianoGridBeats(pianoBarWidth),key=`${bars}:${grid}:${Math.round(pianoBarWidth)}`;host.style.setProperty('--tl-cell',`calc(${grid/4} * var(--bar))`);for(const [name,value]of Object.entries(rulerGridWidths(pianoBarWidth)))host.style.setProperty(`--grid-${name}`,value);if(ruler.dataset.rulerScale===key)return;ruler.innerHTML=pianoRulerMarkup(bars,pianoBarWidth);ruler.dataset.rulerScale=key;}
 /** The header column's own top-left cell: opaque and above the ruler, so the ruler is clipped at the column edge. */
 function ensureTimelineCorner(ruler){
  if(document.getElementById('timeline-corner'))return;
@@ -1169,7 +1193,7 @@ function pluginParameterAutomation(controller,plugin,parameter){
  */
 function savedChainPlugins(chain){
  const rows=Array.isArray(chain)?chain:[],slots=new Set(),plugins=[];
- for(const item of rows){if(!item||typeof item!=='object'||!Number.isInteger(item.position)||item.position<0||typeof item.pluginKey!=='string'||!item.pluginKey||slots.has(item.position))return[];slots.add(item.position);plugins.push({...item,index:item.position,instance_id:item.pluginKey,...(typeof item.type==='string'&&item.type?{type_id:item.type}:{}),name:item.name||item.type||'Cloud plugin',bypassed:item.bypassed===true,savedChain:true});}
+ for(const item of rows){if(!item||typeof item!=='object'||!Number.isInteger(item.position)||item.position<0||typeof item.pluginKey!=='string'||!item.pluginKey||slots.has(item.position))return[];slots.add(item.position);plugins.push({...item,index:item.position,instance_id:item.pluginKey,...(typeof item.type==='string'&&item.type?{type_id:item.type}:{}),name:pluginDisplayName(item),bypassed:item.bypassed===true,savedChain:true});}
  return plugins.sort((a,b)=>a.index-b.index);
 }
 /** The channel's plugin window target: a live indexed slot, else an instrument channel's saved instrument slot. */
@@ -1205,7 +1229,7 @@ function lanePanAutomation(laneId,name,pan=laneId?laneMixValue(laneId,'pan',0):0
 let lastNonzeroSnap=Number($('#snap').value)||.25;
 $('#snap').addEventListener('change',()=>{const value=Number($('#snap').value);if(Number.isFinite(value)&&value>0)lastNonzeroSnap=value;activePianoCancel?.();activePlaylistCancel?.();});
 function toggleSnap(){const input=$('#snap'),current=Number(input.value);if(current>0){lastNonzeroSnap=current;input.value='0';}else input.value=String(lastNonzeroSnap);input.dispatchEvent(new Event('change',{bubbles:true}));toast(Number(input.value)>0?`Snap: ${input.selectedOptions[0]?.textContent||input.value}`:'Snap: None');}
-function pianoSnapOptions(){return{mainSnap:Number($('#snap').value),gridBeats:.25,beatsPerBar:4};}
+function pianoSnapOptions(){const grid=pianoGridBeats(pianoBarWidth);return{mainSnap:Number($('#snap').value)>0?grid:0,gridBeats:grid,beatsPerBar:4};}
 function pianoSnap(){return resolvePianoSnap(pianoSnapMode,pianoSnapOptions());}
 function quantizePiano(beat,{bypass=false}={}){return quantizePianoPosition(Math.max(0,beat),bypass?'none':pianoSnapMode,pianoSnapOptions());}
 function setPianoSnap(mode){
@@ -1782,16 +1806,23 @@ function previewMixerChain({laneId,transform}){
 }
 function mixerFxKey(row){return JSON.stringify([engine.projectId,row?.kind,row?.id]);}
 /** One live chain read per (lane, scope): the Inspector strip and the Mixer strip of the selected track.
- * A busy workspace defers it (retried on the next repaint and by a short timer); a failed read is not looped. */
-const stripChainAttempts=new Map();let stripChainTimer=null;
+ * A busy workspace defers it (retried on the next repaint and by a short timer). A dropped answer is asked for again at
+ * once, a failed one after 1, 2, 4 … 15 s, for as long as the track stays selected. */
+const stripChainAttempts=new Map(),stripChainFailures=new Map();let stripChainTimer=null,stripChainRetry=null;
+function retryStripChain(key,wait){clearTimeout(stripChainRetry);stripChainRetry=setTimeout(()=>{stripChainAttempts.delete(key);const live=currentMixerRow();if(live&&mixerFxKey(live)===key)queueStripChainRead(live);},wait);}
+/** The same scope with a re-read project (the canonical refresh after an edit, or a background re-read): when the saved chain
+ * still lists the same effects, the chain already read is still the chain. Asked before drawing, so the cards stay in place. */
+function keepStripChain(row){
+ if(!row||row.kind!=='lane')return false;const state=mixerFxStates.get(mixerFxKey(row));if(!state||state.reading||state.busy||state.acceptedProject===project||state.readScope!==JSON.stringify(mixerScope())||!Array.isArray(state.plugins)||state.preview||state.readError)return false;
+ const savedIds=(Array.isArray(row.rawPersisted?.pluginChain)?row.rawPersisted.pluginChain:[]).map(item=>item?.pluginKey??item?.plugin_key??null),liveIds=state.plugins.map(plugin=>plugin?.instance_id??plugin?.instanceId??plugin?.id??null);
+ if(savedIds.length!==liveIds.length||!savedIds.every((id,index)=>id&&id===liveIds[index]))return false;state.acceptedProject=project;state.requestProject=project;return true;
+}
 function queueStripChainRead(row){
  if(!row||row.kind!=='lane'||!engine.ready||!restMixer?.isRestMode)return;
  const key=mixerFxKey(row),scope=JSON.stringify(mixerScope()),state=mixerFxStates.get(key);
  if(state?.reading||state?.busy)return;
  if(state?.acceptedProject===project&&state?.readScope===scope&&Array.isArray(state.plugins))return;
- // The same scope with a re-read project (the canonical refresh after an edit): the chain the edit confirmed is still the chain; keep it without another read.
- const savedIds=(Array.isArray(row.rawPersisted?.pluginChain)?row.rawPersisted.pluginChain:[]).map(item=>item?.pluginKey??item?.plugin_key??null),liveIds=(state?.plugins||[]).map(plugin=>plugin?.instance_id??plugin?.instanceId??plugin?.id??null);
- if(state&&state.readScope===scope&&Array.isArray(state.plugins)&&!state.preview&&!state.readError&&state.acceptedProject!==project&&savedIds.length===liveIds.length&&savedIds.every((id,index)=>id&&id===liveIds[index])){state.acceptedProject=project;state.requestProject=project;queueMicrotask(()=>{try{decorateMixerHost($('#mixer-strips'));syncInspectorStrips();}catch{}});return;}
+ if(keepStripChain(row)){queueMicrotask(()=>{try{decorateMixerHost($('#mixer-strips'));syncInspectorStrips();}catch{}});return;}
  // One display read per (lane, scope). A project re-read in the same scope does not repeat it: the saved chain
  // (pluginKey = live instance id) already reflects the edit, and edits verify through their own controller.
  const attempt=stripChainAttempts.get(key);if(attempt?.scope===scope)return;
@@ -1805,12 +1836,14 @@ function queueStripChainRead(row){
 /** Display read for a strip: only listLanePlugins (shared inventory cache; no project re-read). A lane with
  * no live chain keeps showing its saved chain. Edits still verify through their own controller. */
 async function readStripChain(c,row,scope){
- const key=mixerFxKey(row),prior=mixerFxStates.get(key);if(prior?.busy||prior?.reading||scope!==JSON.stringify(mixerScope()))return;
- const owner=project,options=scopedMixerOptions(c),controller=new MixerToolsController(options),started=performance.now();
- let result;try{result=await controller.listLanePlugins(row.id,{cached:true});}catch(error){clientLog('strip-chain-read',{laneId:row.id,ok:false,code:error?.code??null,status:error?.status??null,ms:Math.round(performance.now()-started)});return;}
- const now=mixerFxStates.get(key);if(project!==owner||scope!==JSON.stringify(mixerScope())||now?.busy||now?.reading||now!==prior)return;
+ const key=mixerFxKey(row),prior=mixerFxStates.get(key),again=()=>retryStripChain(key,60);if(prior?.busy||prior?.reading||scope!==JSON.stringify(mixerScope()))return again();
+ const options=scopedMixerOptions(c),controller=new MixerToolsController(options),started=performance.now();
+ let result;try{result=await controller.listLanePlugins(row.id,{cached:true});}catch(error){clientLog('strip-chain-read',{laneId:row.id,ok:false,code:error?.code??null,status:error?.status??null,ms:Math.round(performance.now()-started)});const failures=(stripChainFailures.get(key)||0)+1;stripChainFailures.set(key,failures);retryStripChain(key,Math.min(15000,500*2**failures));return;}
+ stripChainFailures.delete(key);
+ // The scope names the project, track and revision. A background re-read of that same project in the meantime does not make this chain stale; a dropped answer is read again.
+ const now=mixerFxStates.get(key);if(scope!==JSON.stringify(mixerScope())||now?.busy||now?.reading||now!==prior)return again();
  const raw=Array.isArray(result?.plugins)?result.plugins:null;if(!raw||raw.some(plugin=>!plugin||typeof plugin!=='object'||!Number.isInteger(plugin.index??plugin.plugin_index)))return;
- mixerFxStates.set(key,{...(prior||{}),plugins:normalizeLoadedPlugins(raw),savedOnly:[],knownBypass:new Set(raw.filter(plugin=>typeof plugin.bypassed==='boolean').map(plugin=>plugin.index??plugin.plugin_index)),readScope:scope,acceptedProject:owner,requestScope:scope,requestProject:owner,reading:false,readError:null});
+ mixerFxStates.set(key,{...(prior||{}),plugins:normalizeLoadedPlugins(raw),savedOnly:[],knownBypass:new Set(raw.filter(plugin=>typeof plugin.bypassed==='boolean').map(plugin=>plugin.index??plugin.plugin_index)),readScope:scope,acceptedProject:project,requestScope:scope,requestProject:project,reading:false,readError:null});
  clientLog('strip-chain-read',{laneId:row.id,ok:true,slots:raw.length,stale:result.stale===true,ms:Math.round(performance.now()-started)});renderEffects();
 }
 async function readMixerFxSlots(c,row,scope,{anyEditor=false}={}){
@@ -1875,8 +1908,8 @@ function effectSlotMenu(event){
  const neighbour=(controller,current,delta)=>{const sorted=controller.plugins.map(item=>item.index).filter(Number.isInteger).sort((a,b)=>a-b),to=sorted[sorted.indexOf(current.index)+delta];if(!Number.isInteger(to))throw new Error(`${plugin.name} is already at the ${delta<0?'top':'bottom'} of the chain.`);return to;};
  const edit=(work)=>editEffectSlot(c,plugin,row,scope,owner,work);
  menu(event,fxSlotMenuItems({plugin,slotIndex:index,loadedIndexes:plugins.map(item=>item.index),ready:engine.ready,busy:!!state?.busy||!!state?.reading,recovery:!!state?.controller?.pluginMutation?.requiresInspection,bypassKnown,actions:{
-  select:()=>openSelectedMixerTools(c,{initialTab:'catalog'}),
-  replace:()=>openSelectedMixerTools(c,{initialTab:'catalog',replacePlugin:plugin}),
+  select:()=>openEffectPicker(c),
+  replace:()=>openEffectPicker(c,{replacing:plugin}),
   editor:()=>pluginDialog(c,plugin,{nativeFirst:true}),
   bypass:()=>bypassEffectSlot(c,plugin,row,scope,owner),
   up:()=>edit(async(controller,current)=>{await controller.move(current,neighbour(controller,current,-1));return `${plugin.name} moved up.`;}),
@@ -1926,7 +1959,7 @@ function retryMixerEqWhenIdle(laneId,projectId,{deferred=false}={}){
   else if(currentMixerRow()?.id===laneId)renderEffects();
  })().catch(error=>clientLog('mixer-eq-load-retry',{laneId,message:String(error?.message||error).slice(0,160)}));
 }
-function renderEffects(){const owner=project,row=currentMixerRow(),base=mixerRowChannel(row),scope=JSON.stringify(mixerScope()),state=mixerFxStates.get(mixerFxKey(row)),cached=!state?.reading&&state?.acceptedProject===owner&&state?.readScope===scope&&Array.isArray(state.plugins),c=cached?{...base,plugins:state.plugins}:base,name=c?.name||'Mixer',plugins=normalizeLoadedPlugins(c?.plugins),recovery=!!state?.controller?.pluginMutation?.requiresInspection;$('#mixer-selected-title').textContent='- '+name;
+function renderEffects(){const owner=project,row=currentMixerRow();keepStripChain(row);const base=mixerRowChannel(row),scope=JSON.stringify(mixerScope()),state=mixerFxStates.get(mixerFxKey(row)),cached=!state?.reading&&state?.acceptedProject===owner&&state?.readScope===scope&&Array.isArray(state.plugins),c=cached?{...base,plugins:state.plugins}:base,name=c?.name||'Mixer',plugins=normalizeLoadedPlugins(c?.plugins),recovery=!!state?.controller?.pluginMutation?.requiresInspection;$('#mixer-selected-title').textContent='- '+name;
  if(restMixer?.isRestMode&&activeEditor()==='mixer'&&mixerFxReadRequests.has(mixerFxKey(row))&&row?.kind==='lane'&&base?.plugins.some(plugin=>plugin.index===null)&&!cached&&!state?.reading&&!state?.busy&&(state?.requestScope!==scope||state?.requestProject!==owner))queueMicrotask(()=>readMixerFxSlots(base,row,scope).catch(fail));
  // Logic: the selected track's channel strip (Inspector and Mixer) shows its real chain. Read the live
  // slots (listLanePlugins) once per selection and scope, whichever pane is open.
@@ -1945,7 +1978,7 @@ function renderEffects(){const owner=project,row=currentMixerRow(),base=mixerRow
  $$('#effect-rack [data-plugin]').forEach(button=>button.onclick=()=>pluginDialog(c,plugins.find(plugin=>plugin.index===+button.dataset.plugin)).catch(fail));
  $$('#effect-rack [data-remove-missing]').forEach(button=>button.onclick=event=>{event?.preventDefault();event?.stopPropagation();return removeMissingEffect(c,row,scope,owner,button.dataset.removeMissing).catch(fail);});
  $$('#effect-rack [data-plugin-bypass]').forEach(button=>button.onclick=event=>{event?.preventDefault();event?.stopPropagation();return bypassEffectSlot(c,plugins.find(plugin=>plugin.index===+button.dataset.pluginBypass),row,scope,owner).catch(fail);});
- $$('#effect-rack [data-add-effect]').forEach(button=>button.onclick=()=>openSelectedMixerTools(c,{initialTab:'catalog'}).catch(fail));$('#cloud-more-fx').onclick=()=>openSelectedMixerTools(c).catch(fail);
+ $$('#effect-rack [data-add-effect]').forEach(button=>button.onclick=()=>openEffectPicker(c,{anchor:button}));$('#cloud-more-fx').onclick=()=>openSelectedMixerTools(c).catch(fail);
  // Logic strips show each strip's chain; FX state changes repaint them (and the Inspector's) here.
  decorateMixerHost($('#mixer-strips'));syncInspectorStrips();
  try{followPluginLink(row);}catch(error){clientLog('logic-plugin-link-error',{message:String(error?.message||error).slice(0,160)});}
@@ -1960,6 +1993,42 @@ function paintEffectOwner(row){
  if(color)pane.style.setProperty('--tl-fx-c',color);else pane.style.removeProperty('--tl-fx-c');
  const icon=$('#mixer .tl-drawer-icon'),drawn=lane?.querySelector('.track-label svg')?.outerHTML||'';if(icon&&icon.dataset.of!==drawn){icon.dataset.of=drawn;icon.innerHTML=drawn;}
 }
+/* ---------- Add Effect ---------- */
+var effectPicker=null;const addingEffects=new Map();// row key → names whose card is shown while Freestyle loads them
+/** The Add Effect list for a channel, over `anchor`. With `replacing`, the chosen effect takes that slot. */
+function openEffectPicker(c,{anchor=document.activeElement,replacing=null,row:known=null,pick=null}={}){
+ if(!engine.ready)return openCloudPanel();const row=known||currentMixerModel().rows.find(item=>c?.laneId?item.kind==='lane'&&item.id===c.laneId:item.kind==='bus'&&item.id===(c?.busId??c?.id))||currentMixerRow();if(!row)return;
+ effectPicker||=new EffectPicker({fail,load:()=>{const {c}=effectPicker.source,controller=new MixerToolsController(scopedMixerOptions(c));return controller.readCatalog({checkHost:false,cached:true});}});effectPicker.source={c};
+ effectPicker.open({anchor,kind:row.kind,title:replacing?`Replace ${replacing.name}`:'Effects',pick:pick||(item=>addEffect(c,row,item,replacing))});
+}
+/** The chosen effect's card appears at once; Freestyle loads it behind that. Several picks in a row wait for each other. */
+let effectAdds=Promise.resolve();
+const effectChainIdle=async key=>{for(let waited=0;(mixerFxStates.get(key)?.busy||mixerFxStates.get(key)?.reading)&&waited<8000;waited+=60)await new Promise(done=>setTimeout(done,60));};
+/** Several removals in a row wait for each other; each finds its effect by identity, whatever its slot is by then. */
+function removeEffect(c,row,plugin){
+ const owner=engine.projectId,run=async()=>{await effectChainIdle(mixerFxKey(row));if(owner!==engine.projectId)return false;return editEffectSlot(c,plugin,row,JSON.stringify(mixerScope()),project,async(controller,current)=>{await controller.remove(current);return `${plugin.name} removed.`;});};
+ const done=effectAdds.then(run,run);effectAdds=done.catch(()=>{});return done;
+}
+function addEffect(c,row,item,replacing=null){
+ const key=mixerFxKey(row),owner=engine.projectId,entry={name:item.name};if(!replacing)addingEffects.set(key,[...(addingEffects.get(key)||[]),entry]);renderEffects();if(!replacing)effectsPanel?.reveal();
+ const run=async()=>{
+  try{
+   await effectChainIdle(key);
+   if(owner!==engine.projectId)return;if(!directLevelEditable()||engine.interacting)throw new Error('Finish the current edit before adding an effect.');
+   const options=scopedMixerOptions(c),controller=new MixerToolsController(options);if(controller.pluginMutation?.requiresInspection)return openSelectedMixerTools(c);
+   const state={...mixerFxStates.get(key),busy:true,controller,error:null};mixerFxStates.set(key,state);if(replacing)renderEffects();
+   try{
+    await engine.flush();options.assertScope();await controller.readCatalog({checkHost:false,cached:true});options.assertScope();
+    if(replacing){await controller.refreshPlugins();options.assertScope();const id=effectInstance(replacing),current=controller.plugins.find(plugin=>effectInstance(plugin)===id);if(!current)throw new Error(`${replacing.name} is no longer in this slot. The chain was refreshed.`);await controller.replacePlugin(current,item.id);}
+    else await controller.loadPlugin(item.id);
+    options.assertScope();state.plugins=controller.plugins;state.savedOnly=controller.savedOnlyPlugins();state.knownBypass=controller.knownBypassIndexes;state.readScope=JSON.stringify(mixerScope());state.acceptedProject=project;state.requestScope=state.readScope;state.requestProject=project;state.readError=null;
+    if(controller.pluginMutation?.requiresInspection)toast('Effect confirmation pending. Open FX and inspect the operation.');
+   }catch(error){state.error=error.message;if(controller.plugins.length)state.plugins=controller.plugins;throw error;}
+   finally{state.busy=false;}
+  }finally{const left=(addingEffects.get(key)||[]).filter(other=>other!==entry);left.length?addingEffects.set(key,left):addingEffects.delete(key);if(owner===engine.projectId)renderEffects();}
+ };
+ const done=effectAdds.then(run,run);effectAdds=done.catch(()=>{});return done;
+}
 function renderEffectCards(row,c,plugins,{busy,reading,scope,owner}){
  const host=$('#effect-rack');if(!host||$('#mixer')?.classList.contains('hidden')||!row||!restMixer?.isRestMode){host?.classList.remove('has-cards');return;}
  effectsPanel||=new EffectsPanel({fail,log:clientLog,idle:pluginDialogIdle,
@@ -1971,17 +2040,17 @@ function renderEffectCards(row,c,plugins,{busy,reading,scope,owner}){
    return new LaneEqController({...base,send:studioEqSender(options.fetch),onBegin:({band})=>{try{return history?.beginExternalStep?.({kind:'eq_band',label:label(band)})??null;}catch{return null;}},
     onCommit:({band,before,after,token})=>{if(token)history.finishExternalStep(token,step({band,before,after}));else history?.recordExternalStep?.({kind:'eq_band',label:label(band),scope:history.context(),...step({band,before,after})});},onFail:({token,error})=>{if(token)history.failExternalStep(token,error);}});},
   bypass:card=>bypassEffectSlot(card.c,card.plugin,card.row,card.scope,card.owner),
-  remove:card=>editEffectSlot(card.c,card.plugin,card.row,card.scope,card.owner,async(controller,current)=>{await controller.remove(current);return `${card.plugin.name} removed.`;}),
-  open:card=>pluginDialog(card.c,card.plugin,{nativeFirst:!String(card.plugin.type_id??'').startsWith('native-')}),add:()=>openSelectedMixerTools(effectsPanel.c,{initialTab:'catalog'}),
+  remove:card=>removeEffect(card.c,card.row,card.plugin),settled:card=>effectAdds.then(()=>effectChainIdle(mixerFxKey(card.row))),
+  open:card=>pluginDialog(card.c,card.plugin,{nativeFirst:!String(card.plugin.type_id??'').startsWith('native-')}),add:event=>openEffectPicker(effectsPanel.c,{anchor:event.currentTarget||effectsPanel.addButton}),
   record:(card,changes)=>recordPluginGestureHistory({c:card.c,plugin:card.plugin,changes,scope:engine.patternHistory?.context?.(),dialog:{controller:card.controller,isOpen:()=>!card.gone,repaint:()=>card.paint(),refreshGui:()=>effectsPanel.later(card)}}),
   parameterMenu:(event,card,parameter)=>{const row=parameter.row,control=parameter.control,physical=control?.form==='physical',unit=physical?control.unit||'':'%',reset=parameter.resetValue,shown=physical?parameter.value:Math.round(parameter.value*1000)/10;
    menu(event,[['Reset','double-click',()=>parameter.set(reset),reset===null],['Type in value…',unit,()=>textDialog(`${card.plugin.name} · ${parameter.name}`,`${parameter.name}${unit?` (${unit})`:''}`,String(shown),text=>{const value=Number(text);if(!Number.isFinite(value))return fail(new Error('Enter a number.'));parameter.set(physical?value:value/100);})],...row&&card.controller?[null,automationMenuItem(pluginParameterAutomation(card.controller,card.plugin,row))]:[]]);},
   slotMenu:(event,card)=>{const list=effectsPanel.live,at=list.indexOf(effectInstance(card.plugin)),move=delta=>editEffectSlot(card.c,card.plugin,card.row,card.scope,card.owner,async(controller,current)=>{const order=controller.plugins.map(item=>item.index).filter(Number.isInteger).sort((a,b)=>a-b),to=order[order.indexOf(current.index)+delta];if(!Number.isInteger(to))throw new Error(`${card.plugin.name} is already at the ${delta<0?'start':'end'} of the chain.`);await controller.move(current,to);return `${card.plugin.name} moved.`;});
-   menu(event,[['Move left','',()=>move(-1).catch(fail),at<=0],['Move right','',()=>move(1).catch(fail),at<0||at>=list.length-1],null,['Replace…','',()=>openSelectedMixerTools(card.c,{initialTab:'catalog',replacePlugin:card.plugin}).catch(fail)],['All parameters…','',()=>pluginDialog(card.c,card.plugin).catch(fail)],['Remove','',()=>effectsPanel.run(()=>effectsPanel.deps.remove(card))]]);},
+   menu(event,[['Move left','',()=>move(-1).catch(fail),at<=0],['Move right','',()=>move(1).catch(fail),at<0||at>=list.length-1],null,['Replace…','',()=>openEffectPicker(card.c,{anchor:card.element,replacing:card.plugin})],['All parameters…','',()=>pluginDialog(card.c,card.plugin).catch(fail)],['Remove','',()=>effectsPanel.run(()=>card.leave())]]);},
   mixer:row=>{const current=currentMixerModel().rows.find(item=>item.key===row.key);if(!current)return null;const read=control=>{const value=current.values?.[control];return{value:value?.known?Number(value.value):control==='gain'?1:0,known:!!value?.known,enabled:!!(current.controls?.[control]?.enabled&&value?.known)};};return{gain:read('gain'),pan:read('pan')};},
   mix:{preview:(row,control,value)=>liveMixerControl({row,value,scope:mixerScope()},control),commit:(row,control,before,value)=>{const current=currentMixerModel().rows.find(item=>item.key===row.key);if(!current)throw new Error('Select the track again.');return mixerControl({row:structuredClone(current),before,value,scope:mixerScope()},control);}}});
  effectsPanel.c=c;effectsPanel.live=plugins.filter(plugin=>Number.isInteger(plugin.index)&&plugin.index>=0).map(effectInstance);
- effectsPanel.render(host,{key:`${engine.projectId}|${engine.loadVersion}|${row.key}`,row,c,plugins,busy,reading,ready:engine.ready,signature:plugin=>effectSlotMark(row,plugin)});for(const card of effectsPanel.cards.values()){card.scope=scope;card.owner=owner;}
+ effectsPanel.render(host,{key:`${engine.projectId}|${engine.loadVersion}|${row.key}`,row,c,plugins:[...plugins,...(addingEffects.get(mixerFxKey(row))||[]).map(({name})=>({name,pending:true}))],busy,reading,ready:engine.ready,signature:plugin=>effectSlotMark(row,plugin)});for(const card of effectsPanel.cards.values()){card.scope=scope;card.owner=owner;}
  host.classList.add('has-cards');paintEffectOwner(row);
  // The track's own EQ and its output keep a place in the FX menu.
  const more=$('#cloud-more-fx');if(more){more.setAttribute('aria-haspopup','menu');more.onclick=event=>{event.stopPropagation();const open=host.classList.contains('eq-open'),hasEq=!!host.querySelector('.mixer-eq-host')?.childElementCount;
@@ -2041,7 +2110,7 @@ function logicSlotMenu(row,plugin,event){
  const neighbour=(controller,current,delta)=>{const sorted=controller.plugins.map(item=>item.index).filter(Number.isInteger).sort((a,b)=>a-b),to=sorted[sorted.indexOf(current.index)+delta];if(!Number.isInteger(to))throw new Error(`${plugin.name} is already at the ${delta<0?'top':'bottom'} of the chain.`);return to;};
  const edit=work=>editEffectSlot(c,plugin,row,scope,owner,work);
  menu(event,fxSlotMenuItems({plugin,slotIndex:plugin.index,loadedIndexes:loaded.map(item=>item.index),ready:engine.ready,busy:!!state?.busy||!!state?.reading,recovery:!!state?.controller?.pluginMutation?.requiresInspection,bypassKnown:!!plugin.bypassKnown,actions:{
-  select:()=>openSelectedMixerTools(c,{initialTab:'catalog'}),replace:()=>openSelectedMixerTools(c,{initialTab:'catalog',replacePlugin:plugin}),editor:()=>pluginDialog(c,plugin,{nativeFirst:true}),bypass:()=>bypassEffectSlot(c,plugin,row,scope,owner),
+  select:()=>openEffectPicker(c),replace:()=>openEffectPicker(c,{replacing:plugin}),editor:()=>pluginDialog(c,plugin,{nativeFirst:true}),bypass:()=>bypassEffectSlot(c,plugin,row,scope,owner),
   up:()=>edit(async(controller,current)=>{await controller.move(current,neighbour(controller,current,-1));return `${plugin.name} moved up.`;}),
   down:()=>edit(async(controller,current)=>{await controller.move(current,neighbour(controller,current,1));return `${plugin.name} moved down.`;}),
   remove:()=>edit(async(controller,current)=>{await controller.remove(current);return `${plugin.name} removed from ${c?.name||'this track'}.`;}),
@@ -2178,10 +2247,10 @@ function logicStripHandlers(){
   onInstrumentMenu:(row,instrument,event)=>{const node=event?.target?.closest?.('.logic-instrument')||event?.target,rect=node?.getBoundingClientRect?.()||null;selectLogicStrip(row);return logicInstrumentMenu(row,instrument,event,rect);},
   onCopyPlugin:(row,drop)=>copyLogicPlugin(row,drop),
   // The slot's rectangle is read before selecting the strip (selection repaints the strips and detaches the slot).
-  onAddPlugin:(row,slot,event)=>{const node=event?.target?.closest?.('.logic-fx-slot,.logic-audio-fx')||event?.target,rect=node?.getBoundingClientRect?.()||null;selectLogicStrip(row);return addLogicPlugin(row,event,rect);},
+  onAddPlugin:(row,slot,event)=>{const node=event?.target?.closest?.('.logic-fx-slot,.logic-audio-fx')||event?.target,rect=node?.getBoundingClientRect?.()||null;selectLogicStrip(row);return pickStripEffect(row,event,rect);},
   onBypass:(row,plugin)=>{if(!plugin.bypassKnown){selectLogicStrip(row);toast(`Reading ${logicPluginName(plugin)}’s live bypass state; click its power button again once the slot is read.`);return;}return bypassEffectSlot(logicRowPlugins(row).c,plugin,row,JSON.stringify(mixerScope()),project);},
   onSlotMenu:(row,plugin,event)=>logicSlotMenu(row,plugin,event),
-  onReplaceMenu:(row,plugin,event)=>{const node=event?.target?.closest?.('.logic-fx-slot')||event?.target,rect=node?.getBoundingClientRect?.()||null;selectLogicStrip(row);return replaceLogicPlugin(row,plugin,event,rect);},
+  onReplaceMenu:(row,plugin,event)=>{const node=event?.target?.closest?.('.logic-fx-slot')||event?.target,rect=node?.getBoundingClientRect?.()||null;selectLogicStrip(row);return pickStripEffect(row,event,rect,plugin);},
   onMove:(row,plugin,to)=>editEffectSlot(logicRowPlugins(row).c,plugin,row,JSON.stringify(mixerScope()),project,async(controller,current)=>{await controller.move(current,to);return `${logicPluginName(plugin)} moved to slot ${to+1}.`;}),
   onOutput:row=>mixerRoutingDialog.open({laneId:row.id,busId:mixerOutputId(row)}),
   onMode:(row,event)=>menu(event,logicModeMenu()),
@@ -2200,48 +2269,11 @@ function ensureInstrumentCatalogTypes(){
  try{logicInstrumentCatalogRead=Promise.resolve(emptyInstrument.catalog()).then(rememberInstrumentCatalog).catch(error=>{clientLog('logic-instrument-catalog-error',{message:String(error?.message||error).slice(0,160)});const timer=setTimeout(()=>{logicInstrumentCatalogRead=null;},30000);timer?.unref?.();});}
  catch{/* the catalog reader is created later in start-up; the next strip render asks again */}
 }
-/**
- * Logic insert slot: a compact Category ▸ Plug-in menu (with search) anchored at
- * the slot; choosing closes it, adds through the existing guarded add (one Undo
- * step) and opens the new plug-in's window.
- */
-/** Right side of a filled slot (Logic): the same Category ▸ Plug-in menu, with No Plug-in on top; a choice replaces the
- * slot's plug-in in place (one Undo step) and opens the new plug-in's window; No Plug-in removes it. */
-async function replaceLogicPlugin(row,plugin,event,rect=null){
- if(!engine.ready)return openCloudPanel();
- const c=logicRowPlugins(row).c,anchor=event?.target?.closest?.('.logic-fx-slot')||event?.target||null,scope=JSON.stringify(mixerScope()),owner=project,name=logicPluginName(plugin);
- const pick=entry=>Promise.resolve().then(async()=>{
-  if(entry.id==='__no_plugin__')return editEffectSlot(c,plugin,row,scope,owner,async(controller,current)=>{await controller.remove(current);return `${name} removed from ${row.name||'this track'}.`;});
-  const done=showPendingSlot(row,{name:entry.name,at:plugin.index,replace:true});
-  try{await editEffectSlot(c,plugin,row,scope,owner,async(controller,current)=>{await controller.readCatalog({checkHost:true,cached:true});await controller.replacePlugin(current,entry.id);return `${name} replaced by ${entry.name}.`;});}finally{done();}
-  const live=currentMixerModel().rows.find(item=>item.key===row.key)||row,next=logicRowPlugins(live).plugins.find(item=>item.index===plugin.index);
-  if(next&&(next.instance_id??next.instanceId??next.id)!==(plugin.instance_id??plugin.instanceId??plugin.id))return pluginDialog(logicRowPlugins(live).c,next,{nativeFirst:true});
- }).catch(fail);
- let controller;const popup=openLogicPluginMenu(document,{anchor,rect,title:`${row.name||'Track'} · replace ${name}`,onPick:pick});
- try{controller=new MixerToolsController(scopedMixerOptions(c));await controller.readCatalog({checkHost:true,cached:true});}
- catch(error){popup.close();throw error;}
- const id=item=>controller.isRestMode?item.id:item.path,category=item=>typeof item.category==='string'&&item.category.trim()?item.category.trim():'Other';
- popup.setEntries([{id:'__no_plugin__',name:'No Plug-in',category:'No Plug-in',title:`Remove ${name} from this slot`},...(controller.catalog||[]).filter(item=>id(item)).map(item=>({id:id(item),name:item.name||item.label||id(item),category:category(item),disabled:!!item.hostGated,title:item.hostGated?'Not installed on this Freestyle host':''}))]);
-}
-async function addLogicPlugin(row,event,rect=null){
- if(!engine.ready)return openCloudPanel();
- const c=mixerRowChannel(row),anchor=event?.target?.closest?.('.logic-fx-slot')||event?.target||null;
- let controller;const popup=openLogicPluginMenu(document,{anchor,rect,title:`${row.name||'Track'} Audio FX`,onPick:entry=>{/* the slot shows the plug-in in the same task as the pick; Freestyle's add follows */const done=showPendingSlot(row,{name:entry.name});Promise.resolve().then(()=>insertLogicPlugin(row,c,controller,entry,done)).catch(fail).finally(done);}});
- try{controller=new MixerToolsController(scopedMixerOptions(c));await controller.readCatalog({checkHost:true,cached:true});}
- catch(error){popup.close();throw error;}
- const id=item=>controller.isRestMode?item.id:item.path,category=item=>typeof item.category==='string'&&item.category.trim()?item.category.trim():item.availability==='loaded'?'Loaded in this session':'Other';
- popup.setEntries((controller.catalog||[]).filter(item=>id(item)).map(item=>({id:id(item),name:item.name||item.label||id(item),category:category(item),disabled:!!item.hostGated,title:item.hostGated?'Not installed on this Freestyle host':''})));
-}
-async function insertLogicPlugin(row,c,controller,entry,shown=()=>{}){
- const owner=project,options=scopedMixerOptions(c);await engine.flush();options.assertScope();if(owner!==project)throw new Error('The project changed. Choose the plug-in again.');
- const before=new Set((controller.plugins||[]).map(plugin=>plugin.instance_id??plugin.instanceId??plugin.id));toast(`Adding ${entry.name}…`);
- await controller.loadPlugin(entry.id);options.assertScope();
- if(controller.pluginMutation?.requiresInspection){toast('Plug-in confirmation pending. Open FX and inspect the operation.');return;}
- const body=controller.pluginMutation?.result?.structuredContent??controller.pluginMutation?.result,instance=body?.instanceId??body?.response?.instance_id??body?.response?.instanceId;
- const added=controller.plugins.find(plugin=>(plugin.instance_id??plugin.instanceId??plugin.id)===instance)||controller.plugins.find(plugin=>!before.has(plugin.instance_id??plugin.instanceId??plugin.id));
- const key=mixerFxKey(row);mixerFxStates.set(key,{plugins:controller.plugins,savedOnly:controller.savedOnlyPlugins(),knownBypass:controller.knownBypassIndexes,readScope:JSON.stringify(mixerScope()),acceptedProject:project,requestScope:JSON.stringify(mixerScope()),requestProject:project});shown();renderEffects();
- if(added&&Number.isInteger(added.index))return pluginDialog({...c,plugins:controller.plugins},added,{nativeFirst:true});
- toast(`${entry.name} added to ${row.name||'this track'}.`);
+/** Mixer strip slots use the same effect list as the cards. The slot shows the choice at once. `rect` is where the slot was:
+ * selecting its strip redraws it. */
+function pickStripEffect(row,event,rect,plugin=null){
+ const at=event?.target?.closest?.('.logic-fx-slot')||event?.target||null,anchor=rect?{isConnected:true,getBoundingClientRect:()=>rect,contains:()=>false}:at,c=plugin?logicRowPlugins(row).c:mixerRowChannel(row);
+ return openEffectPicker(c,{anchor,row,replacing:plugin,pick:item=>{const done=showPendingSlot(row,{name:item.name,...plugin?{at:plugin.index,replace:true}:{}});return addEffect(c,row,item,plugin).finally(done);}});
 }
 function logicModeMenu(){return logicAutomationModeItems('Read').map(item=>({label:item.mode,checked:item.checked,disabled:item.disabled,title:item.title,run:()=>{}}));}
 function decorateMixerHost(host){if(!host||!project)return 0;return decorateLogicStrips(host,logicStripSpec,logicStripHandlers());}
@@ -2546,7 +2578,7 @@ function pianoGesture({element,event,initial,compute,paint,restore=()=>{},commit
 /* Collapse Mode: one row model (logic-piano.js pianoRowModel) for rendering, hit testing and gestures.
  * renderPiano() refreshes it; every render cancels the active gesture first, so a gesture sees one model. */
 let pianoCollapsed=false,pianoRowsNow=pianoRowModel([]);
-const pianoTop=pitch=>pianoRowsNow.rowOf(pitch)*pianoRowHeight+1,pianoPitchAtY=y=>pianoRowsNow.pitchAt(Math.floor(y/pianoRowHeight));
+const pianoTop=pitch=>pianoRowsNow.rowOf(pitch)*pianoRowHeight,pianoPitchAtY=y=>pianoRowsNow.pitchAt(Math.floor(y/pianoRowHeight));
 /* The pure stroke/slice modules work in full-keyboard rows (row = 127 − pitch): translate a shown row to that space. */
 const pianoFullRow=row=>{if(!pianoRowsNow.collapsed)return row;const whole=Math.floor(row);return 127-pianoRowsNow.pitchAt(whole)+(row-whole);};
 const pianoMovePitches=(moved,initial,rows)=>{if(!pianoRowsNow.collapsed)return moved;const shifted=shiftPitchesByRows(initial,rows,pianoRowsNow);return moved.map((note,i)=>({...note,pitch:shifted[i].pitch}));};
@@ -2593,13 +2625,20 @@ function pianoKeyAudition(event,key,c){
  }catch(error){finish(true);toast(error.message);return false;}
 }
 function togglePianoGhosts(){activePianoCancel?.();pianoGhostsEnabled=!pianoGhostsEnabled;renderPiano();}
-function duplicatePianoNotes(){const notes=selectedPianoNotes();if(!notes.length)return;const offset=Math.max(...notes.map(n=>n.start+n.duration))-Math.min(...notes.map(n=>n.start));const p=pattern(),id=channel().id;edit(()=>{const pasted=PianoTools.duplicateNotes(notes,{offset:Math.max(.25,offset),ids:(p.notes[id]||[]).map(n=>n.id)});p.notes[id]=[...(p.notes[id]||[]),...pasted];clearPianoSelection();pasted.forEach(n=>selectedNotes.add(n.id));growPatternForNotes(p,pasted);});}
+function duplicatePianoNotes(){const notes=selectedPianoNotes();if(!notes.length)return;const offset=Math.max(...notes.map(n=>n.start+n.duration))-Math.min(...notes.map(n=>n.start));const p=pattern(),id=channel().id;pianoEdit(()=>{const pasted=PianoTools.duplicateNotes(notes,{offset:Math.max(.25,offset),ids:(p.notes[id]||[]).map(n=>n.id)});p.notes[id]=[...(p.notes[id]||[]),...pasted];clearPianoSelection();pasted.forEach(n=>selectedNotes.add(n.id));growPatternForNotes(p,pasted);});}
 function clearPianoSelection(){selectedNotes.clear();selectedNote=null;}
 function selectedPianoNotes(){const notes=pattern().notes[channel().id]||[];return selectedNotes.size?notes.filter(n=>selectedNotes.has(n.id)):notes;}
-function transformPianoNotes(transform){const p=pattern(),id=channel().id,notes=p.notes[id]||[],ids=selectedNotes.size?new Set(selectedNotes):new Set(notes.map(n=>n.id));if(!ids.size)return toast('Draw notes in this channel first.');edit(()=>{const changes=new Map(transform(notes.filter(n=>ids.has(n.id))).map(n=>[n.id,n]));p.notes[id]=notes.map(n=>changes.get(n.id)||n);growPatternForNotes(p,p.notes[id]);});}
+function transformPianoNotes(transform){const p=pattern(),id=channel().id,notes=p.notes[id]||[],ids=selectedNotes.size?new Set(selectedNotes):new Set(notes.map(n=>n.id));if(!ids.size)return toast('Draw notes in this channel first.');pianoEdit(()=>{const changes=new Map(transform(notes.filter(n=>ids.has(n.id))).map(n=>[n.id,n]));p.notes[id]=notes.map(n=>changes.get(n.id)||n);growPatternForNotes(p,p.notes[id]);});revealPianoSelection();}
+/** Keep moved notes in sight: scrolls only when none of the selected notes is visible. */
+function revealPianoSelection(){
+ if(!selectedNotes.size||$('#piano').classList.contains('hidden'))return;const view=$('#piano-scroll'),notes=selectedPianoNotes(),top=view.scrollTop,height=view.clientHeight-PIANO_RULER_HEIGHT,left=view.scrollLeft,width=view.clientWidth-PIANO_KEY_WIDTH;if(!notes.length||height<=0)return;
+ const boxes=notes.map(note=>({y:pianoTop(note.pitch),x:(pianoShown.origin+note.start)/4*pianoBarWidth,w:note.duration/4*pianoBarWidth}));
+ if(!boxes.some(box=>box.y>=top+22&&box.y+pianoRowHeight<=top+height))view.scrollTop=Math.max(0,boxes[0].y-height/2);
+ if(!boxes.some(box=>box.x+box.w>left&&box.x<left+width))view.scrollLeft=Math.max(0,boxes[0].x-width/4);
+}
 function copyPianoNotes(){pianoClipboard=PianoTools.copySelectedNotes(pattern().notes[channel().id]||[],selectedNotes.size?selectedNotes:undefined);toast(`${countLabel(pianoClipboard.notes?.length||pianoClipboard.length||0,'note')} copied.`);}
-function cutPianoNotes(){const p=pattern(),id=channel().id,notes=p.notes[id]||[],selection=selectedNotes.size?new Set(selectedNotes):new Set(notes.map(n=>n.id));if(!selection.size)return;edit(()=>{pianoClipboard=PianoTools.copySelectedNotes(notes,selection);p.notes[id]=notes.filter(note=>!selection.has(note.id));clearPianoSelection();});}
-function pastePianoNotes({at=visiblePianoPasteBeat($('#piano-scroll').scrollLeft,pianoBarWidth)}={}){if(!pianoClipboard)return toast('Copy some piano notes first.');const p=pattern(),id=channel().id;edit(()=>{const notes=p.notes[id]||[],pasted=PianoTools.pasteNotes(pianoClipboard,{at,ids:notes.map(n=>n.id)}),sourceId=p.cloudSources?.[id]??channel().sourceId;for(const note of pasted){if(note.channelId!=null)note.channelId=id;if(sourceId!=null){if(note.sourceId!=null)note.sourceId=sourceId;if(note.cloudRaw?.sourceId!=null)note.cloudRaw.sourceId=sourceId;}}p.notes[id]=[...notes,...pasted];clearPianoSelection();pasted.forEach(n=>selectedNotes.add(n.id));selectedNote=pasted[0]?.id||null;growPatternForNotes(p,pasted);});}
+function cutPianoNotes(){const p=pattern(),id=channel().id,notes=p.notes[id]||[],selection=selectedNotes.size?new Set(selectedNotes):new Set(notes.map(n=>n.id));if(!selection.size)return;pianoEdit(()=>{pianoClipboard=PianoTools.copySelectedNotes(notes,selection);p.notes[id]=notes.filter(note=>!selection.has(note.id));clearPianoSelection();});}
+function pastePianoNotes({at=Math.max(0,editCursorBeat-pianoShown.origin)}={}){if(!pianoClipboard)return toast('Copy some piano notes first.');const p=pattern(),id=channel().id;pianoEdit(()=>{const notes=p.notes[id]||[],pasted=PianoTools.pasteNotes(pianoClipboard,{at,ids:notes.map(n=>n.id)}),sourceId=p.cloudSources?.[id]??channel().sourceId;for(const note of pasted){if(note.channelId!=null)note.channelId=id;if(sourceId!=null){if(note.sourceId!=null)note.sourceId=sourceId;if(note.cloudRaw?.sourceId!=null)note.cloudRaw.sourceId=sourceId;}}p.notes[id]=[...notes,...pasted];clearPianoSelection();pasted.forEach(n=>selectedNotes.add(n.id));selectedNote=pasted[0]?.id||null;growPatternForNotes(p,pasted);});}
 function quickQuantizePianoStarts(){
  if(activeEditor()!=='piano'||$('#piano').classList.contains('hidden'))return false;
  if(!coreFileEditable()||activePianoCancel||activePlaylistCancel||activeRackCancel||windows.dragging||windows.pending){toast('Finish the current edit before quick quantizing note starts.');return false;}
@@ -2652,7 +2691,7 @@ function togglePianoNoteFlag(note,flag){
  if(!changed)return false;const applied=edit(()=>{p.notes[c.id]=next;});
  if(applied)toast(`${flag==='muted'?(on?'Muted':'Unmuted'):(on?'Slide on':'Slide off')}: ${countLabel(changed,'note')}${flag==='slide'&&on?' (Freestyle stores slide; playback glides are not rendered yet)':''}.`);return applied;
 }
-function setPianoTool(value){if(!['draw','paint','erase','select','slice','zoom','playback','mute','slide','glue','velocity','finger','quantize'].includes(value))return;if(value==='finger'&&pianoTool!=='finger')toast('Finger Tool (F): drag a note sideways to change its length.');if(value==='quantize'&&pianoTool!=='quantize')toast('Quantize Tool (Q): click a note (or a selection) to quantize it to the Time Quantize value.');if(value==='mute'&&pianoTool!=='mute')toast('Mute tool (T): click a note to mute or unmute it (a selected note toggles the selection).');if(value==='slide'&&pianoTool!=='slide')toast('Slide tool (S): click a note to toggle its slide flag.');activeRackCancel?.();activePianoCancel?.();pianoTool=value;noteProperties?.syncScope();$('#piano').dataset.pianoTool=value;for(const [id,kind]of [['piano-draw','draw'],['piano-paint','paint'],['piano-erase','erase'],['piano-select','select'],['piano-slice','slice'],['piano-zoom','zoom'],['piano-playback','playback'],['piano-mute','mute'],['piano-slide','slide']])$('#'+id)?.classList.toggle('selected',value===kind);syncPianoToolMenus();}
+function setPianoTool(value){if(!['draw','paint','erase','select','slice','zoom','playback','mute','slide','glue','velocity','finger','quantize'].includes(value))return;if(value==='quantize'&&pianoTool!=='quantize')toast('Quantize Tool (Q): click a note (or a selection) to quantize it to the Time Quantize value.');if(value==='mute'&&pianoTool!=='mute')toast('Mute tool (T): click a note to mute or unmute it (a selected note toggles the selection).');if(value==='slide'&&pianoTool!=='slide')toast('Slide tool (S): click a note to toggle its slide flag.');activeRackCancel?.();activePianoCancel?.();pianoTool=value;noteProperties?.syncScope();$('#piano').dataset.pianoTool=value;queueMicrotask(paintPianoPanel);for(const [id,kind]of [['piano-draw','draw'],['piano-paint','paint'],['piano-erase','erase'],['piano-select','select'],['piano-slice','slice'],['piano-zoom','zoom'],['piano-playback','playback'],['piano-mute','mute'],['piano-slide','slide']])$('#'+id)?.classList.toggle('selected',value===kind);syncPianoToolMenus();}
 function pianoView(){const viewport=$('#piano-scroll');return{scale:pianoBarWidth,rowHeight:pianoRowHeight,scrollLeft:viewport.scrollLeft,scrollTop:viewport.scrollTop};}
 function pianoViewScope(){return JSON.stringify([engine.projectId,engine.session.trackId,engine.loadVersion,engine.session.contextVersion,pattern()?.id,channel()?.id]);}
 function applyPianoView(view){
@@ -2673,7 +2712,7 @@ function fitPianoView(){
  if(!notes.length){toast('Zoom to fit: there are no notes in this region.');return false;}
  const start=Math.min(...notes.map(note=>note.start)),end=Math.max(...notes.map(note=>note.start+note.duration)),high=Math.max(...notes.map(note=>note.pitch)),low=Math.min(...notes.map(note=>note.pitch));
  const scale=Math.max(pianoViewport.min,Math.min(pianoViewport.max,width*4/Math.max(.25,(end-start)*1.08))),rowHeight=Math.max(8,Math.min(34,Math.floor(height/(high-low+3))));
- pianoZoomPrevious={scope,view:before,fit:true};applyPianoView({scale,rowHeight,scrollLeft:Math.max(0,start/4*scale-width*.03),scrollTop:Math.max(0,(127-high-1)*rowHeight)});return true;
+ pianoZoomPrevious={scope,view:before,fit:true};applyPianoView({scale,rowHeight,scrollLeft:Math.max(0,(pianoShown.origin+start)/4*scale-width*.03),scrollTop:Math.max(0,(127-high-1)*rowHeight)});return true;
 }
 function pianoZoom(event){
  if(event.isPrimary===false||!pianoZoomRequest(event))return false;event.preventDefault();event.stopPropagation();activePianoCancel?.();activePlaylistCancel?.();activeRackCancel?.();
@@ -2753,17 +2792,45 @@ function pianoNotePreview(c,velocity=.8){
 }
 function togglePianoPreviewNotes(){pianoPreviewNotes=!pianoPreviewNotes;toast(`Preview notes ${pianoPreviewNotes?'on':'off'}`);}
 function paintMidiKeys(pitches=midiInput?.pitches()||new Set()){for(const key of $$('#piano-keys .piano-key'))key.classList.toggle('midi-active',pitches.has(+key.dataset.pitch));}
-function pianoDraw(event,{pitch,start}){
- if(event.isPrimary===false||event.button!==0)return false;event.preventDefault();event.stopPropagation();activePianoCancel?.();if(!playlistEditable())return false;
- const current=project,p=pattern(),c=channel(),notes=p.notes[c.id]||[],version=engine.loadVersion,grid=$('#piano-grid'),scale=pianoBarWidth,rowHeight=pianoRowHeight,rect=grid.getBoundingClientRect(),originBeat=(event.clientX-rect.left)/scale*4,snapMode=pianoSnapMode,globalSnap=$('#snap').value,bypass=event.altKey,shiftAxis=!!event.shiftKey,duration=+$('#note-length').value,drawTool=pianoTool;// Pencil as left tool, or ⌘-click Pencil over any left tool
- if(!Number.isInteger(pitch)||pitch<0||pitch>127||!Number.isFinite(start)||start<0||!Number.isFinite(duration)||duration<=0)return false;
- const sourceIdentity=()=>JSON.stringify([c.id,c.patternId,c.sourceId,c.laneId,c.instrumentType,c.type,c.cloudSource||null,c.cloudRaw||null]),sourceBinding=sourceIdentity();
- const initial={id:uid(),pitch,start,duration,velocity:.8},preview=document.createElement('div');preview.className='piano-note piano-draw-preview';preview.dataset.note=initial.id;preview.setAttribute('aria-hidden','true');grid.append(preview);
- const audition=pianoNotePreview(c,initial.velocity),paint=note=>{preview.style.left=`${note.start/4*scale}px`;preview.style.top=`${pianoTop(note.pitch)}px`;preview.style.width=`${note.duration/4*scale}px`;preview.textContent=flNoteName(note.pitch);audition.play(note.pitch);};paint(initial);
- const valid=()=>pianoScope(current,p,c,notes,version)&&sourceIdentity()===sourceBinding&&pianoTool===drawTool&&pianoBarWidth===scale&&pianoRowHeight===rowHeight&&pianoSnapMode===snapMode&&$('#snap').value===globalSnap&&engine.ready&&!engine.loading&&!engine.editBlocked&&!sliceBusy()&&!cloudLibrary?.writeBusy;
- pianoGesture({element:grid,event,viewport:$('#piano-scroll'),initial,changed:()=>true,isValid:valid,compute:(delta,note)=>{const {deltaX,deltaY}=constrainDragAxis(delta,shiftAxis);return{...note,start:quantizePiano(originBeat+deltaX/scale*4,{bypass}),pitch:pianoRowsNow.shift(note.pitch,Math.round(deltaY/rowHeight))};},paint,restore:()=>{preview.remove();audition.stop();},commit:note=>{if(!valid())return;edit(()=>{p.notes[c.id]||=[];p.notes[c.id].push(note);growPatternForNotes(p,[note]);clearPianoSelection();selectedNotes.add(note.id);selectedNote=note.id;pianoCursor=note.start;});}});return true;
+/** A draft has nothing saved to protect: its first notes only need a connected project. */
+function pianoEditable(){if(!pianoDraft)return playlistEditable();if(engine.ready)return true;openCloudPanel().catch(fail);return false;}
+/** One note edit. On a draft it is local at once and the region is created behind it. */
+function pianoEdit(fn){
+ if(!pianoDraft)return edit(fn);
+ activePianoCancel?.();fn();engine.interacting=false;renderPiano();commitPianoDraft();return true;
 }
-function rememberPianoLength(note){const value=String(note.duration),select=$('#note-length');if(!Number.isFinite(note.duration)||note.duration<=0)return;if(![...select.options].some(option=>option.value===value)){const option=document.createElement('option');option.value=value;option.textContent=`${Number(note.duration.toFixed(6))} beats`;option.dataset.authored='true';select.append(option);}select.value=value;}
+let pianoLastLength=null;
+/** Length of the next added note: the last length set by hand, else one grid cell. */
+function pianoNoteLength(){return pianoLastLength||pianoSnap()||pianoGridBeats(pianoBarWidth);}
+function addPianoNote({pitch,start,duration=pianoNoteLength()}){
+ const p=pattern(),c=channel(),note={id:uid(),pitch,start,duration,velocity:100/127};
+ return pianoEdit(()=>{(p.notes[c.id]||=[]).push(note);if(!pianoDraft)growPatternForNotes(p,[note]);clearPianoSelection();selectedNotes.add(note.id);selectedNote=note.id;pianoCursor=start;})?note:null;
+}
+/** Arrow: double-click on the empty grid adds a note there and sounds it. */
+function pianoDoubleClick(event){
+ if(pianoTool!=='select'||event.button!==0||event.metaKey||event.ctrlKey||event.altKey||event.target!==$('#piano-grid')||!pianoShown.channel)return;
+ event.preventDefault();activePianoCancel?.();if(!pianoEditable())return;
+ const at=pianoPointer(event),audition=pianoNotePreview(channel(),100/127);if(at.elsewhere)return openPianoRegion(at.elsewhere);
+ if(addPianoNote(at)){audition.play(at.pitch);audition.stop();}
+}
+/** Pitch and grid cell under the pointer; `elsewhere` is another region of this track at that place. */
+function pianoPointer(event){
+ const rect=$('#piano-grid').getBoundingClientRect(),beat=(event.clientX-rect.left)/pianoBarWidth*4,song=beat+pianoShown.origin,clip=pianoShown.clip,inside=!clip||song>=clip.start-1e-6&&song<clip.start+clip.length;
+ return{beat,pitch:pianoPitchAtY(event.clientY-rect.top),start:cellStart(beat,event.altKey?0:pianoSnap()),elsewhere:inside?null:pianoOtherRegions().find(item=>song>=item.start&&song<item.start+item.length)||null};
+}
+function pianoOtherRegions(){return Number.isInteger(pianoShown.row)?(project.clips||[]).filter(clip=>clip.patternId&&clip.track===pianoShown.row&&clip.id!==pianoShown.clip?.id):[];}
+function openPianoRegion(clip){pianoClipId=clip.id;selectedClip=clip.id;playlistSelection.select([clip.id]);project.selectedPattern=clip.patternId;engine.selectedPattern=clip.patternId;pianoFocus={patternId:clip.patternId,row:clip.track};clearPianoSelection();paintPlaylistSelection();renderPiano();}
+/** Pencil (or ⌘ from any mode): press adds a note in the cell under the pointer, dragging sets its length. */
+function pianoDraw(event,{pitch,start}){
+ if(event.isPrimary===false||event.button!==0)return false;event.preventDefault();event.stopPropagation();activePianoCancel?.();if(!pianoEditable()){engine.interacting=false;return false;}
+ const current=project,p=pattern(),c=channel(),notes=p.notes[c.id]||[],version=engine.loadVersion,grid=$('#piano-grid'),scale=pianoBarWidth,rowHeight=pianoRowHeight,rect=grid.getBoundingClientRect(),originBeat=(event.clientX-rect.left)/scale*4,cell=event.altKey?0:pianoSnap(),drawTool=pianoTool;
+ if(!Number.isInteger(pitch)||pitch<0||pitch>127||!Number.isFinite(start)||start<0){engine.interacting=false;return false;}
+ const initial={id:uid(),pitch,start,duration:pianoNoteLength(),velocity:100/127},preview=document.createElement('div');preview.className='piano-note piano-draw-preview';preview.dataset.note=initial.id;preview.setAttribute('aria-hidden','true');grid.append(preview);
+ const audition=pianoNotePreview(c,initial.velocity),paint=note=>{preview.style.left=`${note.start/4*scale}px`;preview.style.top=`${pianoTop(note.pitch)}px`;preview.style.width=`${note.duration/4*scale}px`;};paint(initial);audition.play(pitch);let sized=false;
+ const valid=()=>pianoScope(current,p,c,notes,version)&&pianoTool===drawTool&&pianoBarWidth===scale&&pianoRowHeight===rowHeight&&engine.ready&&!engine.loading&&(!!pianoDraft||!engine.editBlocked&&!sliceBusy()&&!cloudLibrary?.writeBusy);
+ pianoGesture({element:grid,event,viewport:$('#piano-scroll'),initial,changed:()=>true,isValid:valid,compute:({deltaX},note)=>{if(!sized&&Math.abs(deltaX)<4)return note;sized=true;return{...note,duration:drawnLength(note.start,originBeat+deltaX/scale*4,cell,pianoMinimumNote(p))};},paint,restore:()=>{preview.remove();audition.stop();},commit:note=>{if(!valid())return;if(sized)rememberPianoLength(note);pianoEdit(()=>{(p.notes[c.id]||=[]).push(note);if(!pianoDraft)growPatternForNotes(p,[note]);clearPianoSelection();selectedNotes.add(note.id);selectedNote=note.id;pianoCursor=note.start;});}});return true;
+}
+function rememberPianoLength(note){if(Number.isFinite(note?.duration)&&note.duration>0)pianoLastLength=note.duration;const value=String(note.duration),select=$('#note-length');if(!Number.isFinite(note.duration)||note.duration<=0)return;if(![...select.options].some(option=>option.value===value)){const option=document.createElement('option');option.value=value;option.textContent=`${Number(note.duration.toFixed(6))} beats`;option.dataset.authored='true';select.append(option);}select.value=value;}
 function pianoStroke(event,{erase=false}={}){
  if(![0,2].includes(event.button))return;event.preventDefault();event.stopPropagation();activePianoCancel?.();if(!playlistEditable()){engine.interacting=false;return;}
  const current=project,p=pattern(),c=channel(),notes=p.notes[c.id]||[],version=engine.loadVersion,grid=$('#piano-grid'),viewport=$('#piano-scroll'),rect=grid.getBoundingClientRect(),scroll={left:viewport.scrollLeft,top:viewport.scrollTop},scale=pianoBarWidth,originalTool=pianoTool;
@@ -2778,20 +2845,94 @@ function pianoStroke(event,{erase=false}={}){
  grid.onpointermove=sample=>{if(!matches(sample)||!Number.isFinite(sample?.clientX)||!Number.isFinite(sample?.clientY))return;physical={clientX:sample.clientX,clientY:sample.clientY,pointerId:event.pointerId};try{stroke.addPoint(toPoint(physical));autoscroll.update(physical);}catch(error){finish(true);fail(error);}};grid.onpointerup=sample=>finish(false,sample);grid.onpointercancel=grid.onlostpointercapture=sample=>finish(true,sample);
  try{stroke.addPoint(toPoint(physical));autoscroll.update(physical,{enabled:false});}catch(error){finish(true);fail(error);}
 }
-function renderPiano(){applyPianoGeometry($('#piano'),{rowHeight:pianoRowHeight});noteProperties?.syncScope();
+/** What the editor shows now (tl-piano-model.js), from the selected track, region or pattern. */
+function resolvePianoNow(){return resolvePiano({laneIds:project?.cloud?.timelineLaneIds||[],clips:project?.clips||[],channels:project?.channels||[],patterns:project?.patterns||[],focus:pianoFocus,selectedClipId:selectedClip,clipId:pianoClipId,selectedChannelId:selectedChannel,beat:editCursorBeat});}
+function syncPiano(){
+ if($('#piano').classList.contains('hidden')){if(!pianoDraft?.tl.saving)pianoDraft=null;return;}
+ if(pianoDraft?.tl.saving&&pianoDraft.tl.projectId===engine.projectId){/* its region is on the way: a refresh in between keeps showing these notes on this track */const own=project.channels.find(item=>!item.patternSource&&item.laneId===pianoDraft.tl.laneId&&(item.type==='instrument'||item.instrumentType));if(own){selectedChannel=own.id;pianoShown={...pianoShown,channel:own};}return;}
+ const view=resolvePianoNow(),key=`${engine.projectId}|${view.laneId}`;
+ if(view.state==='draft'){if(pianoDraft?.tl.key!==key)pianoDraft={id:'empty',name:project.trackNames?.[view.row]||view.channel.name||'MIDI',bars:1,steps:{},notes:{},tl:{key,row:view.row,laneId:view.laneId,projectId:engine.projectId,saving:false}};}
+ else{pianoDraft=null;if(view.pattern&&project.selectedPattern!==view.pattern.id){project.selectedPattern=view.pattern.id;engine.selectedPattern=view.pattern.id;}pianoClipId=view.clip?.id||null;}
+ if(view.channel)selectedChannel=view.channel.id;
+ pianoShown={...view,origin:view.clip?regionOrigin(view.clip,project.bpm):0};
+}
+function pianoTrackColor(){const lane=Number.isInteger(pianoShown.row)?$(`#playlist .lane-grid[data-track="${pianoShown.row}"]`)?.closest('.track-lane'):null;return lane&&getComputedStyle(lane).getPropertyValue('--tl-c').trim()||'#b400ff';}
+function pianoRowOptions(){const root=LOGIC_SCALE_ROOTS.indexOf(pianoSmart.root)-1,steps=LOGIC_SCALES[pianoSmart.scale];return{collapsed:pianoCollapsed,scale:pianoSmart.on&&steps&&root>=0?steps.map(step=>(step+root)%12):null};}
+/** Everything behind the notes: pitch rows, grid lines, the track's regions and their name strips. */
+function renderPianoBack(rows,totalBars){
+ const wrap=$('#piano .piano-grid-wrap');let back=$('#tl-piano-back'),strips=$('#tl-piano-strips');
+ if(!back){back=document.createElement('div');back.id='tl-piano-back';back.className='tl-piano-back';wrap.insertBefore(back,$('#piano-grid'));strips=document.createElement('div');strips.id='tl-piano-strips';strips.className='tl-piano-strips';$('#piano-ruler').after(strips);
+  back.addEventListener('pointerdown',pianoOutside);back.addEventListener('dblclick',pianoOutside);
+  strips.addEventListener('pointerdown',event=>{const strip=event.target.closest('[data-region]'),clip=strip&&project.clips.find(item=>item.id===strip.dataset.region);if(clip&&clip.id!==pianoShown.clip?.id){event.preventDefault();openPianoRegion(clip);}});}
+ const at=beat=>`calc(${beat/4} * var(--bar))`,plan=pianoDraft?regionForNotes(Object.values(pianoDraft.notes).flat()):null,clip=pianoShown.clip,others=pianoOtherRegions(),drums=[1,3,6,8,10];
+ const current=clip?{start:clip.start,length:clip.length,name:pattern().name}:plan?{start:plan.start,length:plan.length,name:pianoDraft.name}:pianoShown.state==='pattern'?{start:0,length:patternLengthBeats(pattern()),name:pattern().name}:null;
+ const lines=Array.from({length:rows.count},(_,row)=>{const tone=rows.pitchAt(row)%12;return tone===0||drums.includes(tone)?`<div class="row${tone===0?' c':''}" style="top:${row*pianoRowHeight}px"></div>`:'';}).join('');
+ const ghosts=others.map(item=>{const other=project.patterns.find(row=>row.id===item.patternId),start=regionOrigin(item,project.bpm);return `<div class="region" style="left:${at(item.start)};width:${at(item.length)}"></div>`+Object.values(other?.notes||{}).flat().filter(note=>Number.isInteger(note.pitch)&&start+note.start>=item.start-1e-6&&start+note.start<item.start+item.length).map(note=>`<div class="other" style="left:${at(start+note.start)};width:${at(note.duration)};top:${pianoTop(note.pitch)}px"></div>`).join('');}).join('');
+ setMarkupIfChanged(back,`${lines}${current?`<div class="region" style="left:${at(current.start)};width:${at(current.length)}"></div>`:''}${ghosts}<div class="lines"></div>`);
+ const strip=(item,name,extra='',id='')=>`<div class="tl-piano-strip${extra}" data-region="${esc(id)}" style="left:calc(var(--piano-key-width) + ${item.start/4} * var(--bar));width:${at(item.length)}"${extra.includes('other')?` title="Open ${esc(name)}"`:''}><span>${esc(name)}</span></div>`;
+ setMarkupIfChanged(strips,(current?strip(current,current.name||'MIDI',pianoDraft?' saving':'',clip?.id||''):'')+others.map(item=>strip(item,project.patterns.find(row=>row.id===item.patternId)?.name||'MIDI',' other',item.id)).join(''));
+}
+/** Left of the shown region: open the region that is there, or start a new one with the note. */
+function pianoOutside(event){
+ if(event.button!==0||event.isPrimary===false)return;const drawing=logicEffectiveTool(event,{tool:pianoTool,commandTool:pianoCommandTool})==='draw';
+ if(event.type==='pointerdown'&&!drawing){engine.interacting=false;if(selectedNotes.size){clearPianoSelection();renderPiano();}return;}
+ if(event.type==='dblclick'&&pianoTool!=='select')return;
+ event.preventDefault();engine.interacting=false;if(!pianoShown.channel||pianoDraft||!pianoEditable())return;
+ const at=pianoPointer(event),song=at.beat+pianoShown.origin;if(at.elsewhere)return openPianoRegion(at.elsewhere);if(song<0||!Number.isInteger(pianoShown.row))return;
+ const note={id:uid(),pitch:at.pitch,start:cellStart(song,event.altKey?0:pianoSnap()),duration:pianoNoteLength(),velocity:100/127},audition=pianoNotePreview(channel(),note.velocity);audition.play(note.pitch);audition.stop();
+ startPianoDraft(pianoShown.row,[note]);
+}
+/** Show `notes` (song beats) on a track at once and create the region that holds them. */
+function startPianoDraft(row,notes){
+ const laneId=project.cloud?.timelineLaneIds?.[row],target=project.channels.find(item=>!item.patternSource&&item.laneId===laneId&&(item.type==='instrument'||item.instrumentType));if(!target)return false;
+ pianoDraft={id:'empty',name:project.trackNames?.[row]||target.name||'MIDI',bars:1,steps:{},notes:{[target.id]:notes},tl:{key:`${engine.projectId}|${laneId}`,row,laneId,projectId:engine.projectId,saving:false}};
+ pianoShown={state:'draft',row,laneId,clip:null,pattern:null,channel:target,origin:0};selectedChannel=target.id;clearPianoSelection();for(const note of notes)selectedNotes.add(note.id);selectedNote=notes[0]?.id||null;commitPianoDraft();renderPiano();return true;
+}
+function paintPendingRegion(plan=null,row=null){
+ $$('#playlist .tl-pending-region').forEach(node=>node.remove());if(!plan)return;const lane=$(`#playlist .lane-grid[data-track="${row}"]`);if(!lane)return;
+ const node=document.createElement('div');node.className='tl-pending-region';node.style.left=`${plan.start/4*barWidth}px`;node.style.width=`${plan.length/4*barWidth}px`;node.innerHTML=`<b>${esc(project.trackNames?.[row]||'MIDI')}</b>`;lane.append(node);
+}
+/** Save a draft: one region on the track, created with its notes. Notes added while it saves are written right after. */
+async function commitPianoDraft(){
+ const draft=pianoDraft;if(!draft||draft.tl.saving)return false;const all=()=>Object.values(draft.notes).flat(),plan=regionForNotes(all());if(!plan)return false;
+ draft.tl.saving=true;const {row,laneId,projectId}=draft.tl,target=project.channels.find(item=>!item.patternSource&&item.laneId===laneId&&(item.type==='instrument'||item.instrumentType));let made=null;paintPendingRegion(plan,row);
+ try{
+  for(let wait=0;wait<200&&(workspaceBusy()||engine.interacting||engine.applying||activePianoCancel);wait++)await new Promise(resolve=>setTimeout(resolve,40));
+  if(engine.projectId!==projectId)return false;
+  const ready=regionForNotes(all());if(!ready)return false;/* everything was deleted again */
+  made=await createPatternRegionAt(row,ready.start,'midi',{notes:ready.notes,bars:ready.bars,channel:target,quiet:true});
+  if(!made||engine.projectId!==projectId)return false;
+  for(let wait=0;wait<200&&activePianoCancel;wait++)await new Promise(resolve=>setTimeout(resolve,40));
+  const picked=[...selectedNotes],late=draftDifference(ready.notes,all(),ready.start),shown=pianoDraft===draft;draft.tl.saving=false;
+  if(!shown)return true;/* another track was opened meanwhile */
+  pianoKeepView=true;pianoDraft=null;pianoClipId=made.clipId;selectedClip=made.clipId;playlistSelection.select([made.clipId]);selectPattern(made.patternId);
+  if(late?.notes.length||late&&!late.earlier.length)edit(()=>{const p=pattern(),c=channel(),saved=new Map((p.notes[c.id]||[]).map(note=>[note.id,note]));p.notes[c.id]=late.notes.map(note=>({...saved.get(note.id)||{},id:note.id,pitch:note.pitch,start:note.start,duration:note.duration,velocity:note.velocity}));growPatternForNotes(p,p.notes[c.id]);});
+  for(const id of picked)if((pattern().notes[channel().id]||[]).some(note=>note.id===id)){selectedNotes.add(id);selectedNote=id;}
+  renderPiano();paintPlaylistSelection();if(late?.earlier.length)startPianoDraft(row,late.earlier);
+  return true;
+ }catch(error){fail(error);return false;}
+ finally{draft.tl.saving=false;paintPendingRegion();if(!made&&pianoDraft===draft){pianoDraft=null;clearPianoSelection();renderPiano();}}
+}
+let pianoKeepView=false,pianoPanel=null;
+function paintPianoPanel(){
+ if(!pianoPanel||$('#piano').classList.contains('hidden'))return;const p=pattern(),notes=(p.notes[channel().id]||[]).filter(note=>selectedNotes.has(note.id)),drums=Object.keys(p.cloudSources||{}).some(id=>project.channels.find(item=>item.id===id)?.type==='sample');
+ pianoPanel.paint({name:(Number.isInteger(pianoShown.row)&&!drums?project.trackNames?.[pianoShown.row]:null)||(drums?channel().name:p.name)||'MIDI',color:pianoTrackColor(),tool:pianoTool,preview:pianoPreviewNotes,velocity:selectionVelocity(notes),folded:pianoCollapsed,smart:pianoSmart,drums,audio:pianoShown.state==='audio'||pianoShown.state==='none'});
+}
+function renderPiano(){syncPiano();applyPianoGeometry($('#piano'),{rowHeight:pianoRowHeight});noteProperties?.syncScope();
  activePianoCancel?.();
- const c=channel(),p=pattern(),notes=projectStepPiano(p,c),target=p.id+':'+c.id,changedTarget=pianoTarget!==target;
+ const c=channel(),p=pattern(),notes=projectStepPiano(p,c),target=pianoDraft?`draft:${pianoDraft.tl.key}`:`${p.cloudId||p.id}:${c.laneId||c.id}`,changedTarget=pianoTarget!==target&&!pianoKeepView;
  if(changedTarget){pianoZoomPrevious=null;clearPianoSelection();pianoCursor=0;pianoNeedsFocus=true;midiInput?.releaseAll();}
  const noteIds=new Set(notes.map(n=>n.id));for(const id of selectedNotes)if(!noteIds.has(id))selectedNotes.delete(id);
  // Logic's local inspector header: the region name, then its track (channel) and the note selection.
  $('#piano-title').textContent=p.name||'Region';$('#piano-title').title=`Region: ${p.name||'Region'}`;$('#piano-region-status').textContent=`${c.name}${selectedNotes.size?` · ${countLabel(selectedNotes.size,'note')} selected`:''}`;
- renderPianoRuler(Math.max(16,Math.ceil(patternLengthBeats(p)/4)+4));
  const top=127,grid=$('#piano-grid');grid.dataset.top=top;
  // Collapse Mode: rows = the pitches that contain notes (all 128 when off or when the region is empty).
- const rows=pianoRowsNow=pianoRowModel(notes,{collapsed:pianoCollapsed}),rowCount=rows.count,rowPitch=i=>rows.pitchAt(i);$('#piano').classList.toggle('piano-collapsed',rows.collapsed);grid.dataset.rows=String(rowCount);
+ const rows=pianoRowsNow=pianoRowModel(notes,pianoRowOptions()),rowCount=rows.count,rowPitch=i=>rows.pitchAt(i);$('#piano').classList.toggle('piano-collapsed',rows.collapsed);grid.dataset.rows=String(rowCount);
  setMarkupIfChanged($('#piano-keys'),Array.from({length:rowCount},(_,i)=>{const pitch=rowPitch(i);return `<div class="piano-key ${[1,3,6,8,10].includes(pitch%12)?'black':''}" data-pitch="${pitch}" title="${flNoteName(pitch)} · MIDI ${pitch}"><span>${rows.collapsed||pitch%12===0?flNoteName(pitch):''}</span></div>`;}).join(''));
- grid.innerHTML=Array.from({length:rowCount},(_,i)=>[1,3,6,8,10].includes(rowPitch(i)%12)?`<div class="piano-grid-row" style="top:${i*pianoRowHeight}px"></div>`:'').join('')+(rows.collapsed?'':pianoGhostMarkup(p,c.id,{enabled:pianoGhostsEnabled,rowHeight:pianoRowHeight}))+notes.filter(n=>Number.isInteger(n.pitch)&&n.pitch>=0&&n.pitch<=127).map(n=>`<div class="piano-note ${selectedNotes.has(n.id)?'selected':''}${n.muted===true?' muted':''}${n.slide===true?' slide':''}${n.duration<.5?' short':''}" data-note="${esc(n.id)}"${n.muted===true||n.slide===true?` title="${[n.muted===true?'Muted note':'',n.slide===true?'Slide note':''].filter(Boolean).join(' · ')}"`:''} style="left:calc(${n.start/4} * var(--bar));top:${pianoTop(n.pitch)}px;width:calc(${n.duration/4} * var(--bar));--note-color:${logicVelocityColor(n.velocity)}" data-midi-velocity="${midiVelocity(n.velocity)}">${flNoteName(n.pitch)}${n.slide===true?'<span class="note-slide" aria-hidden="true"></span>':''}<div class="note-resize"></div></div>`).join('');
- $$('#piano [data-piano-beat]').forEach(el=>el.onclick=()=>{pianoCursor=+el.dataset.pianoBeat;toast(`Piano cursor: bar ${pianoCursor/4+1}`);});
+ const totalBars=Math.max(16,Math.ceil(Math.max(pianoShown.origin+patternLengthBeats(p),...(project.clips||[]).map(item=>item.start+item.length),...notes.map(note=>pianoShown.origin+note.start+note.duration))/4)+4);
+ renderPianoRuler(totalBars);renderPianoBack(rows,totalBars);grid.style.left=`calc(var(--piano-key-width) + ${pianoShown.origin/4} * var(--bar))`;
+ grid.innerHTML=(rows.collapsed?'':pianoGhostMarkup(p,c.id,{enabled:pianoGhostsEnabled,rowHeight:pianoRowHeight}))+notes.filter(n=>Number.isInteger(n.pitch)&&n.pitch>=0&&n.pitch<=127).map(n=>`<div class="piano-note ${selectedNotes.has(n.id)?'selected':''}${n.muted===true?' muted':''}${n.slide===true?' slide':''}${n.duration<.5?' short':''}" data-note="${esc(n.id)}"${n.muted===true||n.slide===true?` title="${[n.muted===true?'Muted note':'',n.slide===true?'Slide note':''].filter(Boolean).join(' · ')}"`:''} style="left:calc(${n.start/4} * var(--bar));top:${pianoTop(n.pitch)}px;width:calc(${n.duration/4} * var(--bar));--v:${n.velocity??.8}" data-midi-velocity="${midiVelocity(n.velocity)}" aria-label="${flNoteName(n.pitch)}">${''}<i class="v" aria-hidden="true"></i>${n.slide===true?'<span class="note-slide" aria-hidden="true"></span>':''}<div class="note-resize"></div></div>`).join('');
+ $('#piano-ruler').onpointerdown=pianoRulerSeek;
  $$('#piano .piano-key').forEach(key=>key.onpointerdown=event=>pianoKeyAudition(event,key,c));paintMidiKeys();
  grid.onpointerdown=e=>{
   if(e.target!==grid||![0,2].includes(e.button))return;
@@ -2803,7 +2944,8 @@ function renderPiano(){applyPianoGeometry($('#piano'),{rowHeight:pianoRowHeight}
   const active=logicEffectiveTool(e,{tool:pianoTool,commandTool:pianoCommandTool});
   if(active==='slice'&&!e.ctrlKey&&!e.shiftKey)return pianoTool==='slice'?pianoSlice(e):undefined;
   if(active==='erase'&&!e.ctrlKey&&!e.shiftKey)return pianoStroke(e,{erase:true});
-  const rect=grid.getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top,pitch=pianoPitchAtY(y),start=quantizePiano(x/pianoBarWidth*4,{bypass:e.altKey});pianoCursor=start;
+  let at=pianoPointer(e);if(active==='draw'&&at.elsewhere&&!pianoDraft){openPianoRegion(at.elsewhere);at=pianoPointer(e);}
+  const {pitch,start}=at;pianoCursor=start;
   // Pointer (and the note-only Velocity/Glue tools) on empty space: drag = marquee, click = deselect.
   if(e.ctrlKey||e.shiftKey||['select','velocity','glue','finger','quantize'].includes(active)){
    const initial=e.shiftKey?new Set(selectedNotes):new Set(),box=document.createElement('div'),current=project,version=engine.loadVersion;box.className='piano-selection-box';grid.append(box);
@@ -2816,15 +2958,15 @@ function renderPiano(){applyPianoGeometry($('#piano'),{rowHeight:pianoRowHeight}
   if(active!=='draw'){engine.interacting=false;return;}
   return pianoDraw(e,{pitch,start});
  };
- grid.oncontextmenu=e=>pianoContextMenu(e,null);
+ grid.ondblclick=pianoDoubleClick;grid.oncontextmenu=e=>pianoContextMenu(e,null);
  // Gestures own grid.onpointermove; the header readout listens separately.
  if(!grid.dataset.positionReadout){grid.dataset.positionReadout='1';grid.addEventListener('pointermove',e=>{const bounds=grid.getBoundingClientRect(),pitch=pianoPitchAtY(e.clientY-bounds.top),beat=Math.max(0,(e.clientX-bounds.left)/pianoBarWidth*4),readout=$('#piano-position');if(readout&&Number.isFinite(beat))readout.textContent=logicPositionReadout(pitch>=0&&pitch<=127?pitch:null,beat);});}
- $$('#piano .piano-note').forEach(el=>{el.onpointerdown=e=>noteDrag(e,el);el.ondblclick=e=>{e.preventDefault();e.stopPropagation();if(['zoom','playback'].includes(pianoTool))return;/* Logic: double-clicking a note with the Pointer deletes it; the Pencil never deletes (Quick Help TOO_005: "Create a region or event, or use to edit its length"). Note Properties stays on ⌥-double-click, on the other tools and in the context menu. */if(pianoTool==='select'&&!e.metaKey&&!e.shiftKey&&!e.altKey&&!e.ctrlKey){const id=el.dataset.note,p=pattern(),c=channel();if(!playlistEditable()||!(p.notes[c.id]||[]).some(note=>note.id===id))return;edit(()=>{p.notes[c.id]=p.notes[c.id].filter(note=>note.id!==id);selectedNotes.delete(id);if(selectedNote===id)selectedNote=selectedNotes.values().next().value||null;});return;}try{openNoteProperties(el.dataset.note);}catch(error){fail(error);}};el.oncontextmenu=e=>pianoContextMenu(e,el.dataset.note);});
+ $$('#piano .piano-note').forEach(el=>{el.onpointerdown=e=>noteDrag(e,el);el.ondblclick=e=>{e.preventDefault();e.stopPropagation();if(['zoom','playback'].includes(pianoTool))return;/* Logic: double-clicking a note with the Pointer deletes it; the Pencil never deletes (Quick Help TOO_005: "Create a region or event, or use to edit its length"). Note Properties stays on ⌥-double-click, on the other tools and in the context menu. */if(pianoTool==='select'&&!e.metaKey&&!e.shiftKey&&!e.altKey&&!e.ctrlKey){const id=el.dataset.note,p=pattern(),c=channel();if(!pianoEditable()||!(p.notes[c.id]||[]).some(note=>note.id===id))return;pianoEdit(()=>{p.notes[c.id]=p.notes[c.id].filter(note=>note.id!==id);selectedNotes.delete(id);if(selectedNote===id)selectedNote=selectedNotes.values().next().value||null;});return;}try{openNoteProperties(el.dataset.note);}catch(error){fail(error);}};el.oncontextmenu=e=>pianoContextMenu(e,el.dataset.note);});
  syncPianoInspector();
  $('#velocity-grid').innerHTML=notes.map(n=>`<div class="velocity-bar ${selectedNotes.has(n.id)?'selected':''}${n.muted===true?' muted':''}" data-velocity="${esc(n.id)}" style="left:calc(${n.start/4} * var(--bar));height:${n.velocity*pianoVelocityRange()}px" title="Velocity ${Math.round(n.velocity*100)}%"></div>`).join('');
  $$('#piano [data-velocity]').forEach(el=>{el.onpointerdown=e=>velocityDrag(e,el);});
- const totalBars=Math.max(16,Math.ceil(patternLengthBeats(p)/4)+4);$('#piano .piano-grid-wrap').style.width=`calc(${PIANO_KEY_WIDTH}px + ${totalBars} * var(--bar))`;$('#piano .piano-grid-wrap').style.height=`${rowCount*pianoRowHeight+PIANO_RULER_HEIGHT}px`;grid.style.height=`${rowCount*pianoRowHeight}px`;
- pianoTarget=target;if(pianoNeedsFocus&&!$('#piano').classList.contains('hidden')){const high=notes.length?Math.max(...notes.map(n=>n.pitch)):72;$('#piano-scroll').scrollTop=rows.collapsed?0:Math.max(0,(127-Math.min(127,high+5))*pianoRowHeight);pianoNeedsFocus=false;}$('#piano-scroll').onscroll=()=>{$('#velocity-grid').scrollLeft=$('#piano-scroll').scrollLeft;};if(notePropertiesPreview)paintNoteProperties(notePropertiesPreview);pianoNavigator?.refresh();
+ $('#piano .piano-grid-wrap').style.width=`calc(${PIANO_KEY_WIDTH}px + ${totalBars} * var(--bar))`;$('#piano .piano-grid-wrap').style.height=`${rowCount*pianoRowHeight+PIANO_RULER_HEIGHT}px`;grid.style.height=`${rowCount*pianoRowHeight}px`;
+ pianoTarget=target;if(pianoNeedsFocus&&!$('#piano').classList.contains('hidden')){const view=$('#piano-scroll'),middle=notes.length?(Math.max(...notes.map(n=>n.pitch))+Math.min(...notes.map(n=>n.pitch)))/2:66;view.scrollTop=Math.max(0,(rows.rowOf(Math.round(middle))+.5)*pianoRowHeight-(view.clientHeight-PIANO_RULER_HEIGHT)/2);view.scrollLeft=pianoShown.clip?Math.max(0,pianoShown.origin/4*pianoBarWidth-pianoBarWidth/4):0;pianoNeedsFocus=false;}pianoKeepView=false;if(!$('#piano').classList.contains('hidden')){paintPianoPanel();lastTickKey='';updateTick(engine.positionAt?.()||{beat:0});}$('#piano-scroll').onscroll=()=>{$('#velocity-grid').scrollLeft=$('#piano-scroll').scrollLeft;};if(notePropertiesPreview)paintNoteProperties(notePropertiesPreview);pianoNavigator?.refresh();
 }
 function pianoCloneDrag(event,element,p,c,notes,note){
  event.preventDefault();if(!playlistEditable()){engine.interacting=false;return;}
@@ -2866,12 +3008,12 @@ function noteDrag(e,el){
  if(shiftAxis&&!playlistEditable()){toggleNote();return;}
  // Logic: Option-drag copies.
  if(e.altKey&&!edge)return pianoCloneDrag(e,el,p,c,notes,n);
- if(!playlistEditable()){engine.interacting=false;return;}
+ if(!pianoEditable()){engine.interacting=false;return;}
  if(!selectedNotes.has(n.id)){if(!shiftAxis)clearPianoSelection();selectedNotes.add(n.id);}selectedNote=n.id;pianoCursor=n.start;
  const current=project,version=engine.loadVersion,group=notes.filter(n=>selectedNotes.has(n.id)),initialById=new Map(group.map(note=>[note.id,note])),resizing=edge,elements=new Map($$('#piano .piano-note').map(node=>[node.dataset.note,node])),styles=new Map([...elements].map(([id,node])=>[id,node.style.cssText]));
- for(const [id,node]of elements)node.classList.toggle('selected',selectedNotes.has(id));
+ for(const [id,node]of elements)node.classList.toggle('selected',selectedNotes.has(id));paintPianoPanel();
  const audition=resizing?pianoNotePreview(null):pianoNotePreview(c,n.velocity);if(!shiftAxis)audition.play(n.pitch);// a ⇧-press may be a selection click: it sounds only once it moves
- pianoGesture({element:el,event:e,viewport:$('#piano-scroll'),initial:group,/* ⇧-click without a drag: toggle (a note this press added stays selected) */click:shiftAxis?()=>{if(wasSelected)toggleNote();else renderPiano();}:null,compute:(delta,initial)=>{const {deltaX,deltaY}=constrainDragAxis(delta,shiftAxis),rows=Math.round(deltaY/pianoRowHeight),moved=movePianoGesture(initial,{deltaBeats:deltaX/pianoBarWidth*4,deltaPitch:pianoRowsNow.collapsed?0:-rows,snapBeats:e.altKey||fine?0:pianoSnap(),resize:resizing,minDuration:pianoMinimumNote(p)});return resizing?moved:pianoMovePitches(moved,initial,rows);},paint:state=>{for(const update of state){const node=elements.get(update.id);if(!node)continue;if(resizing)node.style.width=`${update.duration/4*pianoBarWidth}px`;else node.style.transform=`translate3d(${(update.start-initialById.get(update.id).start)/4*pianoBarWidth}px,${(pianoRowsNow.rowOf(update.pitch)-pianoRowsNow.rowOf(initialById.get(update.id).pitch))*pianoRowHeight}px,0)`;}const lead=state.find(update=>update.id===n.id);if(lead)audition.play(lead.pitch);},restore:()=>{for(const [id,node]of elements)node.style.cssText=styles.get(id);audition.stop();},isValid:()=>pianoScope(current,p,c,notes,version),commit:state=>{const updates=new Map(state.map(n=>[n.id,n]));p.notes[c.id]=notes.map(note=>updates.get(note.id)||note);growPatternForNotes(p,state);changed();
+ pianoGesture({element:el,event:e,viewport:$('#piano-scroll'),initial:group,/* ⇧-click without a drag: toggle (a note this press added stays selected) */click:shiftAxis?()=>{if(wasSelected)toggleNote();else renderPiano();}:null,compute:(delta,initial)=>{const {deltaX,deltaY}=constrainDragAxis(delta,shiftAxis),rows=Math.round(deltaY/pianoRowHeight),moved=movePianoGesture(initial,{deltaBeats:deltaX/pianoBarWidth*4,deltaPitch:pianoRowsNow.collapsed?0:-rows,snapBeats:e.altKey||fine?0:pianoSnap(),resize:resizing,minDuration:pianoMinimumNote(p)});return resizing?moved:pianoMovePitches(moved,initial,rows);},paint:state=>{for(const update of state){const node=elements.get(update.id);if(!node)continue;if(resizing)node.style.width=`${update.duration/4*pianoBarWidth}px`;else node.style.transform=`translate3d(${(update.start-initialById.get(update.id).start)/4*pianoBarWidth}px,${(pianoRowsNow.rowOf(update.pitch)-pianoRowsNow.rowOf(initialById.get(update.id).pitch))*pianoRowHeight}px,0)`;}const lead=state.find(update=>update.id===n.id);if(lead)audition.play(lead.pitch);},restore:()=>{for(const [id,node]of elements)node.style.cssText=styles.get(id);audition.stop();},isValid:()=>pianoScope(current,p,c,notes,version),commit:state=>{const updates=new Map(state.map(n=>[n.id,n]));p.notes[c.id]=notes.map(note=>updates.get(note.id)||note);if(pianoDraft){renderPiano();commitPianoDraft();if(resizing)rememberPianoLength(updates.get(n.id));return;}growPatternForNotes(p,state);changed();
   // FL: a resized note's length becomes the length of the next drawn note.
   if(resizing){const lead=updates.get(n.id);if(lead)rememberPianoLength(lead);}}});
 }
@@ -2887,10 +3029,10 @@ function pianoVelocityTool(e,el,note){
  const current=project,version=engine.loadVersion,p=pattern(),c=channel(),notes=p.notes[c.id]||[],tool=pianoTool,group=selectedNotes.has(note.id)?notes.filter(n=>selectedNotes.has(n.id)):[note];
  const nodes=new Map($$('#piano .piano-note[data-note]').map(node=>[node.dataset.note,node])),bars=new Map($$('#piano [data-velocity]').map(node=>[node.dataset.velocity,node])),noteStyles=new Map([...nodes].map(([id,node])=>[id,[node.style.cssText,node.dataset.midiVelocity]])),barStyles=new Map([...bars].map(([id,node])=>[id,node.style.cssText])),readout=$('#piano-position'),before=readout?.textContent??'';
  // Logic Velocity tool: drag up/down; about one MIDI velocity step per pixel.
- pianoGesture({element:el,event:e,initial:group,compute:({deltaY},initial)=>velocityPianoGesture(initial,-deltaY/127),paint:state=>{for(const update of state){const node=nodes.get(update.id);if(node){node.style.setProperty('--note-color',logicVelocityColor(update.velocity));node.dataset.midiVelocity=String(midiVelocity(update.velocity));}const bar=bars.get(update.id);if(bar)bar.style.height=`${update.velocity*pianoVelocityRange()}px`;}const lead=state.find(update=>update.id===note.id);if(lead&&readout)readout.textContent=`Velocity ${midiVelocity(lead.velocity)}`;},restore:()=>{for(const [id,node]of nodes){const [css,velocity]=noteStyles.get(id);node.style.cssText=css;if(velocity!==undefined)node.dataset.midiVelocity=velocity;}for(const [id,node]of bars)node.style.cssText=barStyles.get(id);if(readout)readout.textContent=before;},isValid:()=>pianoScope(current,p,c,notes,version)&&pianoTool===tool,commit:state=>{const updates=new Map(state.map(n=>[n.id,n]));p.notes[c.id]=notes.map(n=>updates.get(n.id)||n);changed();}});
+ pianoGesture({element:el,event:e,initial:group,compute:({deltaY},initial)=>velocityPianoGesture(initial,-deltaY/127),paint:state=>{for(const update of state){const node=nodes.get(update.id);if(node){node.style.setProperty('--v',String(update.velocity));node.dataset.midiVelocity=String(midiVelocity(update.velocity));}const bar=bars.get(update.id);if(bar)bar.style.height=`${update.velocity*pianoVelocityRange()}px`;}const lead=state.find(update=>update.id===note.id);if(lead&&readout)readout.textContent=`Velocity ${midiVelocity(lead.velocity)}`;},restore:()=>{for(const [id,node]of nodes){const [css,velocity]=noteStyles.get(id);node.style.cssText=css;if(velocity!==undefined)node.dataset.midiVelocity=velocity;}for(const [id,node]of bars)node.style.cssText=barStyles.get(id);if(readout)readout.textContent=before;},isValid:()=>pianoScope(current,p,c,notes,version)&&pianoTool===tool,commit:state=>{const updates=new Map(state.map(n=>[n.id,n]));p.notes[c.id]=notes.map(n=>updates.get(n.id)||n);changed();}});
 }
 function selectAllPianoNotes(){activePianoCancel?.();clearPianoSelection();(pattern().notes[channel().id]||[]).forEach(n=>selectedNotes.add(n.id));selectedNote=selectedNotes.values().next().value||null;renderPiano();}
-function deletePianoSelection(){if(!selectedNotes.size)return false;const p=pattern(),id=channel().id,ids=new Set(selectedNotes);return edit(()=>{p.notes[id]=(p.notes[id]||[]).filter(n=>!ids.has(n.id));clearPianoSelection();});}
+function deletePianoSelection(){if(!selectedNotes.size)return false;const p=pattern(),id=channel().id,ids=new Set(selectedNotes);return pianoEdit(()=>{p.notes[id]=(p.notes[id]||[]).filter(n=>!ids.has(n.id));clearPianoSelection();});}
 /** Q: Logic Time Quantize (grid, Strength, Swing) on the selection (or the whole region with none). */
 function quantizePianoSelection(){
  if(activeEditor()!=='piano'||$('#piano').classList.contains('hidden'))return false;
@@ -2906,8 +3048,8 @@ function scaleQuantizePianoSelection(){
  if(next.every((note,index)=>note.pitch===notes[index].pitch)){toast('The notes are already in the scale.');return false;}
  const changes=new Map(next.map(note=>[note.id,note]));transformPianoNotes(current=>current.map(note=>changes.get(note.id)||note));return true;
 }
-function toggleSelectedNotesMuted(){const p=pattern(),c=channel(),notes=p.notes[c.id]||[],ids=new Set(selectedNotes);if(!ids.size)return false;const value=!notes.filter(n=>ids.has(n.id)).every(n=>n.muted===true);return edit(()=>{p.notes[c.id]=PianoTools.setNoteFlag(notes,'muted',value,{selectedIds:ids});});}
-function setSelectedNoteVelocity(midi){const ids=new Set(selectedNotes);if(!ids.size)return false;const velocity=Math.max(1,Math.min(127,Math.round(midi)))/127,p=pattern(),c=channel(),notes=p.notes[c.id]||[];if(notes.filter(n=>ids.has(n.id)).every(n=>midiVelocity(n.velocity)===Math.round(velocity*127)))return false;return edit(()=>{p.notes[c.id]=notes.map(n=>ids.has(n.id)?{...n,velocity}:n);});}
+function toggleSelectedNotesMuted(){const p=pattern(),c=channel(),notes=p.notes[c.id]||[],ids=new Set(selectedNotes);if(!ids.size)return false;const value=!notes.filter(n=>ids.has(n.id)).every(n=>n.muted===true);return pianoEdit(()=>{p.notes[c.id]=PianoTools.setNoteFlag(notes,'muted',value,{selectedIds:ids});});}
+function setSelectedNoteVelocity(midi){const ids=new Set(selectedNotes);if(!ids.size)return false;const velocity=Math.max(1,Math.min(127,Math.round(midi)))/127,p=pattern(),c=channel(),notes=p.notes[c.id]||[];if(notes.filter(n=>ids.has(n.id)).every(n=>midiVelocity(n.velocity)===Math.round(velocity*127)))return false;return pianoEdit(()=>{p.notes[c.id]=notes.map(n=>ids.has(n.id)?{...n,velocity}:n);});}
 function pianoContextMenu(e,noteId){
  e.preventDefault();e.stopPropagation?.();
  // ⌃⇧-drag is the fine (unsnapped) drag: the Mac "Control-click" context event it also raises opens no menu.
@@ -3218,6 +3360,11 @@ function syncPlaylistCursorViewport(){
  for(const id of ['edit-playhead','song-playhead']){const head=$('#'+id),x=Number(head.dataset.timelineX||0);head.style.visibility=x+.5<arrangementScroll.scrollLeft?'hidden':'visible';}
 }
 arrangementScroll.addEventListener('scroll',()=>{syncPlaylistCursorViewport();queueCloudWaveforms(120);},{passive:true});
+function pianoRulerSeek(event){
+ if(event.button!==0||event.isPrimary===false)return;event.preventDefault();const ruler=$('#piano-ruler'),at=next=>cellStart(Math.max(0,(next.clientX-ruler.getBoundingClientRect().left)/pianoBarWidth*4),next.altKey?0:pianoSnap());
+ setPlaylistCursor(at(event));try{ruler.setPointerCapture(event.pointerId);}catch{}
+ ruler.onpointermove=next=>{if(next.pointerId===event.pointerId)setPlaylistCursor(at(next));};ruler.onpointerup=ruler.onpointercancel=next=>{if(next.pointerId!==event.pointerId)return;ruler.onpointermove=ruler.onpointerup=ruler.onpointercancel=null;engine.interacting=false;playlistCursorJump(at(next));};
+}
 function setPlaylistCursor(beat){editCursorBeat=Math.max(0,Number(beat)||0);lastTickKey='';updateTick(engine.positionAt());}
 function playlistHome(){return playlistCursorJump(0);}
 /** Move the Tracks playhead / edit cursor to `beat` (Logic Return, comma / period). */
@@ -3704,7 +3851,7 @@ function updateTick(t){if(audioEditorView&&!$('#audio-editor').classList.contain
  const step=phase.active?phase.step:-1;if(step!==lastTickStep&&!dragging){lastTickStep=step;$$('.step.current').forEach(b=>b.classList.remove('current'));if(step>=0)$$(`.step[data-step="${step}"]`).forEach(b=>b.classList.add('current'));}
  $('#edit-playhead').classList.toggle('is-ghost',rolling&&mode==='song');$('#edit-playhead').style.display='block';$('#edit-playhead').dataset.timelineX=String(editCursorBeat/4*barWidth);$('#edit-playhead').style.transform=`translate3d(${editCursorBeat/4*barWidth}px,0,0)`;
  $('#song-playhead').style.display=rolling&&mode==='song'?'block':'none';$('#song-playhead').dataset.timelineX=String(beat/4*barWidth);$('#song-playhead').style.transform=`translate3d(${beat/4*barWidth}px,0,0)`;syncPlaylistCursorViewport();
- $('#piano-playhead').style.display=phase.active?'block':'none';if(phase.active)$('#piano-playhead').style.transform=`translate3d(${phase.beat/4*pianoBarWidth}px,0,0)`;
+ {const patternOnly=mode!=='song'||t.previewing,at=patternOnly?(phase.active?phase.beat+pianoShown.origin:null):rolling?beat:editCursorBeat,head=$('#piano-playhead'),x=(at??0)/4*pianoBarWidth;head.style.display=at===null?'none':'block';head.style.transform=`translate3d(${x}px,0,0)`;if(rolling&&at!==null&&!engine.interacting&&!$('#piano').classList.contains('hidden')){const view=$('#piano-scroll'),width=view.clientWidth-PIANO_KEY_WIDTH;if(width>0&&(x<view.scrollLeft||x>view.scrollLeft+width-24))view.scrollLeft=Math.max(0,x-24);}}
 }
 function renderTransportFrame(at){playheadFrame=null;const tick=engine.positionAt?.(at)||{beat:engine.beat,playing:engine.playing};updateTick(tick);if(tick.playing&&tick.clockAvailable!==false)playheadFrame=requestAnimationFrame(renderTransportFrame);}
 function startTransportFrames(){if(playheadFrame===null)playheadFrame=requestAnimationFrame(renderTransportFrame);}
@@ -4521,12 +4668,26 @@ document.addEventListener('click',e=>{const tab=e.target.closest?.('[data-editor
 syncEditorPane(editorPaneVisible()?editorWindowId(editorPaneKind):null);
 // Editors pane height: drag the top edge (Logic's divider). Persisted per browser only.
 // v2 key: heights saved before the Logic ~40 % default are ignored.
-{const root=document.documentElement,heightKey='illogic-editor-height-v2';let saved=0;try{saved=Number(localStorage.getItem(heightKey))||0;}catch{}
+{const root=document.documentElement,heightKey='trashlab-editor-height';let saved=0;try{saved=Number(localStorage.getItem(heightKey))||0;}catch{}
  const apply=height=>{const value=clampEditorHeight(height,{viewport:innerHeight||900});root.style.setProperty('--logic-editor-height',`${value}px`);return value;};apply(saved||defaultEditorHeight(innerHeight||900));
  for(const handle of $$('.logic-editor-resize'))handle.addEventListener('pointerdown',e=>{if(e.button!==0)return;e.preventDefault();e.stopPropagation();const pane=handle.closest('.logic-editor-pane'),startY=e.clientY,startHeight=pane?.getBoundingClientRect().height||EDITOR_HEIGHT.default;let last=startHeight;try{handle.setPointerCapture(e.pointerId);}catch{}
   const move=next=>{if(next.pointerId!==e.pointerId)return;last=apply(startHeight+(startY-next.clientY));},up=next=>{if(next.pointerId!==e.pointerId)return;handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',up);handle.removeEventListener('pointercancel',up);try{localStorage.setItem(heightKey,String(last));}catch{}pianoNavigator?.refresh();};
   handle.addEventListener('pointermove',move);handle.addEventListener('pointerup',up);handle.addEventListener('pointercancel',up);});}
 // Piano Roll header and local inspector.
+pianoPanel=mountPianoPanel({root:$('#piano'),scales:['Chromatic',...Object.keys(LOGIC_SCALES)],actions:{
+ close:()=>closeEditorPane(),setTool:id=>setPianoTool(id),preview:()=>{pianoPreviewNotes=!pianoPreviewNotes;paintPianoPanel();},fold:()=>setPianoCollapsed(!pianoCollapsed),zoom:direction=>pianoViewport.zoomBy(direction>0?1.5:1/1.5,0),
+ velocityPreview:midi=>{for(const note of setSelectionVelocity(selectedPianoNotes(),midi))document.querySelector(`#piano-grid .piano-note[data-note="${CSS.escape(note.id)}"]`)?.style.setProperty('--v',String(note.velocity));},
+ velocityCommit:midi=>{const notes=selectedPianoNotes();if(selectedNotes.size&&notes.length&&selectionVelocity(notes)!==midi)transformPianoNotes(list=>setSelectionVelocity(list,midi));},
+ randomize:()=>transformPianoNotes(randomizeVelocity),humanize:()=>transformPianoNotes(notes=>humanizeNotes(notes,{position:12,velocity:8,length:0})),legato:()=>transformPianoNotes(notes=>PianoTools.legatoNotes(notes,patternLengthBeats(pattern()))),
+ quantize:grid=>transformPianoNotes(notes=>PianoTools.quantizeNotes(notes,{grid,strength:1,quantizeEnds:false})),transpose:step=>transformPianoNotes(notes=>PianoTools.transposeNotes(notes,step)),
+ smart:next=>{pianoSmart=next;if(next.on&&pianoCollapsed)pianoCollapsed=false;pianoNeedsFocus=true;renderPiano();},'smart-info':()=>toast('Smart View shows only the keys of one scale, so every note you add fits.'),addInstrument:()=>openTrackMenu('instrument')
+}});
+/* Arrow keys move the selected notes: up/down a semitone (⇧ an octave), left/right one grid step. */
+window.addEventListener('keydown',event=>{
+ const step={ArrowUp:[0,1],ArrowDown:[0,-1],ArrowLeft:[-1,0],ArrowRight:[1,0]}[event.key];if(!step||event.metaKey||event.ctrlKey||event.altKey||!selectedNotes.size||activeEditor()!=='piano'||$('#piano').classList.contains('hidden')||event.target.closest?.('input,select,textarea,[contenteditable=true]')||shortcutDialogOpen(event))return;
+ event.preventDefault();event.stopImmediatePropagation();const beats=step[0]*(pianoSnap()||pianoGridBeats(pianoBarWidth)),pitch=step[1]*(event.shiftKey?12:1);transformPianoNotes(notes=>movePianoGesture(notes,{deltaBeats:beats,deltaPitch:pitch,snapBeats:0}));
+},true);
+for(const type of ['keydown','keyup','blur'])window.addEventListener(type,event=>$('#piano').classList.toggle('tl-piano-pencil',type!=='blur'&&!!event.metaKey&&pianoCommandTool==='draw'));
 $('#piano-tool-left').onclick=e=>pianoToolMenu(e,false);$('#piano-tool-command').onclick=e=>pianoToolMenu(e,true);syncPianoToolMenus();
 for(const [id,kind]of [['piano-menu-edit','edit'],['piano-menu-functions','functions'],['piano-menu-view','view']])$('#'+id).onclick=e=>pianoLocalMenu(e,kind);
 $('#piano-midi-in').onclick=()=>toggleMidiInput().finally(()=>{const on=midiInput?.state==='on';$('#piano-midi-in').classList.toggle('lit',on);$('#piano-midi-in').setAttribute('aria-pressed',String(on));});
@@ -4608,7 +4769,7 @@ const regionErrorCode=error=>[error?.code,error?.data?.error?.code,error?.detail
 // Another save can land between our read and our write (a project seconds old saves its first content, a beat import
 // finishes during the take). Freestyle then refuses with nothing applied, so read again and repeat the write.
 async function onFreshRevision(write){for(let tries=0;;tries++)try{return await write();}catch(error){if(tries>=4||regionErrorCode(error)!=='timeline_revision_conflict')throw error;await savedRaw();}}
-async function createPatternRegionAt(trackIndex,beat,kind='pattern'){
+async function createPatternRegionAt(trackIndex,beat,kind='pattern',{notes=null,bars=1,channel:source=null,quiet=false}={}){
  if(!Number.isInteger(trackIndex)||trackIndex<0||!Number.isFinite(beat)||beat<0||!['pattern','midi'].includes(kind)){toast('Choose a place on a track to create the region.');return null;}
  if(regionCreatePending||!engine.ready||engine.loading||engine.applying||engine.interacting||activePlaylistCancel||activePianoCancel||activeRackCancel||workspaceBusy()||rangeBusy()||sliceBusy()||engine.patternHistory?.externalPending){toast('Finish the current edit before creating a region.');return null;}
  const laneId=project.cloud?.timelineLaneIds?.[trackIndex];if(!laneId){toast('Create a track there first, then add the region.');return null;}
@@ -4618,7 +4779,7 @@ async function createPatternRegionAt(trackIndex,beat,kind='pattern'){
   // Logic names a new region after its track ("Keys"); " 2", " 3"… only when a pattern already has that name.
   const patterns=project.patterns.filter(value=>value.id!=='empty'),base=String(project.trackNames?.[trackIndex]||'').trim()||(kind==='midi'?'MIDI Region':'Pattern Region'),taken=new Set(patterns.map(value=>value.name));
   let name=base;for(let n=2;taken.has(name);n++)name=`${base} ${n}`;
-  const local={id:'local-'+uid(),name,bars:1,steps:{},notes:{}},model={...project,patterns:[...patterns,local]};
+  const local={id:'local-'+uid(),name,bars,steps:{},notes:notes?.length&&source?{[source.id]:notes}:{}},created=new Set((notes||[]).map(note=>String(note.id))),model={...project,patterns:[...patterns,local]};
   const patternDto=serializeCloudPattern(local,model),localClip={id:'local-'+uid(),patternId:local.id,track:trackIndex,start,length:patternLengthBeats(local)};
   let placementId=null,patternId=null;
   const placeRegion=async()=>{const raw=await savedRaw(),placement=serializeCloudPlacement(localClip,model,{[local.id]:patternId});placement.laneId=laneId;
@@ -4631,14 +4792,14 @@ async function createPatternRegionAt(trackIndex,beat,kind='pattern'){
   await confirm(true);
   // Undo: only the untouched empty pattern and its one region are removed; anything newer refuses (nothing sent).
   const undo=async()=>{const raw=await savedRaw(),saved=raw.patterns.find(row=>row.id===patternId),placement=raw.placements.find(row=>row.id===placementId);
-   if(!saved||!placement||placement.laneId!==laneId||(saved.pattern?.events||[]).length||raw.placements.some(row=>row.patternId===patternId&&row.id!==placementId))throw regionError('That region or its pattern changed after it was created. Undo will not overwrite newer data.',{dispatched:false});
+   if(!saved||!placement||placement.laneId!==laneId||(saved.pattern?.events||[]).length!==created.size||(saved.pattern?.events||[]).some(event=>!created.has(String(event.id)))||raw.placements.some(row=>row.patternId===patternId&&row.id!==placementId))throw regionError('That region or its pattern changed after it was created. Undo will not overwrite newer data.',{dispatched:false});
    await engine.session.action('delete_pattern_placement',{placement_id:placementId},options({confirmedDestructive:true,ifMatch:JSON.stringify(raw.timelineRevision)}));
    await engine.session.action('delete_pattern',{pattern_id:patternId},options({confirmedDestructive:true}));await confirm(false);renderAll();return{patternId,placementId};};
   const redo=async()=>{const raw=await savedRaw();if(raw.patterns.some(row=>row.id===patternId)||raw.placements.some(row=>row.id===placementId))throw regionError('The region already exists. Redo will not duplicate it.',{dispatched:false});
    await engine.session.action('restore_pattern',{pattern_id:patternId},options());await placeRegion();await confirm(true);renderAll();return{patternId,placementId};};
   history.finishExternalStep(pending,{undo,redo,detail:{patternId,placementId,laneId,start}});pending=null;
   const uiPattern=project.patterns.find(row=>row.cloudId===patternId||row.id===patternId),uiClip=project.clips.find(row=>row.cloudId===placementId||row.id===placementId);
-  if(uiPattern)selectPattern(uiPattern.id);else renderAll();toast(`${label.replace('Create ','')} created.`);
+  if(!quiet){if(uiPattern)selectPattern(uiPattern.id);else renderAll();if(uiClip){pianoClipId=selectedClip=uiClip.id;playlistSelection.select([uiClip.id]);paintPlaylistSelection();}toast(`${label.replace('Create ','')} created.`);}
   return{patternId:uiPattern?.id??patternId,clipId:uiClip?.id??placementId};
  }catch(error){if(pending)history.failExternalStep(pending,error);fail(error);return null;}finally{regionCreatePending=false;}
 }
@@ -5012,7 +5173,7 @@ const logicShell=installLogicShell({
  trackMixerRow:row=>playlistTrackMixerRow(project.cloud?.timelineLaneIds?.[row]),toggleTrackMute:row=>togglePlaylistTrackMute(row),toggleTrackSolo:row=>togglePlaylistTrackSolo(row),setTrackControl:setTrackMixerControl,liveTrackControl:liveTrackMixerControl,liveMixGesture,
  masterRow:masterMixerRow,setMasterGain:(before,value)=>{const row=masterMixerRow();if(!row?.controls?.gain?.enabled)throw new Error('Stereo Out gain is unavailable.');return mixerControl({row:structuredClone(row),before,value,scope:mixerScope()},'gain');},
  selectMixerLane:laneId=>{selectedMixerKey=mixerRowKey('lane',laneId);mixerChannel=laneId;renderMixer();},
- createRegionAt:(track,beat,kind)=>typeof window.illogic?.createPatternRegionAt==='function'?window.illogic.createPatternRegionAt(track,beat,kind):toast('Region creation is not available yet.'), logicCopy, cancelFileDrop:()=>fileDrop?.cancel(),trackRect:row=>{const grid=$(`#track-lanes .lane-grid[data-track="${row}"]`),host=$('#arrangement');if(!grid||!host)return null;const g=grid.getBoundingClientRect(),h=host.getBoundingClientRect();return{left:g.left-h.left,top:g.top-h.top,height:g.height};},
+ trackSelected:row=>followEditorTrack(row),createRegionAt:(track,beat,kind)=>typeof window.illogic?.createPatternRegionAt==='function'?window.illogic.createPatternRegionAt(track,beat,kind):toast('Region creation is not available yet.'), logicCopy, cancelFileDrop:()=>fileDrop?.cancel(),trackRect:row=>{const grid=$(`#track-lanes .lane-grid[data-track="${row}"]`),host=$('#arrangement');if(!grid||!host)return null;const g=grid.getBoundingClientRect(),h=host.getBoundingClientRect();return{left:g.left-h.left,top:g.top-h.top,height:g.height};},
  repeatNotes:()=>{if(!selectedNotes.size)return toast('Select notes to repeat (⌘R).');return duplicatePianoNotes();},channelStripSetting:(laneId,event)=>channelStripSettingMenu(laneId,event),
  toggleMixer:force=>toggleMixer(force),toggleAutomation:force=>toggleAutomationView(force),mountInspectorStrips:(element,options)=>mountInspectorStrips(element,options),mixerReady:()=>!!mixerStripViewOptions
 });
@@ -5031,7 +5192,7 @@ const trashlabShell=installTrashlabShell({
  toggleMixer:force=>toggleMixer(force),timing:()=>timingDialog.open(),newTrackOfKind:(kind,options)=>openTrackMenu(kind,options),importFile:()=>importAnyFile(),newDrumMachineTrack:()=>newDrumMachineTrack(),
  view:()=>playlistView(),applyView:view=>applyPlaylistView(view),realTrackCount:()=>logicRealTrackCount(),clock:()=>engine.positionAt?.()||{},
  /* 'audio' | 'pattern' | null for the selected region: the Editor button opens the matching editor */
- selectedRegionKind:()=>{const clip=selectedClip?findClip(selectedClip):null;return clip?(clip.patternId?'pattern':'audio'):null;}
+ openTrackEditor:()=>{const clip=selectedClip?findClip(selectedClip):null,kind=trackEditorKind();if(clip?.patternId)selectPattern(clip.patternId);else if(selectedTrackRow()!==null)pianoFocus={row:selectedTrackRow()};return openEditorPane(kind);}
 });
 window.trashlab=trashlabShell;
 for(const button of $$('[data-window]'))button.classList.toggle('lit',!!$('#'+button.dataset.window)&&!$('#'+button.dataset.window).classList.contains('hidden'));

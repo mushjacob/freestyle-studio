@@ -1,3 +1,4 @@
+import {pitchOf} from './channel-settings.js';
 import {flEntryPattern} from './fl-playlist-rows.js';
 /** UI-facing cloud controller. Every sound and project mutation is handled by Freestyle. */
 import {CloudSession,assertCompletePattern,cloudOperationError,hasCanonicalTruncation} from './cloud-session.js';
@@ -645,7 +646,7 @@ export class CloudEngine{
     if((this.playVersion||0)!==version||matches.length!==1||(current.audioFileId||current.audio_file_id)!==audioFileId)throw Object.assign(new Error('Sample audition was cancelled or its source changed.'),{name:'AbortError',code:'audition_source_changed'});
    };
    check();await audition.connect({projectId:scope.projectId,trackId:scope.contextTrackId,loadVersion:scope.loadVersion,contextVersion:scope.contextVersion});check();if(await this.prepareAudition({current:()=>{try{check();return true;}catch{return false;}}})===false)return false;check();
-   return this.session.action('preview_pattern_sample',{audio_file_id:audioFileId,pitch,gain:channel.volume??1},{refresh:false,expectedContext:{projectId:scope.projectId,trackId:scope.contextTrackId,contextVersion:scope.contextVersion}});
+   return this.session.action('preview_pattern_sample',{audio_file_id:audioFileId,pitch:Math.max(0,Math.min(127,pitch+pitchOf(raw))),gain:channel.volume??1},{refresh:false,expectedContext:{projectId:scope.projectId,trackId:scope.contextTrackId,contextVersion:scope.contextVersion}});
   }
   if(channel.type==='instrument'||channel.instrumentType||raw.kind==='plugin')return this.getInstrumentAudition().noteOn(channel,pitch,.8,{preview:true});
   throw new Error('Select an instrument or sample channel. Cloud instrument controls are available in the Freestyle panel.');

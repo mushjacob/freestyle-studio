@@ -12,6 +12,7 @@
  */
 import {HttpFrameLoop,HttpInputQueue,fetchEditorFrame,sendEditorInput,sharedFrameLimiter,frameWidthFor,isInstanceMismatch} from './plugin-editor-http.js';
 import {bridgeFetch} from './freestyle-host-transport.js';
+import {pluginDisplayName} from './plugin-names.js';
 const emit=(target,type,detail)=>target.dispatchEvent(new CustomEvent(type,{detail}));
 const list=value=>Array.isArray(value)?value:[];
 const norm=value=>String(value??'').trim().toLowerCase();
@@ -39,7 +40,7 @@ export function matchLanePlugin(plugins,target={}){
   const byType=types.size?plugins.filter(plugin=>[...types].some(type=>typesMatch(type,plugin?.type_id??plugin?.typeId))):[];
   const plugin=instance?byInstance:byType.length===1?byType[0]:null;if(!plugin)return null;
   const pluginIndex=Number(plugin.index??plugin.plugin_index??plugins.indexOf(plugin));if(!Number.isInteger(pluginIndex)||pluginIndex<0)return null;
-  return{pluginIndex,instanceId:String(plugin.instance_id??plugin.instanceId??'').trim(),typeId:String(plugin.type_id??plugin.typeId??'').trim(),name:String(plugin.name||'').trim()};
+  return{pluginIndex,instanceId:String(plugin.instance_id??plugin.instanceId??'').trim(),typeId:String(plugin.type_id??plugin.typeId??'').trim(),name:String(pluginDisplayName(plugin,'')).trim()};
 }
 /** Resolve one runtime plugin from a live track. */
 export function matchRuntimePlugin(track,target={}){

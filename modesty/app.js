@@ -1,3 +1,4 @@
+import {FirstTrackWait} from './first-track.js';
 import {freestyleHost} from './freestyle-host-actions.js';
 import {installHostRecording} from './host-recording.js';
 import './freestyle-standalone-host.js';
@@ -7,6 +8,7 @@ import {CloudEngine} from './cloud-engine.js';
 import * as PianoTools from './piano-tools.js';
 import {CloudLibraryBrowser} from './library-browser.js';
 import {openMixerTools,normalizePluginParameters,MixerToolsController,pluginChainHistory} from './mixer-tools.js';
+import {pluginDisplayName} from './plugin-names.js';
 import {AudacityEffectsPanel} from './audacity-effects-panel.js';
 import {AudacityRecordingView} from './audacity-recording-view.js';
 import {openMenu} from './audacity-menu.js';
@@ -86,7 +88,7 @@ function renderMixer(){const list=[{id:'master',name:'Master',volume:project.mas
  $$('.mixer-strip').forEach(el=>{const c=list.find(c=>c.id===el.dataset.mixer);el.onclick=()=>{if(c.empty)return;mixerChannel=c.id;$$('.mixer-strip').forEach(s=>s.classList.toggle('selected',s===el));renderEffects();};const input=el.querySelector('input');input.onpointerdown=()=>checkpoint();input.oninput=()=>{const v=+input.value;if(c.id==='master')project.master=v;else c.volume=v;engine.update(project);el.querySelector('.strip-db').textContent=v>0?`${(20*Math.log10(v)).toFixed(1)} dB`:'−∞ dB';};input.onchange=()=>changed(false);if(c.id!=='master'&&!c.empty){el.querySelector('.mute').onclick=e=>{e.stopPropagation();edit(()=>c.mute=!c.mute);};el.querySelector('.solo').onclick=e=>{e.stopPropagation();edit(()=>c.solo=!c.solo);};el.querySelector('.mixer-pan').disabled=true;el.querySelector('.mixer-pan').title='Open the cloud plugin parameters to adjust placement';}});renderEffects();
 }
 function renderEffects(){const c=project.channels.find(c=>c.id===mixerChannel),name=c?.name||'Master',plugins=c?.plugins||project.cloud?.rawState?.buses?.buses?.find(b=>b.id==='master'||b.bus_id==='master')?.plugins||[];$('#mixer-selected-title').textContent='- '+name;
- $('#effect-rack').innerHTML=`<div class="effects-title">${esc(name)}<span>CLOUD FX ▾</span></div>${plugins.length?plugins.map((plugin,i)=>`<button class="effect-slot cloud-plugin-slot" data-plugin="${i}" style="width:100%;text-align:left"><small>${i+1}</small><span>${esc(plugin.name||plugin.label||plugin.type_id||'Plugin')}</span><small>${plugin.bypassed?'OFF':'ON'}</small></button>`).join(''):'<div class="effects-label">No plugins loaded</div>'}<button id="cloud-more-fx" style="width:100%;font-size:9px;margin-top:8px">＋ Cloud plugin tools</button><div class="effects-label">${engine.ready?'FREESTYLE AUDIO ENGINE':'CONNECT A CLOUD PROJECT'}</div><svg class="eq-graph" viewBox="0 0 170 58"><path d="M0 29H170" fill="none" stroke="#91a6ac"/></svg><div class="effects-label">PARAMETERS RUN ON FREESTYLE</div>`;
+ $('#effect-rack').innerHTML=`<div class="effects-title">${esc(name)}<span>CLOUD FX ▾</span></div>${plugins.length?plugins.map((plugin,i)=>`<button class="effect-slot cloud-plugin-slot" data-plugin="${i}" style="width:100%;text-align:left"><small>${i+1}</small><span>${esc(pluginDisplayName(plugin,'Plugin'))}</span><small>${plugin.bypassed?'OFF':'ON'}</small></button>`).join(''):'<div class="effects-label">No plugins loaded</div>'}<button id="cloud-more-fx" style="width:100%;font-size:9px;margin-top:8px">＋ Cloud plugin tools</button><div class="effects-label">${engine.ready?'FREESTYLE AUDIO ENGINE':'CONNECT A CLOUD PROJECT'}</div><svg class="eq-graph" viewBox="0 0 170 58"><path d="M0 29H170" fill="none" stroke="#91a6ac"/></svg><div class="effects-label">PARAMETERS RUN ON FREESTYLE</div>`;
  $$('[data-plugin]').forEach(b=>b.onclick=()=>pluginDialog(c,+b.dataset.plugin));$('#cloud-more-fx').onclick=()=>openSelectedMixerTools(c).catch(fail);}
 async function openSelectedMixerTools(c=project.channels.find(c=>c.id===mixerChannel)){if(!engine.ready)return openCloudPanel();await engine.flush();if(c?.patternSource&&!c.laneId){const placement=project.clips.find(clip=>clip.patternId===c.patternId);if(!placement?.laneId)throw new Error('Place this sample pattern in the playlist before opening its cloud lane effects.');c=project.channels.find(channel=>channel.id===placement.laneId)||{id:placement.laneId,laneId:placement.laneId,name:pattern().name};}return openMixerTools({project,channel:c||{id:'master',kind:'bus',name:'Master'},call:engine.session.call.bind(engine.session),action:engine.session.action.bind(engine.session),onChanged:()=>engine.refresh(),onError:fail,openEditor:target=>openPluginEditor(target),mixSync:audacityUi?.mixView?.live?.()||null,liveControl:audacityUi?.mixView?.liveControl||null,history:audacityUi?direction=>audacityUi.history(direction):null});}
 async function pluginDialog(c,index){if(!c){openSelectedMixerTools().catch(fail);return;}return openChannelPluginEditor(c,index).catch(fail);}
@@ -208,7 +210,9 @@ renderAll();animate();
 // Embedded in Freestyle Studio: no sign-in and no project picker. Open the host's project at once (the live
 // contract is fetched in parallel), follow project switches, and go silent while another Studio view is active.
 function noHostProject(){engine.monitor.stop();engine.stopRealtime();$('#project-title').textContent='No project open';$('#hint').textContent='Open a project in Freestyle Studio to edit it in Modesty.';toast('Open a project in Freestyle Studio to edit it in Modesty.');}
-function openHostProject(id){setCloudPanelProject(id);if(!id){noHostProject();return;}if(id!==engine.projectId||!engine.ready&&!engine.loading)engine.load(id).catch(fail);}
+const firstTrack=new FirstTrackWait({load:id=>{if(id===hostProjectId())openHostProject(id);},isActive:()=>studioViewActive()});
+function openHostProject(id){setCloudPanelProject(id);if(id!==firstTrack.projectId)firstTrack.stop();if(!id){noHostProject();return;}
+ if(id!==engine.projectId||!engine.ready&&!engine.loading)engine.load(id).then(()=>firstTrack.stop(),error=>{if(id===hostProjectId()&&firstTrack.handles(id,error))$('#hint').textContent='Waiting for the first track of this project…';else fail(error);});}
 let hostRefreshTimer=null,hostChangedWhileHidden=false;
 function refreshFromHost(){clearTimeout(hostRefreshTimer);hostRefreshTimer=setTimeout(()=>{hostRefreshTimer=null;if(engine.ready&&!engine.loading&&!engine.interacting&&studioViewActive())engine.refresh().catch(fail);},250);}
 function suspendView(){
@@ -232,7 +236,7 @@ function resumeView(){
  hostChangedWhileHidden=false;refreshFromHost();
 }
 try{
- attachHostLifecycle({onProject:id=>openHostProject(id),onProjectUpdated:()=>{if(studioViewActive())refreshFromHost();else hostChangedWhileHidden=true;},onInactive:suspendView,onActive:resumeView});
+ attachHostLifecycle({onProject:id=>openHostProject(id),onProjectUpdated:next=>{if(firstTrack.changed(String(next?.id||'')))return;if(studioViewActive())refreshFromHost();else hostChangedWhileHidden=true;},onInactive:suspendView,onActive:resumeView});
  getCloudStatus().catch(fail);prefetchStudioContract();openHostProject(hostProjectId());
  if(!studioViewActive())suspendView();
 }catch(error){fail(error);$('#hint').textContent=error.detail||error.message;}

@@ -169,8 +169,8 @@ export function installTrashlabShell(api){
  function trackEffects(row){if(Number.isInteger(row))shell?.selectTrack(row);return toggleFx(true);}
  // The button is the selected track's chain (the first track when none is chosen yet); Mastering opens the Master's.
  on($('#tl-fx'),'click',safe(()=>{if(fxOpen())return toggleFx(false);const lanes=api.getProject?.()?.cloud?.timelineLaneIds||[],chosen=shell?.state?.selectedTrack,row=Number.isInteger(chosen)&&lanes[chosen]?chosen:lanes.findIndex(Boolean);return row>=0?trackEffects(row):toggleFx(true);}));
- // Editor: the audio editor for a selected audio region, the fork's choice for a pattern region, else the Piano Roll.
- on($('#tl-editor'),'click',safe(()=>{if(editorOpen()){closeEditor();return paintDrawers();}if(fxOpen())api.toggleMixer(false);let kind=null;try{kind=api.selectedRegionKind?.();}catch{}if(kind==='pattern')toggleEditor();else openEditor(kind==='audio'?'audio':'piano');paintDrawers();}));
+ // Editor: the MIDI editor for an instrument track, the Drum Machine for a step pattern, the audio editor for the rest.
+ on($('#tl-editor'),'click',safe(()=>{if(editorOpen()){closeEditor();return paintDrawers();}if(fxOpen())api.toggleMixer(false);api.openTrackEditor();paintDrawers();}));
  on($('#tl-sounds'),'click',safe(()=>{shell?.togglePane('loops');paintDrawers();}));
  on($('#collapse-browser'),'click',()=>setTimeout(paintDrawers,0));
  {const heading=$('aside.browser>.panel-heading>span');if(heading)heading.textContent='Trashlab Sounds';const search=$('#browser-search');if(search){search.placeholder='Search sounds';search.setAttribute('aria-label','Search sounds');}const collapse=$('#collapse-browser');if(collapse)collapse.title='Close Trashlab Sounds';}
@@ -253,6 +253,7 @@ export function installTrashlabShell(api){
 
  // ── Track rows: kebab menu, expand chevron, "+ Fx" chip, L / R pan labels, slider fill, drop zone
  function decorateTracks(){
+  queueMicrotask(paintTimelineEnd);
   const lanes=$('#track-lanes');if(!lanes)return;
   for(const label of lanes.querySelectorAll('.track-label.logic-track-header[data-track]')){
    if(label.classList.contains('logic-track-empty'))continue;
@@ -283,6 +284,11 @@ export function installTrashlabShell(api){
   setClass(doc.body,'tl-no-tracks',!count);
  }
  const viewport=$('#arrangement-scroll');
+ /** The timeline scrolls to its last track and the drop area, not through the engine's spare rows below them. */
+ function paintTimelineEnd(){
+  const lanes=$('#track-lanes'),host=$('#arrangement');if(!lanes||!host)return;const spare=[...lanes.children].filter(lane=>lane.querySelector('.track-label.logic-track-empty')),used=[...lanes.children].filter(lane=>!spare.includes(lane)),last=spare[0]||used.at(-1);if(!last)return;
+  const end=last.getBoundingClientRect().bottom-host.getBoundingClientRect().top;if(end>0)host.style.setProperty('--tl-end',`${Math.round(end+56)}px`);
+ }
  const paintViewport=()=>{if(viewport)doc.documentElement.style.setProperty('--tl-view-w',`${viewport.clientWidth}px`);};
  if(viewport&&win.ResizeObserver){const resize=new win.ResizeObserver(paintViewport);resize.observe(viewport);disposers.push(()=>resize.disconnect());}
  paintViewport();

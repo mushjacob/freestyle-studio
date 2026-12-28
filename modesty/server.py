@@ -1220,8 +1220,14 @@ class StudioHandler(http.server.BaseHTTPRequestHandler):
             self._error(APIError(500, "internal_error", "The local bridge could not complete this request."))
 
 
+class StudioServer(http.server.ThreadingHTTPServer):
+    # A view opens with about 150 files at once. Python queues 5 connections and macOS resets the rest,
+    # which left the page without one of its modules ("Connecting…" for good).
+    request_queue_size = 256
+
+
 def make_server(port=8080, root=ROOT):
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), StudioHandler)
+    server = StudioServer(("127.0.0.1", port), StudioHandler)
     server.freestyle = FreestyleClient(root, server.server_port)
     return server
 

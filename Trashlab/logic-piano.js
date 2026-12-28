@@ -1,11 +1,11 @@
 /** Logic Pro Piano Roll presentation and gesture rules (pure; no DOM, no writes).
  * The score itself still goes through the proven pattern edit/history path in app.js.
- * Logic labels MIDI 60 as C3 (FL labels it C5). Display only; MIDI numbers never change.
+ * MIDI 60 is labelled C4. Display only; MIDI numbers never change.
  */
 const NAMES=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 export function logicNoteName(pitch){
  if(!Number.isInteger(pitch)||pitch<0||pitch>127)throw new RangeError('Choose a MIDI note from 0 to 127.');
- return NAMES[pitch%12]+(Math.floor(pitch/12)-2);
+ return NAMES[pitch%12]+(Math.floor(pitch/12)-1);
 }
 
 /** Logic's velocity colour scale for notes: low velocities green, mid yellow/orange, high red. */
@@ -65,9 +65,11 @@ export function logicPositionReadout(pitch,beat,options){
 /** Collapse Mode (Logic Piano Roll header button): only the pitch rows that contain notes are shown, highest first.
  * One row model serves rendering, hit testing and gestures. With Collapse Mode off, or with no notes to collapse to,
  * every MIDI pitch 127…0 has a row. `shift` moves a pitch by whole rows, so drags land only on shown pitches. */
-export function pianoRowModel(notes,{collapsed=false}={}){
+export function pianoRowModel(notes,{collapsed=false,scale=null}={}){
  const clamp=(value,low,high)=>Math.max(low,Math.min(high,value));
- const used=collapsed?[...new Set((notes||[]).map(note=>note?.pitch).filter(pitch=>Number.isInteger(pitch)&&pitch>=0&&pitch<=127))].sort((a,b)=>b-a):[];
+ /* `scale` (pitch classes): Smart View shows those keys plus any other key that already has a note. */
+ const inScale=!collapsed&&scale?.length&&scale.length<12?Array.from({length:128},(_,pitch)=>pitch).filter(pitch=>scale.includes(pitch%12)):[];
+ const used=collapsed||inScale.length?[...new Set([...inScale,...(notes||[]).map(note=>note?.pitch).filter(pitch=>Number.isInteger(pitch)&&pitch>=0&&pitch<=127)])].sort((a,b)=>b-a):[];
  if(!used.length){
   const pitchAt=row=>clamp(127-Math.floor(Number.isFinite(row)?row:0),0,127);
   return Object.freeze({collapsed:false,requested:!!collapsed,count:128,pitches:null,has:pitch=>Number.isInteger(pitch)&&pitch>=0&&pitch<=127,rowOf:pitch=>127-pitch,pitchAt,shift:(pitch,rows)=>clamp(pitch-Math.round(rows),0,127)});

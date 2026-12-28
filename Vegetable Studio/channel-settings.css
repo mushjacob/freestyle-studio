@@ -1,35 +1,106 @@
-/* FL Channel settings window (channel-settings-view.js). */
-.channel-settings-window{width:min(560px,94vw)}
-.channel-settings{display:grid;gap:8px;min-width:420px;color:var(--text,#c5cbd0);font-size:12px}
-.channel-settings .cs-header{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.channel-settings .cs-name{flex:1 1 140px;min-width:100px}
-.channel-settings .cs-color{width:34px;height:24px;padding:0}
-.channel-settings .cs-knobs{display:flex;gap:10px}
-.channel-settings .cs-knob-box{display:grid;justify-items:center;gap:2px}
-.channel-settings .cs-knob-box small{font-size:9px;color:var(--dim,#8b979e)}
-.channel-settings .cs-knob-box .small-knob{position:relative}
-.channel-settings .cs-knob-box .small-knob:disabled{opacity:.5;cursor:not-allowed}
-.channel-settings .cs-track{display:flex;align-items:center;gap:6px}
-.channel-settings .cs-tabs{display:flex;gap:2px;border-bottom:1px solid #324a58}
-.channel-settings .cs-tabs button{padding:3px 12px}
-.channel-settings .cs-tabs button[aria-selected="true"]{background:#6b7f8a;color:#fff}
-.channel-settings .cs-wave{position:relative;height:96px;background:#2b363d;border:1px solid #1d272d;cursor:col-resize;user-select:none;touch-action:none;--cs-start:0%;--cs-end:100%}
-.channel-settings .cs-wave.disabled{cursor:default}
-.channel-settings .cs-wave-svg,.channel-settings .cs-wave-svg svg{position:absolute;inset:0;width:100%;height:100%}
-.channel-settings .cs-wave-svg path{fill:#9fd36b}
-.channel-settings .cs-shade{position:absolute;top:0;bottom:0;background:#0009;pointer-events:none}
-.channel-settings .cs-shade-start{left:0;width:var(--cs-start)}
-.channel-settings .cs-shade-end{right:0;left:var(--cs-end)}
-.channel-settings .cs-marker{position:absolute;top:0;bottom:0;width:9px;margin-left:-4px;cursor:ew-resize;z-index:2}
-.channel-settings .cs-marker:after{content:'';position:absolute;left:4px;top:0;bottom:0;width:1px;background:var(--orange,#f6a14b)}
-.channel-settings .cs-marker-start{left:var(--cs-start)}
-.channel-settings .cs-marker-end{left:var(--cs-end)}
-.channel-settings .cs-wave-note{position:absolute;inset:0;display:grid;place-items:center;color:var(--dim,#8b979e);pointer-events:none}
-.channel-settings .cs-readout{display:flex;gap:14px;font-variant-numeric:tabular-nums}
-.channel-settings .cs-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:6px 12px}
-.channel-settings .cs-field{display:flex;align-items:center;gap:6px}
-.channel-settings .cs-field label{display:flex;align-items:center;gap:6px}
-.channel-settings .cs-unsupported{opacity:.55}
-.channel-settings .cs-unsupported input,.channel-settings .cs-unsupported select{cursor:not-allowed}
-.channel-settings .cs-group{border:1px solid #324a58;padding:6px;display:grid;gap:6px;margin:0}
-.channel-settings .cs-status{margin:0;min-height:14px;color:var(--orange,#f6a14b)}
+/* Channel settings window (channel-settings-view.js): a fixed 568 × 464 sheet. */
+dialog.studio-dialog.channel-settings-window{box-sizing:border-box;width:568px;height:464px;max-width:none;max-height:none;padding:0;border:0;border-radius:2px;overflow:hidden;background:#3f484d;color:#c8cece;box-shadow:0 0 0 1px #2b3338,2px 5px 14px #0b151b88}
+dialog.channel-settings-window.folded{height:25px!important}
+dialog.studio-dialog.channel-settings-window > header{position:relative;z-index:2;display:flex;align-items:center;justify-content:flex-start;gap:0;height:25px;min-height:25px;padding:0 5px 0 8px;border:0;background:#3f484d;color:#e3e7ea;font:400 12px/25px "Vegetable FL UI",Arial,sans-serif;cursor:move;touch-action:none;user-select:none}
+dialog.channel-settings-window > header strong{margin-left:9px;max-width:330px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px!important;font-weight:400}
+dialog.channel-settings-window > header small{margin-left:4px;color:#a3aab0;font-size:12px}
+dialog.studio-dialog.channel-settings-window > header > button{margin:0;display:grid;place-items:center;width:20px;height:20px;min-height:20px;color:#e3e7ea;font:700 15px/18px "Vegetable FL UI",Arial,sans-serif;cursor:default}
+dialog.studio-dialog.channel-settings-window > header > .sw-arrow{width:12px}
+dialog.channel-settings-window > header > .sw-arrow::before{content:"";border:4px solid transparent;border-left:5px solid #d5dee3;border-right:0}
+dialog.studio-dialog.channel-settings-window > header > .sw-fold{margin-left:auto}
+dialog.channel-settings-window > .sw-sheet{outline:0}
+
+.sampler-window{position:absolute;inset:0;font:400 11px/14px "Vegetable FL UI",Arial,sans-serif;user-select:none}
+.sampler-window::before{content:"";position:absolute;left:5px;top:25px;width:558px;height:434px;background:#32373b}
+.sampler-window::after{content:"";position:absolute;left:5px;top:25px;width:558px;height:46px;background:#22272b;box-shadow:0 1px #1d2125}
+.sampler-window > *{z-index:1}
+.sampler-window .sw-defs{position:absolute}
+.sampler-window .sw-page,.sampler-window .sw-page > *{position:absolute}
+.sampler-window .sw-page{inset:0;pointer-events:none}
+.sampler-window .sw-page > *{pointer-events:auto}
+.sampler-window .sw-panel{box-sizing:border-box;margin:0;border:1px solid #30353a;background:#373c40}
+.sampler-window .sw-panel h3{box-sizing:content-box;position:relative;height:19px;margin:-1px 0 0 -1px;padding-right:12px;background:#30353b;color:#d5dee3;font:400 11.500px/18px "Vegetable FL UI",Arial,sans-serif;white-space:nowrap;clip-path:polygon(0 0,100% 0,calc(100% - 10px) 100%,0 100%)}
+.sampler-window .sw-text,.sampler-window .sw-file{color:#c8cece;font-size:11px;line-height:14px;white-space:nowrap;transform:translateY(-50%)}
+.sampler-window .sw-text.strong{color:#d0d4d7}
+.sampler-window .sw-file{max-width:152px;overflow:hidden;text-overflow:ellipsis}
+.sampler-window .sw-file i{color:#91969a;font-style:normal}
+.sampler-window .sw-cap{position:absolute;margin-top:1px;transform:translate(-50%,-50%);color:#d0dde5;font:700 7px/8px "Vegetable FL UI",Arial,sans-serif;letter-spacing:.35px;text-transform:uppercase;white-space:nowrap;pointer-events:none}
+.sampler-window .sw-cap.dim{color:#737d7f}
+.sampler-window .sw-loop{color:#b9c2c7;line-height:0}
+.sampler-window .sw-note{margin:0;color:#91969a;font-size:11px}
+
+dialog.channel-settings-window .sw-sheet button{min-width:0;min-height:0;margin:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;color:inherit;font-family:"Vegetable FL UI",Arial,sans-serif;font-size:11px;cursor:default}
+dialog.studio-dialog.channel-settings-window .sw-sheet button:focus{outline:none}
+dialog.studio-dialog.channel-settings-window .sw-sheet button:focus-visible{outline:1px solid #f0a030aa;outline-offset:1px}
+dialog.channel-settings-window .sw-tabs{position:absolute;left:5px;top:25px;display:flex;height:46px}
+dialog.studio-dialog.channel-settings-window .sw-tabs button{display:grid;place-items:center;width:44px;height:46px;color:#b7c0c5}
+dialog.studio-dialog.channel-settings-window .sw-tabs button[aria-selected="true"]{background:#32373b;color:#88ff74}
+
+dialog.studio-dialog.channel-settings-window .sw-knob{position:absolute;border-radius:50%;touch-action:none}
+dialog.studio-dialog.channel-settings-window .sw-knob:is(:focus-visible,:hover){background:none;outline:0}
+dialog.channel-settings-window .sw-knob svg{display:block;width:100%;height:100%;overflow:visible}
+dialog.channel-settings-window .sw-groove{fill:#31363a;stroke:#2a2f33;stroke-width:.9}
+dialog.channel-settings-window .sampler-window > .sw-knob .sw-groove{fill:#1f2428;stroke:#1a1e22}
+dialog.channel-settings-window .sw-body{fill:url(#sw-knob-face);stroke:#1c2024;stroke-width:1}
+dialog.channel-settings-window .sw-ring{fill:none;stroke:var(--tint);stroke-width:2.1}
+dialog.channel-settings-window .sw-dot{fill:var(--tint)}
+dialog.channel-settings-window .sw-knob.amber{--tint:#efa027}
+dialog.channel-settings-window .sw-knob.cyan{--tint:#8fe3df}
+dialog.channel-settings-window .sw-knob.green{--tint:#56ed9e}
+dialog.channel-settings-window .sw-knob.red{--tint:#e2506f}
+dialog.channel-settings-window .sw-knob:is(:hover,:focus-visible):not([aria-disabled="true"]) .sw-body{filter:brightness(1.14)}
+
+dialog.studio-dialog.channel-settings-window .sw-led{position:absolute;display:flex;align-items:center;gap:5px;height:16px;color:#d6d5d1;font-size:11px;line-height:16px;white-space:nowrap}
+dialog.channel-settings-window .sw-led > i{box-sizing:border-box;flex:none;width:15px;height:15px;border:2px solid #1b1f22;border-radius:50%;background:linear-gradient(#5b6467,#4b5356);box-shadow:0 0 0 1px #7e8688}
+dialog.channel-settings-window .sw-led[aria-checked="true"] > i,dialog.channel-settings-window .sw-led.on > i{background:radial-gradient(circle at 50% 40%,#ffb7a0,#ec774b 75%);box-shadow:0 0 0 1px #d8a08f,0 0 5px #ec774b80}
+dialog.channel-settings-window .sw-led.green > i{width:16px;height:16px}
+dialog.channel-settings-window .sw-led.green[aria-checked="true"] > i{background:radial-gradient(circle at 50% 38%,#d6ff94,#b0ec5c 75%);box-shadow:0 0 0 1px #8b9a76,0 0 6px #b0ec5c66}
+dialog.channel-settings-window .sw-led.lone > span{display:none}
+dialog.channel-settings-window .sw-led.dim{color:#767b7f}
+dialog.channel-settings-window .sw-led.dim > i{opacity:.55}
+
+dialog.studio-dialog.channel-settings-window .sw-button{display:grid;place-items:center;border:1px solid #1e2327;background:linear-gradient(#2d3338,#24292d);box-shadow:0 1px #ffffff0a;color:#cfd6da}
+dialog.studio-dialog.channel-settings-window .sw-button:hover{background:#384046}
+dialog.studio-dialog.channel-settings-window .sw-select{display:flex;align-items:center;justify-content:space-between;padding:0 5px 0 4px;border:1px solid #22272b;background:linear-gradient(#24292d,#2b3035);box-shadow:0 1px #ffffff0d;color:#c3c3c1;font-size:11px}
+dialog.channel-settings-window .sw-select > i{border:4px solid transparent;border-left:5px solid #6d7579;border-right:0}
+dialog.channel-settings-window .sw-pre{display:grid;place-items:center;color:#c8cece}
+dialog.channel-settings-window .sw-pre.on{background:#21262f;color:#fdc54a}
+dialog.studio-dialog.channel-settings-window .sw-number{position:absolute;display:flex;align-items:center;justify-content:flex-end;gap:3px;padding:0 4px 0 0;border:1px solid #1d2125;border-radius:4px;background:linear-gradient(#92404a,#7c3640);box-shadow:inset 0 0 0 1px #a8505a66;touch-action:none}
+dialog.studio-dialog.channel-settings-window .sw-number[data-number="range"]{border-radius:0 9px 9px 0}
+dialog.channel-settings-window .sw-number > span{color:#ffeedc;position:relative;top:2px;font:400 22px/23px "Vegetable FL Narrow","Vegetable FL Condensed",Arial,sans-serif}
+dialog.channel-settings-window .sw-number > i{color:#c0707a;font:700 9px/6px Arial,sans-serif;transform:rotate(0)}
+
+/* A setting the sampler cannot play yet stays in place, greyed, and says so when pointed at. */
+dialog.channel-settings-window .waiting{opacity:.42}
+dialog.studio-dialog.channel-settings-window .waiting:hover{cursor:not-allowed}
+
+dialog.channel-settings-window .sw-wave{overflow:hidden;background:#22272b;box-shadow:0 0 0 1px #1c2024;outline:0}
+dialog.channel-settings-window .sw-wave.drop{box-shadow:0 0 0 1px #efa027}
+dialog.channel-settings-window .sw-wave > svg{position:absolute;inset:0;width:100%;height:100%}
+dialog.channel-settings-window .sw-grid path{fill:none;stroke:#1a1e22;stroke-width:1;vector-effect:non-scaling-stroke}
+dialog.channel-settings-window .sw-peak{fill:#ded8d8;opacity:.86}
+dialog.channel-settings-window .sw-mean{fill:#fbf6f6}
+dialog.channel-settings-window .sw-wave > b{position:absolute;right:11px;top:6px;color:#53585c;font:200 21px/26px "Josefin Sans","Avenir Next","Century Gothic","Vegetable FL UI",sans-serif;letter-spacing:.3px;pointer-events:none}
+dialog.channel-settings-window .sw-wave > em{position:absolute;inset:0;display:grid;place-items:center;color:#91969a;font-style:normal;pointer-events:none}
+dialog.channel-settings-window .sw-wave > span{position:absolute;right:4px;bottom:3px;display:flex;align-items:center;gap:3px;color:#f5feff;font-size:11px;pointer-events:none}
+dialog.channel-settings-window .sw-strip{display:flex;background:#33383c;box-shadow:0 0 0 1px #1f2428}
+dialog.studio-dialog.channel-settings-window .sw-strip > button{flex:none;width:14px;height:16px;color:#14181b;font:700 13px/13px Arial,sans-serif}
+dialog.channel-settings-window .sw-strip > div{position:relative;flex:1;border:solid #14181b;border-width:0 1px;touch-action:none}
+dialog.channel-settings-window .sw-strip svg{position:absolute;inset:0;width:100%;height:100%}
+dialog.channel-settings-window .sw-strip path{fill:#aaafb3}
+dialog.channel-settings-window .sw-strip i{position:absolute;top:0;bottom:0;box-sizing:border-box;pointer-events:none}
+dialog.channel-settings-window .sw-strip.zoomed i{border:1px solid #c8cece88;background:#ffffff14}
+
+dialog.channel-settings-window .sw-envelope{background:#22272b;box-shadow:0 0 0 1px #1c2024}
+dialog.channel-settings-window .sw-envelope .line{fill:none;stroke:#efa027;stroke-width:1.5}
+dialog.channel-settings-window .sw-envelope .fill{fill:#efa02722}
+dialog.channel-settings-window .sw-envelope circle{fill:#22272b;stroke:#efa027;stroke-width:1.4}
+dialog.channel-settings-window .sw-envelope.off{opacity:.4}
+dialog.studio-dialog.channel-settings-window .sw-name{box-sizing:border-box;min-height:0;padding:0 5px;border:1px solid #22272b;background:#282d31;color:#d0d4d7;user-select:text}
+dialog.studio-dialog.channel-settings-window .sw-color{box-sizing:border-box;min-height:0;padding:1px;border:1px solid #22272b;background:#282d31}
+dialog.channel-settings-window .sw-keys{outline:0}
+dialog.channel-settings-window .sw-keys .white{fill:#cdd3d6}
+dialog.channel-settings-window .sw-keys .black{fill:#1d2225}
+dialog.channel-settings-window .sw-keys rect:hover{fill:#9fb0b8}
+dialog.channel-settings-window .sw-keys .root{fill:#efa027!important}
+dialog.channel-settings-window .sw-status{position:absolute;left:12px;right:80px;bottom:1px;height:0;margin:0;overflow:visible;color:#fdc54a;font-size:10px;line-height:10px;transform:translateY(-3px);white-space:nowrap;pointer-events:none}

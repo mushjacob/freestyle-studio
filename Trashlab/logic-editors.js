@@ -12,8 +12,8 @@ export const LOGIC_EDITOR_TABS=Object.freeze([
 ]);
 export const editorWindowId=kind=>LOGIC_EDITOR_TABS.find(tab=>tab.id===kind)?.window||null;
 export const editorKindForWindow=id=>LOGIC_EDITOR_TABS.find(tab=>tab.window===id)?.id||null;
-// twoOctaves: tabs 31 + header 35 + ruler 20 + 24 rows × 17 px (PIANO_ROW_HEIGHT) + 6 px slack.
-export const EDITOR_HEIGHT={min:150,default:500,collapsedReserve:160,twoOctaves:500};
+// 356 px: the MIDI editor's tool column without scrolling, and 30 keys. Drag the top edge for more.
+export const EDITOR_HEIGHT={min:220,default:356,collapsedReserve:160};
 
 /** Logic: double-clicking a Pattern region opens the Step Sequencer, a MIDI region the Piano Roll.
  * A Freestyle pattern is a "pattern region" when it has steps and no free (non-step) notes. */
@@ -27,11 +27,9 @@ export function clampEditorHeight(height,{viewport=900}={}){
  const max=Math.max(EDITOR_HEIGHT.min,viewport-EDITOR_HEIGHT.collapsedReserve);
  return Math.round(Math.max(EDITOR_HEIGHT.min,Math.min(max,Number.isFinite(height)?height:EDITOR_HEIGHT.default)));
 }
-/** Logic opens the Editors at about 40 % of the window: tall enough for ~2 octaves of Piano Roll
- * (header + ruler + 24 rows) and the whole local inspector without scrolling. */
+/** The height the editors open at. */
 export function defaultEditorHeight(viewport=900){
- const h=Number.isFinite(viewport)&&viewport>0?viewport:900;
- return clampEditorHeight(Math.max(EDITOR_HEIGHT.twoOctaves,Math.round(h*.42)),{viewport:h});
+ return clampEditorHeight(EDITOR_HEIGHT.default,{viewport:Number.isFinite(viewport)&&viewport>0?viewport:900});
 }
 export function editorTabsMarkup(active){
  return LOGIC_EDITOR_TABS.map(tab=>`<button type="button" role="tab" class="logic-editor-tab${tab.id===active?' selected':''}" data-editor-tab="${tab.id}" aria-selected="${tab.id===active}">${tab.label}</button>`).join('');

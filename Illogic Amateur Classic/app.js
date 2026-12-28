@@ -125,6 +125,7 @@ import {CloudLibraryBrowser} from './library-browser.js';
 import {LibraryDragDiagnostics} from './library-drag-diagnostics.js';
 import {inspectLibraryPreviewError} from './library-preview-error.js';
 import {openMixerTools,openPasteChannelStripSheet,MixerToolsController,normalizeLoadedPlugins,expectedPluginFields,NATIVE_PLUGIN_CATALOG} from './mixer-tools.js';
+import {pluginDisplayName} from './plugin-names.js';
 import {fxSlotMenuItems,savedSlotPlugins} from './mixer-fx-slot-menu.js';
 import {registerPluginWindow,refreshPluginWindows} from './plugin-window-registry.js';
 import {WindowManager} from './window-manager.js';
@@ -1163,7 +1164,7 @@ function pluginParameterAutomation(controller,plugin,parameter){
  */
 function savedChainPlugins(chain){
  const rows=Array.isArray(chain)?chain:[],slots=new Set(),plugins=[];
- for(const item of rows){if(!item||typeof item!=='object'||!Number.isInteger(item.position)||item.position<0||typeof item.pluginKey!=='string'||!item.pluginKey||slots.has(item.position))return[];slots.add(item.position);plugins.push({...item,index:item.position,instance_id:item.pluginKey,...(typeof item.type==='string'&&item.type?{type_id:item.type}:{}),name:item.name||item.type||'Cloud plugin',bypassed:item.bypassed===true,savedChain:true});}
+ for(const item of rows){if(!item||typeof item!=='object'||!Number.isInteger(item.position)||item.position<0||typeof item.pluginKey!=='string'||!item.pluginKey||slots.has(item.position))return[];slots.add(item.position);plugins.push({...item,index:item.position,instance_id:item.pluginKey,...(typeof item.type==='string'&&item.type?{type_id:item.type}:{}),name:pluginDisplayName(item),bypassed:item.bypassed===true,savedChain:true});}
  return plugins.sort((a,b)=>a.index-b.index);
 }
 /** The channel's plugin window target: a live indexed slot, else an instrument channel's saved instrument slot. */

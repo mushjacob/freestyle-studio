@@ -305,9 +305,16 @@ body.tl-app button,body.tl-app input,body.tl-app select,body.tl-app textarea{fon
 .tl-app.logic-file-import #playlist .tl-dropzone{border-color:var(--tl-blue);background:rgba(48,147,246,.08)}
 .tl-app #desktop>.file-drop-overlay{border:2px solid rgba(48,147,246,.7)!important;border-radius:12px!important}
 .tl-app #desktop>.file-drop-overlay>span{background:#1c1c1e!important;border:1px solid #2a2e33!important;border-radius:999px!important;padding:8px 16px!important;font:500 13px var(--tl-font)!important;color:#fff!important;box-shadow:0 12px 32px rgba(0,0,0,.5)}
-/* horizontal scrollbar pill */
-.tl-app #arrangement-scroll{scrollbar-color:#4e4e4e transparent}
-.tl-app #arrangement-scroll::-webkit-scrollbar{height:14px;width:10px;background:transparent}
+/* Scrollbars: grey pills on whatever is behind them. The engine files draw every one on slate blue. */
+.tl-app ::-webkit-scrollbar,.tl-app ::-webkit-scrollbar-track,.tl-app ::-webkit-scrollbar-corner{background:transparent}
+.tl-app ::-webkit-scrollbar-thumb{background:#4e4e4e;border:3px solid transparent;border-radius:7px;background-clip:padding-box}
+.tl-app ::-webkit-scrollbar-thumb:hover{background-color:#6a6a6a}
+/* Black behind the tracks: the engine files paint this box slate blue, which showed below the last track and beside the scrollbars. */
+.tl-app #playlist .arrangement-scroll,.tl-app #arrangement-scroll{background:#000!important;scrollbar-color:auto}
+/* the spare rows below the drop area stay usable while they are on screen, but add no empty scrolling */
+.tl-app #arrangement{height:max(100%,var(--tl-end,100%));overflow:visible clip}
+.tl-app #arrangement-scroll::-webkit-scrollbar{height:14px;width:14px;background:#000}
+.tl-app #arrangement-scroll::-webkit-scrollbar-track{background:#000}
 .tl-app #arrangement-scroll::-webkit-scrollbar-thumb{background:#4e4e4e;border-radius:7px;border:3px solid #000;background-clip:padding-box}
 .tl-app #arrangement-scroll::-webkit-scrollbar-thumb:hover{background:#6a6a6a;background-clip:padding-box}
 .tl-app #arrangement-scroll::-webkit-scrollbar-corner{background:#000}
