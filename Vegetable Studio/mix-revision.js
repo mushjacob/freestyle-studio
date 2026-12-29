@@ -140,11 +140,13 @@ export function validEngineMix(data,projectId){
 /** One live-mix revision per project: seeded by getEngineMix, advanced by our
  * own write receipts and a single waitEngineMix long-poll loop. */
 export class MixRevisionTracker{
- constructor({client,onExternalChange=()=>{},onChange=()=>{},onMix=()=>{},waitMs=MIX_WAIT_MAX_MS,maxInFlight=MIX_MAX_WAITS_IN_FLIGHT,backoffMs=1000,maxBackoffMs=30000,ownTtlMs=30000,abortGraceMs=1000,setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=timer=>clearTimeout(timer),now=()=>Date.now()}={}){
+ constructor({client,onExternalChange=()=>{},onChange=()=>{},onMix=()=>{},waitMs=MIX_WAIT_MAX_MS,maxInFlight=MIX_MAX_WAITS_IN_FLIGHT,backoffMs=1000,maxBackoffMs=60000,ownTtlMs=30000,abortGraceMs=1000,setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=timer=>clearTimeout(timer),now=()=>Date.now(),random=()=>Math.random(),page=globalThis.document}={}){
   if(typeof client?.call!=='function')throw new TypeError('The mix revision tracker needs the generated Studio API client.');
-  Object.assign(this,{client,onExternalChange,onChange,onMix,waitMs:Math.max(0,Math.min(MIX_WAIT_MAX_MS,Math.floor(waitMs))),maxInFlight:Math.max(1,Math.min(MIX_MAX_WAITS_IN_FLIGHT,maxInFlight)),backoffMs,maxBackoffMs,ownTtlMs,abortGraceMs,setTimer,clearTimer,now});
+  Object.assign(this,{client,onExternalChange,onChange,onMix,waitMs:Math.max(0,Math.min(MIX_WAIT_MAX_MS,Math.floor(waitMs))),maxInFlight:Math.max(1,Math.min(MIX_MAX_WAITS_IN_FLIGHT,maxInFlight)),backoffMs,maxBackoffMs,ownTtlMs,abortGraceMs,setTimer,clearTimer,now,random,page});
   this.projectId=null;this.revision=null;this.mix=null;this.supported=null;this.generation=0;this.inFlight=0;this.maxObservedInFlight=0;this.failures=0;this.running=false;this.lastError=null;
   this.own=new Map();this.timers=new Set();this.controllers=new Set();this.stats={waits:0,notModified:0,changes:0,external:0,errors:0};
+  this.resting=null;this.refused=false;
+  page?.addEventListener?.('visibilitychange',()=>{if(!page.hidden)this.wake();});page?.defaultView?.addEventListener?.('online',()=>this.wake());
  }
  get ifMatch(){return mixEtag(this.revision);}
  /** True when writes for this project can carry a mix revision. */
@@ -156,18 +158,31 @@ export class MixRevisionTracker{
  /** Aux sends are not mix controls: an acknowledged send write replaces the `sends` ([{bus_id,level,pre_fader}]) of that lane's held mix track (the next read or wait adopts the engine's own list). */
  setLaneSends(laneId,sends){if(!this.mix||!Array.isArray(sends)||!laneRows(this.mix,laneId).length)return false;const next=structuredClone(this.mix);for(const track of laneRows(next,laneId))track.sends=structuredClone(sends);this.mix=next;this.mixChanged();return true;}
  timer(fn,ms){let handle;const wrapped=()=>{this.timers.delete(handle);fn();};handle=this.setTimer(wrapped,ms);this.timers.add(handle);return handle;}
- sleep(ms,generation){return new Promise(resolve=>{if(generation!==this.generation)return resolve();this.timer(resolve,ms);});}
+ /** Wait `ms`, or (null) until `wake()`. `wake()` ends it early, but not before `notBefore`. */
+ rest(ms,generation,notBefore=0){return new Promise(resolve=>{
+  if(generation!==this.generation)return resolve();let handle=null;
+  const entry={notBefore,end:()=>{if(this.resting===entry)this.resting=null;if(handle!==null){this.clearTimer(handle);this.timers.delete(handle);}resolve();}};
+  this.resting=entry;if(ms!==null)handle=this.timer(entry.end,ms);
+ });}
+ /** The tab is shown again, the network is back or the project was opened again: go on now. */
+ wake(){
+  if(this.refused&&this.projectId){this.refused=false;this.run();return;}
+  if(this.resting&&this.now()>=this.resting.notBefore)this.resting.end();
+ }
  /** Start (or keep) the single long-poll loop for a project. */
  start(projectId){
   if(!identity(projectId))return this.stop();
-  if(this.running&&this.projectId===projectId)return;
-  this.stop();this.projectId=projectId;this.running=true;const generation=++this.generation;this.notify();
+  if(this.running&&this.projectId===projectId)return this.wake();
+  this.stop();this.projectId=projectId;this.run();
+ }
+ run(){
+  this.running=true;const generation=++this.generation;this.notify();
   this.loop(generation).finally(()=>{if(generation===this.generation){this.running=false;this.notify();}});
  }
  /** Stop the loop and forget the project (project change, disconnect). */
  stop(){
   this.generation++;this.running=false;for(const controller of this.controllers)try{controller.abort();}catch{}this.controllers.clear();
-  for(const handle of this.timers)this.clearTimer(handle);this.timers.clear();
+  for(const handle of this.timers)this.clearTimer(handle);this.timers.clear();this.resting=null;this.refused=false;
   const had=!!this.mix;this.projectId=null;this.revision=null;this.mix=null;this.supported=null;this.failures=0;this.own.clear();this.notify();if(had)this.mixChanged();
  }
  /** Remember a value this client sent (realtime or REST) for one control. */
@@ -269,9 +284,9 @@ export class MixRevisionTracker{
   }
  }
  async loop(generation){
-  let delay=0;
+  let delay=0,notBefore=0;
   while(generation===this.generation){
-   if(delay>0){await this.sleep(delay,generation);if(generation!==this.generation)return;delay=0;}
+   if(delay>0){await this.rest(delay,generation,notBefore);if(generation!==this.generation)return;delay=0;}
    try{
     if(this.revision===null){
      const fresh=await this.read({projectId:this.projectId});if(generation!==this.generation)return;
@@ -279,7 +294,9 @@ export class MixRevisionTracker{
      if(fresh.revision===null){this.supported=false;this.notify();return;}
      continue;
     }
-    if(this.inFlight>=this.maxInFlight){delay=250;continue;}
+    // Nobody looks at a hidden tab; the next wait answers at once if the mix moved meanwhile.
+    if(this.page?.hidden){await this.rest(null,generation);continue;}
+    if(this.inFlight>=this.maxInFlight){delay=250;notBefore=0;continue;}
     const result=await this.waitOnce(generation,this.revision);if(generation!==this.generation)return;
     this.failures=0;this.lastError=null;
     if(result?.status===304){this.stats.notModified++;const tagged=parseMixEtag(result.etag);if(tagged!==null&&tagged>this.revision)this.revision=tagged;continue;}
@@ -289,9 +306,11 @@ export class MixRevisionTracker{
     if(generation!==this.generation||error?.name==='AbortError')return;
     this.stats.errors++;this.lastError={code:error?.code??null,status:error?.status??null,message:String(error?.message||error).slice(0,200)};this.notify();
     if(error?.status===409&&error?.code==='engine_update_required'){this.supported=false;this.notify();return;}
-    if([400,401,403,404].includes(error?.status))return;
-    this.failures++;delay=Math.min(this.maxBackoffMs,this.backoffMs*2**Math.min(10,this.failures-1));
-    const retryAfter=Number(error?.retryAfter);if(error?.status===429&&Number.isFinite(retryAfter)&&retryAfter>0)delay=Math.max(delay,Math.min(this.maxBackoffMs,retryAfter*1000));
+    // Asking again does not bring a sign-in back: `wake()` tries once more.
+    if([401,403].includes(error?.status)){this.refused=true;return;}
+    if([400,404].includes(error?.status))return;
+    this.failures++;delay=Math.min(this.maxBackoffMs,Math.round(this.backoffMs*2**Math.min(10,this.failures-1)*(1+this.random()*.5)));notBefore=this.now()+this.backoffMs;
+    const retryAfter=Number(error?.retryAfter)*1000;if(error?.status===429&&Number.isFinite(retryAfter)&&retryAfter>0){delay=Math.max(delay,retryAfter);notBefore=this.now()+retryAfter;}
    }
   }
  }

@@ -41,7 +41,9 @@ function authoritativeTransportAcknowledgement(result,projectId){
 const MCP_ONLY_ACTIONS=new Set(['compose','detect_tempo','analyze_song_sections','find_splice_sounds','find_sounds','listen_back','set_instrument_patch','add_groove','analyze_harmony','separate_stems','stem_status','replace_stem_part','adjust_volume','add_808','add_hat_rolls','compose_song','audit_arrangement','read_skill','refine_song','search_patches','set_patch','audition_patch','listen','mix_check','song_brief','restore_original','remove_track','swap_sound','align_to_beat','add_drum_hits','set_pattern_steps','write_pattern_notes','add_instrument_track']);
 // Native preview and mixer writes can exceed the socket acknowledgement deadline.
 // Choose the verified MCP route before dispatch; never replay a timed-out write.
-const MCP_SLOW_ACK_ACTIONS=new Set(['preview_pattern','preview_pattern_sample','stop_all_pattern_previews','set_track_gain','set_track_muted','set_track_soloed']);
+/** Heard only: these never write the project. */
+export const PREVIEW_ACTIONS=new Set(['preview_pattern','preview_pattern_sample','stop_all_pattern_previews']);
+const MCP_SLOW_ACK_ACTIONS=new Set([...PREVIEW_ACTIONS,'set_track_gain','set_track_muted','set_track_soloed']);
 // Read fencing: a canonical read that overlapped a project mutation (or was
 // overtaken by a newer applied read) can carry the pre-write project. Adopting
 // it lets the next whole-score write erase the acknowledged edit (QA lost rack

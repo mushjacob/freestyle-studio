@@ -98,10 +98,51 @@ test('a step someone else added meanwhile stays beside the one clicked here, in 
  assert.deepEqual(written(engine.pending),{volume:.5,pan:undefined,ticks:[0,72,192]});assert.deepEqual(written(seen[0]).ticks,[0,72,192],'both are shown');
  assert.deepEqual(written(rebaseQueuedEdits(click(click(before,3),5),click(before,3),pageProject({},[],{steps:[0,3,8]}))).ticks,[0,72,120,192],'a second click behind a save');
 });
-test('a note drawn over a pattern someone else changed is reported, never written over it; with only new settings it is kept',()=>{
- const before=pageProject(),run=saved=>{const seen=[],rejected=[],engine={pending:draw(before),snapshot:before,localBase:null,accept(project,shown=project){seen.push(shown);},settleSaveWaiters(){},onEditSettled(){},onEditRejected:error=>rejected.push(error)};CloudEngine.prototype.acceptSaved.call(engine,saved);return{engine,seen,rejected};};
- const saved=pageProject({},[],{steps:[0,8]}),lost=run(saved);assert.equal(lost.engine.pending,null);assert.equal(lost.seen[0],saved);assert.match(lost.rejected[0].message,/Repeat the edit/);
- const kept=run(pageProject({volume:.5}));assert.equal(kept.rejected.length,0);assert.equal(Object.values(kept.engine.pending.patterns[0].notes).flat().filter(note=>note.id==='mine').length,1);assert.equal(written(kept.engine.pending).volume,.5);
+test('a note drawn over a pattern someone else changed, or that got new settings, is put beside it; anything else is reported',()=>{
+ const before=pageProject(),run=(saved,pending=draw(before))=>{const seen=[],rejected=[],engine={pending,snapshot:before,localBase:null,accept(project,shown=project){seen.push(shown);},settleSaveWaiters(){},onEditSettled(){},onEditRejected:error=>rejected.push(error)};CloudEngine.prototype.acceptSaved.call(engine,saved);return{engine,seen,rejected};},mine=project=>Object.values(project.patterns[0].notes).flat().filter(note=>note.id==='mine').length;
+ const saved=pageProject({},[],{steps:[0,8]}),both=run(saved);assert.equal(both.rejected.length,0);assert.equal(mine(both.engine.pending),1);assert.deepEqual(score(both.engine.pending),['1:64','step 0','step 8']);
+ const kept=run(pageProject({volume:.5}));assert.equal(kept.rejected.length,0);assert.equal(mine(kept.engine.pending),1);assert.equal(written(kept.engine.pending).volume,.5);
+ const renamed=structuredClone(before);renamed.patterns[0].name='Mine';const lost=run(saved,renamed);assert.equal(lost.engine.pending,null);assert.equal(lost.seen[0],saved);assert.match(lost.rejected[0].message,/Repeat the edit/);
+});
+/** `pageProject` with notes someone drew: [id, start, pitch]. */
+const withNotes=(notes,options)=>{const project=pageProject({},[],options),pattern=project.patterns[0],id=Object.keys(pattern.cloudSources)[0],raw=structuredClone(project.cloud.rawProject);raw.patterns[0].pattern.events.push(...notes.map(([id,start,pitch,more])=>({id,type:'sample',sourceId:'kick',note:pitch,pitch,tick:start*96,startTick:start*96,durationTick:96,velocity:.8,...more})));assert.ok(id);return normalizeCloudProject(raw,{},{projectId:'project',trackId:null});};
+const kickNotes=project=>{const pattern=project.patterns[0];return pattern.notes[Object.keys(pattern.cloudSources)[0]]??=[];},change=(project,run)=>{const next=structuredClone(project);run(kickNotes(next),next.patterns[0]);return next;};
+const score=project=>serializeCloudPattern(project.patterns[0],project).pattern.events.map(event=>event.durationTick==null?`step ${event.tick/24}`:`${event.startTick/96}:${event.note}`).sort();
+test('a note edited behind a step save that met another person\u2019s change goes onto their version, one note at a time',()=>{
+ const base=click(withNotes([['n1',0,60],['n2',2,62]]),3),saved=withNotes([['n1',0,60],['n2',2,62],['theirs',3,67]],{steps:[0,3,8]}),run=edit=>score(rebaseQueuedEdits(change(base,edit),base,saved)),kept=['3:67','step 0','step 3','step 8'];
+ assert.deepEqual(run(notes=>notes.push({id:'mine',start:1,duration:1,pitch:64,velocity:.8})),['0:60','1:64','2:62',...kept].sort(),'drawn');
+ assert.deepEqual(run(notes=>{notes.find(note=>note.id==='n1').pitch=72;}),['0:72','2:62',...kept].sort(),'moved');
+ assert.deepEqual(run(notes=>{notes.splice(notes.findIndex(note=>note.id==='n2'),1);}),['0:60',...kept].sort(),'deleted');
+ assert.deepEqual(run((notes,pattern)=>{pattern.steps[Object.keys(pattern.cloudSources)[0]][5]=true;notes.push({id:'mine',start:1,duration:1,pitch:64,velocity:.8});}),['0:60','1:64','2:62','step 5',...kept].sort(),'a step and a note');
+});
+test('a refused save with a note and a step is put onto the fresh project and sent again; the same note changed there is refused by name',async()=>{
+ const base=withNotes([['n1',0,60]]),next=change(base,(notes,pattern)=>{pattern.steps[Object.keys(pattern.cloudSources)[0]][5]=true;notes.push({id:'mine',start:1,duration:1,pitch:64,velocity:.8});}),error=()=>Object.assign(new Error('timeline changed'),{status:412});
+ const retry=(next,fresh,refusal,pending=null)=>{const engine={ready:true,projectId:'project',loadVersion:1,pending,patternHistory:{captureEdit:(from,to)=>({from,to})},session:{projectId:'project',trackId:null,contextVersion:1,refresh:async()=>{engine.session.project=fresh;}}};return CloudEngine.prototype.retryAfterTimelineConflict.call(engine,refusal,{base,next,requests:[]});};
+ const theirs=withNotes([['n1',0,60],['theirs',3,67]],{steps:[0,8]});for(const pending of[null,change(next,notes=>notes.pop())]){const result=await retry(next,theirs,error(),pending);assert.deepEqual(score(result.next),['0:60','1:64','3:67','step 0','step 5','step 8']);assert.equal(result.repeatable,true);assert.deepEqual(score(result.base),score(theirs));}
+ const refused=error();assert.equal(await retry(change(base,notes=>{notes[0].pitch=72;}),withNotes([['n1',0,65]]),refused),null);assert.match(refused.message,/^Not saved: “a” changed in Freestyle/);
+ const renamed=structuredClone(next);renamed.patterns[0].name='Mine';assert.equal(await retry(renamed,theirs,error()),null,'a rename with it is not a note edit');
+});
+test('the same note changed by both is reported; a note both deleted, or already there, is not',()=>{
+ const base=click(withNotes([['n1',0,60]]),3),move=change(base,notes=>{notes.find(note=>note.id==='n1').pitch=72;}),remove=change(base,notes=>{notes.splice(notes.findIndex(note=>note.id==='n1'),1);}),add=change(base,notes=>notes.push({id:'mine',start:1,duration:1,pitch:64,velocity:.8}));
+ for(const local of[move,remove])assert.throws(()=>rebaseQueuedEdits(local,base,withNotes([['n1',0,65]],{steps:[0,3]})),error=>error.code==='edit_rebase_conflict'&&/Repeat the edit/.test(error.message));
+ assert.throws(()=>rebaseQueuedEdits(move,base,withNotes([],{steps:[0,3]})),/Repeat the edit/);assert.deepEqual(score(rebaseQueuedEdits(remove,base,withNotes([],{steps:[0,3,8]}))),['step 0','step 3','step 8']);
+ assert.deepEqual(score(rebaseQueuedEdits(add,base,withNotes([['n1',0,60],['fl:2:s-mine',1,64]],{steps:[0,3]}))),['0:60','1:64','step 0','step 3'],'FL saved it first, under its own id');
+});
+test('a note that comes back under another id is still the same note',()=>{
+ const base=click(withNotes([['n1',0,60],['n2',2,62]]),3),saved=withNotes([['fl:2:s-n1',0,60],['x9',2,62],['theirs',3,67]],{steps:[0,3]}),next=change(base,notes=>{notes.find(note=>note.id==='n1').start=1;notes.find(note=>note.id==='n2').pitch=50;});
+ const merged=rebaseQueuedEdits(next,base,saved);assert.deepEqual(score(merged),['1:60','2:50','3:67','step 0','step 3']);assert.deepEqual(serializeCloudPattern(merged.patterns[0],merged).pattern.events.filter(event=>event.durationTick!=null).map(event=>event.id).sort(),['fl:2:s-n1','theirs','x9']);
+});
+test('another person\u2019s name and length stay beside a note drawn here',()=>{
+ const base=click(withNotes([['n1',0,60]]),3),saved=withNotes([['n1',0,60]],{steps:[0,3]}),raw=structuredClone(saved.cloud.rawProject);Object.assign(raw.patterns[0],{name:'Theirs',bars:2,lengthTicks:768});const theirs=normalizeCloudProject(raw,{},{projectId:'project',trackId:null});
+ const row=rebaseQueuedEdits(change(base,notes=>notes.push({id:'mine',start:1,duration:1,pitch:64,velocity:.8})),base,theirs).patterns[0];assert.equal(row.name,'Theirs');assert.equal(row.bars,2);assert.equal(serializeCloudPattern(row,theirs).lengthTicks,768);
+});
+test('a note drawn behind a save keeps a channel someone else added, and finds the channel its own first note added',()=>{
+ const hat={id:'hat',kind:'sample',name:'Hat',audioFileId:'hat',volume:1,order:1},base=click(pageProject(),3),note=(id,start)=>({id,start,duration:1,pitch:64,velocity:.8}),merged=rebaseQueuedEdits(change(base,notes=>notes.push(note('mine',1))),base,pageProject({},[hat],{steps:[0,3]}));
+ assert.deepEqual(serializeCloudPattern(merged.patterns[0],merged).pattern.sources.map(source=>source.id),['kick','hat']);assert.deepEqual(score(merged),['1:64','step 0','step 3']);
+ // The first note put the lane's instrument into the pattern; the save names its channel differently on the page.
+ const first=pageProject();first.channels.push({id:'lane',laneId:'lane',type:'instrument',name:'Piano',volume:1});first.patterns[0].notes.lane=[note('one',0)];const second=structuredClone(first);second.patterns[0].notes.lane.push(note('two',2));
+ const raw=structuredClone(first.cloud.rawProject);raw.patterns[0].pattern.sources.push({id:'lane',kind:'plugin',name:'Piano',laneId:'lane',volume:1,order:1});raw.patterns[0].pattern.events.push({id:'one',type:'midi',sourceId:'lane',note:64,startTick:0,durationTick:96,velocity:.8});raw.lanes=[{id:'lane',kind:'instrument',name:'Piano'}];
+ const saved=normalizeCloudProject(raw,{},{projectId:'project',trackId:null});assert.ok(!Object.hasOwn(saved.patterns[0].cloudSources,'lane'),'another name on the page');assert.deepEqual(score(rebaseQueuedEdits(second,first,saved)),['0:64','2:64','step 0']);
 });
 test('a step clicked while a channel is being added is put beside the new channel',()=>{
  const {engine,rejected}=behind(pageProject(),pageProject({},[{id:'hat',kind:'sample',name:'Hat',audioFileId:'hat',volume:1,order:1}]),3);
@@ -132,4 +173,13 @@ test('another sample: Undo and Redo work although the answers leave out its leng
  s.ops.client.call=async(...args)=>{const answer=await call(...args);for(const copy of answer.data.copies)for(const key of['audioUrl','durationSec'])delete copy.channel[key];return answer;};
  s.ops.read=async()=>{for(const row of s.patterns)Object.assign(row.pattern.sources[0],s.calls.at(-1).body.copies?.find(copy=>copy.patternId===row.id).channel??s.calls.at(-1).body.channel);};
  await s.ops.update('a','kick-a',{audioFileId:'two',durationSec:1,audioUrl:'/two'});assert.deepEqual(samples(),['two','two']);await s.steps[0].undo();assert.deepEqual(samples(),['one','one']);await s.steps[0].redo();assert.deepEqual(samples(),['two','two']);
+});
+
+test('a later save time alone never locks Undo when the project is read again; another person\u2019s change still does',async()=>{
+ const {CloudPatternHistory}=await import('./cloud-pattern-history.js');
+ const project=(volume,updatedAt)=>normalizeCloudProject({id:'p',title:'P',bpm:120,timelineRevision:updatedAt,lanes:[],placements:[],clips:[],patterns:['a','b'].map(id=>({id,name:id,bars:1,ppq:96,updatedAt,pattern:{sources:[{id:`kick-${id}`,kind:'sample',name:'Kick',audioFileId:'f',volume}],events:[]}}))});
+ const history=new CloudPatternHistory({engine:{session:{}}});history.context=()=>({projectId:'p',trackId:'t',contextVersion:1});
+ history.observe(project(.8,'2026-01-01T00:00:00Z'));history.entries=[{kind:'external_step'}];history.index=1;
+ history.observe(project(.8,'2026-01-01T00:00:05Z'));assert.equal(history.blocked,null);assert.equal(history.entries.length,1);assert.equal(history.drifted(project(.8,'2026-01-01T00:00:09Z')),false);
+ assert.equal(history.drifted(project(.3,'2026-01-01T00:00:09Z')),true);history.observe(project(.3,'2026-01-01T00:00:09Z'));assert.match(String(history.blocked),/changed outside/);
 });

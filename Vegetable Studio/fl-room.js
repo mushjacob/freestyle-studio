@@ -426,7 +426,7 @@ export function flMergeStepRow(base,ours,theirs){
  * onto the row the room holds by then). When the room is not back in time, or this member is a viewer by then, they
  * are dropped and a 'dropped' notice names them; nothing is lost silently. `connected` is the socket's own state.
  */
-export function createFlRoom({getRoom,log=()=>{},later=setTimeout,cancel=clearTimeout,gapMs=FL_ROOM_GAP_MS,queueMax=FL_ROOM_QUEUE_MAX,retryMs=FL_ROOM_RETRY_MS}={}){
+export function createFlRoom({getRoom,log=()=>{},later=setTimeout,cancel=clearTimeout,gapMs=FL_ROOM_GAP_MS,queueMax=FL_ROOM_QUEUE_MAX,retryMs=FL_ROOM_RETRY_MS,random=Math.random,page=globalThis.document}={}){
  const listeners=new Set(),noticeListeners=new Set();
  let linked=false,everJoined=false,holding=false,role=null,stopOps=null,stopState=null,stopError=null,bound=null,lastState=null,waiting=null;
  // gap: {timer, retry, queue: [{ops, base: Map}], count, overlay}
@@ -534,8 +534,12 @@ export function createFlRoom({getRoom,log=()=>{},later=setTimeout,cancel=clearTi
  // starting when the project loads, and the room itself may not be there (its session ended): keep asking.
  function retryStart(){
   if(retry!==null)return;
-  const mine=generation,wait=attempt<5?1000*2**attempt:retryMs;attempt++;
-  retry=later(()=>{if(mine!==generation)return;retry=null;void start();},wait);
+  const mine=generation,wait=attempt<5?1000*2**attempt:Math.round(retryMs*(1+random()*.2));attempt++;
+  retry=later(()=>{
+   if(mine!==generation)return;retry=null;if(!page?.hidden||typeof page.addEventListener!=='function'){void start();return;}
+   // Nobody looks at a hidden page: it asks again as soon as it is shown.
+   const shown=()=>{if(page.hidden)return;page.removeEventListener('visibilitychange',shown);if(mine===generation)void start();};page.addEventListener('visibilitychange',shown);
+  },wait);
  }
  async function start(){
   if(holding||retry!==null)return linked;

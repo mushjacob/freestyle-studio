@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {normalizeCloudProject,serializeCloudPattern} from './cloud-session.js';
 import {CloudEngine} from './cloud-engine.js';
-import {editTargetsUnchanged} from './cloud-edit-rebase.js';
+import {editTargetsUnchanged,rebaseQueuedEdits} from './cloud-edit-rebase.js';
 import {syncProjectStepPiano} from './step-piano.js';
 import {growPatternForNotes} from './pattern-length.js';
 import {movePianoGesture} from './piano-gesture.js';
@@ -71,6 +71,14 @@ test('first pitched Kick deletion keeps the four original rack steps',async()=>{
  assert.ok(result);
  const dto=serializeCloudPattern(result.next.patterns[0],result.next);
  assert.deepEqual(dto.pattern.events.map(e=>e.tick),[0,96,192,288]);
+});
+
+test('a note drawn behind a save that FL has saved under other ids goes onto its version',()=>{
+ const {base,fresh}=fixture({extra:true}),local=structuredClone(base),notes=Object.values(local.patterns[0].notes)[0];notes.push({id:'mine',start:1,duration:.5,pitch:64,velocity:.8});
+ const merged=rebaseQueuedEdits(local,base,fresh),{pattern}=serializeCloudPattern(merged.patterns[0],merged);
+ assert.deepEqual(pattern.sources.map(source=>source.id),['sample:synthetic#5']);assert.deepEqual(pattern.events.filter(event=>event.durationTick==null).map(event=>event.tick),[0,96,192,288,336]);
+ assert.deepEqual(pattern.events.filter(event=>event.durationTick!=null).map(event=>[event.id,event.sourceId,event.startTick,event.note,event.pan]),[['fl:0:s-1234abcd','sample:synthetic#5',216,62,42],['mine','sample:synthetic#5',96,64,undefined]]);
+ notes.find(note=>note.id==='1234abcd').pitch=50;assert.equal(serializeCloudPattern(rebaseQueuedEdits(local,base,fresh).patterns[0],merged).pattern.events.find(event=>event.id==='fl:0:s-1234abcd').note,50);
 });
 
 test('reject changed, ambiguous or missing targets and scope changes',async()=>{
@@ -203,6 +211,20 @@ test('rapid clicks: a refused step save is merged on a fresh read and counts as 
  assert.deepEqual(writes,[[7,'0,4,6,8,12'],[8,'0,4,6,8,12']],'the retry carries the fresh revision and the merged steps');
  assert.equal(engine.savedSeq,1);assert.deepEqual(rejected,[]);
  assert.ok(engine.pending,'the queued click is still queued, not dropped');
+});
+test('the preview sound of a note drawn during a save is not a write: the refused save is still sent again; a real write is not',async t=>{
+ const prior=globalThis.document;
+ globalThis.document={body:{classList:{add(){},remove(){}}}};
+ t.after(()=>{if(prior===undefined)delete globalThis.document;else globalThis.document=prior;});
+ for(const [name,times]of[['preview_pattern_sample',2],['rename_track',1]]){
+  const {base,next,view}=stepFixture(),recorded=[];let writes=0,listen=null;
+  const engine={ready:true,projectId:'room',loadVersion:1,snapshot:base,pending:next,editSeq:1,onStatus(){},settleSaveWaiters(){},accept(){},onEditSettled(){},onEditRejected(){},
+   retryAfterTimelineConflict:CloudEngine.prototype.retryAfterTimelineConflict,patternHistory:{captureEdit:(from,to)=>({from,to}),record:(plan,project,requests)=>recorded.push(requests),invalidate(){}},
+   session:{projectId:'room',trackId:null,contextVersion:1,addEventListener:(_,run)=>{listen=run;},removeEventListener(){},refresh:async()=>{engine.session.project=view([0,4,6,8,12],8);},
+    async applyProject(before,after){writes++;listen({detail:{name,args:{},result:{}}});if(writes===1)throw Object.assign(new Error('timeline changed'),{status:412,explicitRejection:true});engine.session.project=after;}}};
+  const done=CloudEngine.prototype.flushBatch.call(engine);if(times===2){await done;assert.deepEqual(recorded,[[]],'Undo does not see the sound either');}else await assert.rejects(done);
+  assert.equal(writes,times,name);
+ }
 });
 test('a step retry refused again is read and merged again; any other edit keeps its single retry',async t=>{
  const prior=globalThis.document;
