@@ -26,6 +26,16 @@ test('a channel setting reaches every pattern in one request; Undo gives each pa
 test('Undo is refused when one of the patterns changed elsewhere',async()=>{
  const s=studio();await s.ops.update('a','kick-a',{volume:.8});s.patterns[1].pattern.sources[0].volume=.3;await assert.rejects(s.steps[0].undo(),/changed elsewhere/);assert.equal(s.calls.length,1);
 });
+test('after a conflict the key is checked again: a renumbered channel is never changed by mistake',async()=>{
+ const renumber=s=>{for(const row of s.patterns)row.pattern.sources[0].channelKey='fl:3';};
+ const s=studio({key:'fl:2'}),call=s.ops.client.call;let first=true;s.ops.client.call=async(...args)=>{if(first){first=false;throw Object.assign(new Error('stale'),{status:412});}return call(...args);};
+ s.ops.read=async()=>{s.reads++;renumber(s);};await assert.rejects(s.ops.update('a','kick-a',{volume:.8}),/renumbered/);assert.equal(s.calls.length,0);assert.deepEqual(s.volumes(),[1,.6]);
+ const t=studio({key:'fl:2'});await t.ops.update('a','kick-a',{volume:.8});renumber(t);await assert.rejects(t.steps[0].undo(),/changed elsewhere/);assert.equal(t.calls.length,1);
+});
+test('a conflict that leaves the key alone is sent again and saved',async()=>{
+ const s=studio(),call=s.ops.client.call;let first=true;s.ops.client.call=async(...args)=>{if(first){first=false;throw Object.assign(new Error('stale'),{status:412});}return call(...args);};
+ await s.ops.update('a','kick-a',{volume:.8});assert.deepEqual(s.volumes(),[.8,.8]);assert.equal(s.calls.length,1);
+});
 test('without the route, or for a channel without a key, only this pattern changes',async()=>{
  for(const s of[studio({known:STUDIO_API_OPERATIONS}),studio({key:null})]){await s.ops.update('a','kick-a',{volume:.8});assert.equal(s.calls[0].op,'updatePatternChannel');assert.deepEqual(s.volumes(),[.8,.6]);}
 });

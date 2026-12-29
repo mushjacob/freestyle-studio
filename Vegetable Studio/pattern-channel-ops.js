@@ -218,14 +218,15 @@ export class PatternChannelOps{
  }
  sendRequest(request,scope,options){return this.send(request.operationId,request.path,request.body,scope,options);}
 
- /** Merge fields into one channel in all its patterns. Undo sends the receipt's before-values of every copy back. */
+ /** Merge fields into one channel in all its patterns. Undo sends the receipt's before-values of every copy back. A key can
+  * move to another channel (the desktop program renumbers them), so each write, a resend after a 412 too, checks it first. */
  updateEverywhere(patternId,channelId,channelKey,fields,label){
   const keys=Object.keys(fields),target={operationId:EVERY_PATTERN,path:{channel_key:channelKey}},values=source=>Object.fromEntries(keys.map(key=>[key,source?.[key]??null]));
-  const holds=copies=>copies.every(({patternId:pattern,channelId:channel,channel:saved})=>{const now=this.channel(pattern,channel);return!!now&&same(values(now),values(saved));});
+  const holds=copies=>copies.every(({patternId:pattern,channelId:channel,channel:saved})=>{const now=this.channel(pattern,channel);return!!now&&now.channelKey===channelKey&&same(values(now),values(saved));});
   const send=async(request,scope)=>{const data=await this.sendRequest(request,scope);if(Array.isArray(data.changedPatternIds)&&!data.changedPatternIds.length)return{unchanged:true};const undo=this.undoRequest(data.undo,'update',target,scope);if(!Array.isArray(data.copies)||!Array.isArray(undo.body?.copies))throw fail('Freestyle did not list the patterns this channel changed in.',{operationUncertain:true});return{copies:data.copies,back:undo};};
   const again=(what,state)=>async scope=>{if(!holds(state.copies))throw notApplied(`${label} was not ${what}: the channel changed elsewhere.`);Object.assign(state,await send(state.back,scope));return{channelId};};
   return this.step({label,detail:state=>({patternId,channelId,fields:keys,patterns:state.copies.length}),
-   forward:async scope=>{if(!this.channel(patternId,channelId))throw notApplied('That channel is no longer in the saved pattern.');return send({...target,body:{channel:clone(fields)}},scope);},
+   forward:async scope=>{const current=this.channel(patternId,channelId);if(!current)throw notApplied('That channel is no longer in the saved pattern.');if(current.channelKey!==channelKey)throw notApplied(`${label} was not saved: the channels were renumbered. Try again.`);return send({...target,body:{channel:clone(fields)}},scope);},
    undo:(state,scope)=>again('undone',state)(scope),redo:(state,scope)=>again('redone',state)(scope)});
  }
  /** Merge fields into one channel (and/or move it). Undo PATCHes the before-values back. */
