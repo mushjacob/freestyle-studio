@@ -17,7 +17,7 @@ function studio({known=STUDIO_API_OPERATIONS,key='ck-1'}={}){
  const client={call:async(op,{path,body},{ifMatch})=>{
   state.calls.push({op,path,body:structuredClone(body)});assert.equal(ifMatch,JSON.stringify(`r${state.revision}`));state.revision++;const timelineRevision=`r${state.revision}`;
   if(op==='updatePatternChannel'){const channel=source(path.pattern_id,path.channel_id),before={volume:channel.volume},after={...channel,...body.channel};return{data:{ok:true,timelineRevision,channel:after,pattern:rowsWithChannels(state.patterns,[{patternId:path.pattern_id,channelId:path.channel_id,channel:after}])[0],undo:{op:'update',channel:before}}};}
-  const targets=body.copies??state.patterns.map(({id})=>({patternId:id,channelId:`kick-${id}`,channel:body.channel})),before=targets.map(({patternId,channelId})=>({patternId,channelId,channel:{volume:source(patternId,channelId).volume}}));
+  const targets=body.copies??state.patterns.map(({id})=>({patternId:id,channelId:`kick-${id}`,channel:body.channel})),before=targets.map(({patternId,channelId,channel})=>({patternId,channelId,channel:Object.fromEntries(Object.keys(channel).map(name=>[name,source(patternId,channelId)[name]??null]))}));
   return{data:{ok:true,channelKey:path.channel_key,timelineRevision,copies:targets.map(({patternId,channelId,channel})=>({patternId,channelId,channel:{...source(patternId,channelId),...channel}})),undo:{op:'update',method:'PATCH',path:`/projects/project/channels/${path.channel_key}`,body:{copies:before}}}};
  }};
  const adopt=data=>{const rows=data.copies?rowsWithChannels(state.patterns,data.copies):[data.pattern];if(!rows)return false;state.patterns=state.patterns.map(item=>rows.find(row=>row.id===item.id)??item);return true;};
@@ -94,4 +94,21 @@ test('a step refused because only channel settings changed meanwhile is put onto
 test('a step clicked while a channel is being added is reported, never written over the new channel',()=>{
  const before=pageProject(),saved=pageProject({},[{id:'hat',kind:'sample',name:'Hat',audioFileId:'hat',volume:1,order:1}]),{engine,seen,rejected}=behind(before,saved,3);
  assert.equal(engine.pending,null);assert.equal(seen[0],saved);assert.match(rejected[0].message,/repeat it/);
+});
+test('an edit made during a channel save waits for it, also when that save fails',async()=>{
+ const log=[],engine=Object.assign(Object.create(CloudEngine.prototype),{ready:true,_interacting:false,editSeq:0,inFlight:null,localBase:null,pending:null,async flushBatch(){log.push('edit saved');this.pending=null;}});
+ for(const failing of[false,true]){const s=studio(),call=s.ops.client.call;log.length=0;s.ops.flush=()=>engine.flush();s.ops.hold=()=>engine.holdEdits();let edited;
+  s.ops.client.call=async(...args)=>{engine.pending={};edited=engine.flush({idle:true});await new Promise(resolve=>setTimeout(resolve,5));log.push('channel answered');if(failing)throw Object.assign(new Error('no'),{status:400});return call(...args);};
+  await s.ops.update('a','kick-a',{volume:.8}).then(()=>assert.equal(failing,false),()=>assert.equal(failing,true));await edited;assert.deepEqual(log,['channel answered','edit saved']);assert.equal(engine.editHold,null);}
+});
+test('the sample stays known after a change: the answer leaves out its length and address; another sample is read again',()=>{
+ const file={audioUrl:'/a',durationSec:2,mimeType:'audio/wav'},patterns=[{id:'a',pattern:{sources:[{id:'kick',audioFileId:'one',volume:1,...file}],events:[]}}],answer=channel=>rowsWithChannels(patterns,[{patternId:'a',channelId:'kick',channel:{id:'kick',...channel}}]);
+ assert.deepEqual(answer({audioFileId:'one',volume:.5})[0].pattern.sources,[{id:'kick',audioFileId:'one',volume:.5,...file}]);assert.equal(answer({audioFileId:'two',volume:.5}),null);
+ assert.equal(answer({audioFileId:'two',volume:.5,audioUrl:'/b',durationSec:1,mimeType:'audio/mp3'})[0].pattern.sources[0].durationSec,1);assert.equal(patterns[0].pattern.sources[0].volume,1);
+});
+test('another sample: Undo and Redo work although the answers leave out its length and address',async()=>{
+ const s=studio(),call=s.ops.client.call,samples=()=>s.patterns.map(row=>row.pattern.sources[0].audioFileId);for(const row of s.patterns)Object.assign(row.pattern.sources[0],{audioFileId:'one',durationSec:2,audioUrl:'/one'});
+ s.ops.client.call=async(...args)=>{const answer=await call(...args);for(const copy of answer.data.copies)for(const key of['audioUrl','durationSec'])delete copy.channel[key];return answer;};
+ s.ops.read=async()=>{for(const row of s.patterns)Object.assign(row.pattern.sources[0],s.calls.at(-1).body.copies?.find(copy=>copy.patternId===row.id).channel??s.calls.at(-1).body.channel);};
+ await s.ops.update('a','kick-a',{audioFileId:'two',durationSec:1,audioUrl:'/two'});assert.deepEqual(samples(),['two','two']);await s.steps[0].undo();assert.deepEqual(samples(),['one','one']);await s.steps[0].redo();assert.deepEqual(samples(),['two','two']);
 });

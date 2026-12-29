@@ -292,9 +292,12 @@ export class CloudEngine{
  // Explicit callers always drain. Background (idle) flushes never split an
  // active pointer gesture: its edits stay pending and are sent as one batch,
  // so one gesture is one history entry.
- flush({idle=false}={}){clearTimeout(this.timer);this.timer=null;const next=()=>this.pending&&!(idle&&this.interacting)?this.flush({idle}):this.settleLocalModel();if(this.inFlight)return this.inFlight.then(next);if(!this.pending||!this.ready||idle&&this.interacting)return Promise.resolve(this.settleLocalModel());const seq=this.editSeq||0;this.inFlight=this.flushBatch().finally(()=>{this.inFlight=null;
+ flush({idle=false}={}){if(this.editHold)return this.editHold.then(()=>this.flush({idle}));clearTimeout(this.timer);this.timer=null;const next=()=>this.pending&&!(idle&&this.interacting)?this.flush({idle}):this.settleLocalModel();if(this.inFlight)return this.inFlight.then(next);if(!this.pending||!this.ready||idle&&this.interacting)return Promise.resolve(this.settleLocalModel());const seq=this.editSeq||0;this.inFlight=this.flushBatch().finally(()=>{this.inFlight=null;
   // Whatever ended this batch (including a refusal before any write), its edits are settled for whenSaved().
   if((this.savedSeq||0)<seq)this.failedSeq=Math.max(this.failedSeq||0,seq);this.settleSaveWaiters();});return this.inFlight.then(next);}
+ /** Edits wait, visible, while a change outside this queue is saved: history keeps both, in that order. Call the result to
+  * go on. */
+ holdEdits(){let go;const hold=this.editHold=new Promise(resolve=>{go=resolve;});return()=>{if(this.editHold===hold)this.editHold=null;go();};}
  scheduleIdleFlush(){clearTimeout(this.timer);this.timer=setTimeout(()=>{this.timer=null;this.flush({idle:true}).catch(e=>{if(!e?.editRejectionReported)this.onError(e);});},EDIT_COALESCE_MS);}
  get interacting(){return this._interacting;}
  // Ending a gesture always schedules its held edits, even if the gesture's own

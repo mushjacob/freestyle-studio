@@ -79,13 +79,18 @@ export function descriptorRequest(descriptor,{projectId,operations=STUDIO_API_OP
  }
  throw fail(`Freestyle returned an undo request (${method} ${descriptor.path}) outside the Channel Rack routes. It was not sent.`,{operationUncertain:true});
 }
+// What a project read adds to a stored sample channel; the answer of the route for every pattern leaves it out.
+const FILE_FIELDS=['audioUrl','durationSec','mimeType'];
 /** The saved pattern rows after a receipt that lists changed channels ({patternId, channelId, channel}), or null when one of
  * them is not in `patterns`: then the project has to be read again. */
 export function rowsWithChannels(patterns,copies){
  if(!Array.isArray(patterns)||!Array.isArray(copies)||!copies.length)return null;const rows=new Map();
  for(const copy of copies){
   const row=rows.get(copy?.patternId)??clone(patterns.find(item=>item?.id===copy?.patternId)),sources=(row?.data?.pattern?row.data:row)?.pattern?.sources,index=Array.isArray(sources)?sources.findIndex(source=>source?.id===copy.channelId):-1;
-  if(index<0||copy.channel?.id!==copy.channelId)return null;sources[index]=clone(copy.channel);rows.set(copy.patternId,row);
+  if(index<0||copy.channel?.id!==copy.channelId)return null;
+  const before=sources[index],now=clone(copy.channel),missing=FILE_FIELDS.filter(key=>before[key]!==undefined&&now[key]===undefined);
+  if(missing.length&&before.audioFileId!==now.audioFileId)return null;for(const key of missing)now[key]=before[key];
+  sources[index]=now;rows.set(copy.patternId,row);
  }
  return[...rows.values()];
 }
@@ -154,9 +159,10 @@ export class PatternChannelOps{
   * @param savedSources (patternId) => saved sources[] of that pattern, or null
   * @param history engine.patternHistory (beginExternalStep/finishExternalStep/failExternalStep)
   * @param flush async () => void: queued local edits saved before this step
+  * @param hold () => release: local edits made during this step are saved after it
   */
- constructor({client=new StudioApiClient(),getScope,read,adopt=null,revision,savedSources,history,flush=async()=>{},onChange=()=>{},operations=STUDIO_API_OPERATIONS}={}){
-  Object.assign(this,{client,getScope,read,adopt,revision,savedSources,history,flush,onChange,operations});this.busy=false;this.last=null;this.receipts=[];
+ constructor({client=new StudioApiClient(),getScope,read,adopt=null,revision,savedSources,history,flush=async()=>{},hold=()=>()=>{},onChange=()=>{},operations=STUDIO_API_OPERATIONS}={}){
+  Object.assign(this,{client,getScope,read,adopt,revision,savedSources,history,flush,hold,onChange,operations});this.busy=false;this.last=null;this.receipts=[];
  }
  assertScope(scope){if(JSON.stringify(scope)!==JSON.stringify(this.getScope()))throw Object.assign(new Error('The project changed during this Channel Rack edit.'),{name:'AbortError',code:'pattern_channel_scope_changed'});}
  channel(patternId,channelId){const sources=this.savedSources(patternId);if(!Array.isArray(sources))throw notApplied('Reload the saved pattern before editing its channels.');return sources.find(source=>source?.id===channelId)??null;}
@@ -189,11 +195,11 @@ export class PatternChannelOps{
  }
  async step({label,detail,forward,undo,redo}){
   if(this.busy)throw notApplied('Wait for the current Channel Rack edit to finish saving.');
-  this.busy=true;let token=null;
+  this.busy=true;let token=null,release=null;
   try{
    // The flushed session state is current: its timeline revision guards the
    // write (If-Match). Only a 412 (nothing applied) costs a read and one resend.
-   await this.flush();const scope=this.getScope();
+   await this.flush();release=this.hold();const scope=this.getScope();
    token=this.history.beginExternalStep({kind:'rack_channel',label});
    this.receipts=[];const state=await this.guarded412(scope,()=>forward(scope));this.assertScope(scope);
    if(state?.unchanged){this.history.failExternalStep(token,{operationUncertain:false});token=null;return state;}
@@ -202,7 +208,7 @@ export class PatternChannelOps{
    this.history.finishExternalStep(token,{detail:detail?.(state)??null,undo:guarded('undo'),redo:guarded('redo')});token=null;
    this.last={label,status:'saved'};this.onChange(this.last);return state;
   }catch(error){if(token)this.history.failExternalStep(token,error);if(token)try{await this.read();}catch{}this.last={label,status:'failed',error:error.message};this.onChange(this.last);throw error;}
-  finally{this.busy=false;}
+  finally{this.busy=false;release?.();}
  }
 
  /** The typed request an `undo` stands for: its 339 descriptor as is, or the
@@ -221,7 +227,7 @@ export class PatternChannelOps{
  /** Merge fields into one channel in all its patterns. Undo sends the receipt's before-values of every copy back. A key can
   * move to another channel (the desktop program renumbers them), so each write, a resend after a 412 too, checks it first. */
  updateEverywhere(patternId,channelId,channelKey,fields,label){
-  const keys=Object.keys(fields),target={operationId:EVERY_PATTERN,path:{channel_key:channelKey}},values=source=>Object.fromEntries(keys.map(key=>[key,source?.[key]??null]));
+  const keys=Object.keys(fields),target={operationId:EVERY_PATTERN,path:{channel_key:channelKey}},values=source=>Object.fromEntries(keys.filter(key=>!FILE_FIELDS.includes(key)).map(key=>[key,source?.[key]??null]));
   const holds=copies=>copies.every(({patternId:pattern,channelId:channel,channel:saved})=>{const now=this.channel(pattern,channel);return!!now&&now.channelKey===channelKey&&same(values(now),values(saved));});
   const send=async(request,scope)=>{const data=await this.sendRequest(request,scope);if(Array.isArray(data.changedPatternIds)&&!data.changedPatternIds.length)return{unchanged:true};const undo=this.undoRequest(data.undo,'update',target,scope);if(!Array.isArray(data.copies)||!Array.isArray(undo.body?.copies))throw fail('Freestyle did not list the patterns this channel changed in.',{operationUncertain:true});return{copies:data.copies,back:undo};};
   const again=(what,state)=>async scope=>{if(!holds(state.copies))throw notApplied(`${label} was not ${what}: the channel changed elsewhere.`);Object.assign(state,await send(state.back,scope));return{channelId};};
