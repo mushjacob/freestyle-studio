@@ -42,7 +42,7 @@ export const channelIconGlyph=value=>CHANNEL_ICONS.find(icon=>icon.id===value)?.
 export const CHANNEL_PALETTE=Object.freeze(['#5f8dc4','#78a85a','#c99a3f','#b85a5a','#9a6cc0','#4fa3a0','#c06c9a','#8a8f99','#d0794a','#5a6fc0','#a3b84f','#c45f7d']);
 export function randomChannelColor(current,random=Math.random){const choices=CHANNEL_PALETTE.filter(color=>color!==channelColor(current));return choices[Math.min(choices.length-1,Math.floor(random()*choices.length))];}
 /** FL "Cut itself": the lowest cut group no other channel of this pattern uses. */
-export function freeCutGroup(sources,channelId){const used=new Set((sources||[]).filter(source=>source?.id!==channelId).map(source=>source?.cutGroup).filter(value=>Number.isInteger(value)&&value>0));for(let group=1;group<=64;group++)if(!used.has(group))return group;return null;}
+export function freeCutGroup(sources,channelId){const used=new Set((sources||[]).filter(source=>source?.id!==channelId).flatMap(source=>[source?.cutGroup,source?.sampler?.cut,source?.sampler?.cutBy]).filter(value=>Number.isInteger(value)&&value>0));for(let group=1;group<=64;group++)if(!used.has(group))return group;return null;}
 
 /** FL Move up/down: the channel's new 0-based `position` (its final row), or null at the first/last row or for an unknown id. `direction` is 'up'|'down' (or -1|1). Same indexing as Insert above/below. */
 export function moveChannelPosition(channels,channelId,direction){

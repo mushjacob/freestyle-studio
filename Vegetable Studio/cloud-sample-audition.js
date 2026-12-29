@@ -36,21 +36,21 @@ export class CloudSampleAudition{
  }
  /** True when the tap was handled on the data channel (or is waiting on a pause barrier);
   * false when the caller must use the ordinary REST audition. */
- play(channel,{velocity=.9}={}){
+ play(channel,{velocity=.9,semitones=0}={}){
   const e=this.engine,source=this.source(channel);if(!source)return false;
   // A step clicked while the control channel is still opening is sent the moment it opens (bounded), instead of the slow REST fallback.
-  if(!this.realtimeReady(source)){if(!this.opening(source))return false;return this.whenOpen(source).then(open=>open?this.play(channel,{velocity}):false);}
+  if(!this.realtimeReady(source)){if(!this.opening(source))return false;return this.whenOpen(source).then(open=>open?this.play(channel,{velocity,semitones}):false);}
   const projectId=e.projectId,started=performance.now();
   const send=()=>{
    if(e.projectId!==projectId||!this.realtimeReady(source))return false;
-   const message={type:'sample_preview',audio_file_id:source.audioFileId,bus_id:source.busId,...source.sampleRange?{sampleRange:source.sampleRange}:{},duration_sec:0,gain:clamp((Number(velocity)||.9)*(Number.isFinite(Number(channel.volume))?Number(channel.volume):1)*.92,0,2),playback_rate:1};
+   const message={type:'sample_preview',audio_file_id:source.audioFileId,bus_id:source.busId,...source.sampleRange?{sampleRange:source.sampleRange}:{},duration_sec:0,gain:clamp((Number(velocity)||.9)*(Number.isFinite(Number(channel.volume))?Number(channel.volume):1)*.92,0,2),playback_rate:Number((2**(semitones/12)).toFixed(6))};
    try{e.monitor.sendControl(message);}catch{return false;}
    this.log=[...this.log.slice(-49),{at:Date.now(),audioFileId:source.audioFileId,dispatchMs:Math.round(performance.now()-started)}];
    clientLog('sample-step-audition',{route:'realtime',dispatchMs:Math.round(performance.now()-started)});return true;
   };
   // Reopen the receive sink for this explicit audition (Default: onPrepareAudio + __fsResumeRickSink).
   let ready=true;try{ready=e.prepareAudition({current:()=>e.projectId===projectId});}catch{return false;}
-  if(ready&&typeof ready.then==='function')return ready.then(opened=>opened===false?true:send()||e.preview(channel).then(()=>true),()=>false);
+  if(ready&&typeof ready.then==='function')return ready.then(opened=>opened===false?true:send()||e.preview(channel,clamp(60+semitones,0,127)).then(()=>true),()=>false);
   if(ready===false)return true;
   return send();
  }

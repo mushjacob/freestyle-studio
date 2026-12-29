@@ -52,7 +52,7 @@ import {TypedMixerActions} from './typed-mixer-action.js';
 import {CloudMixerRouting} from './cloud-mixer-routing.js';
 import {CloudMixerRoutingDialog} from './cloud-mixer-routing-dialog.js';
 import {MixerStripView} from './mixer-strip-view.js';
-import {liveLaneGainMessage,liveLaneToggleMessage,livePluginParameterMessage,liveControlKey} from './cloud-live-control.js';
+import {liveLaneGainMessage,liveLaneToggleMessage,livePatternChannelMessage,livePluginParameterMessage,liveControlKey} from './cloud-live-control.js';
 import {readMixerStripMeter,paintMixerMeter,MIXER_METER_MAX_AGE_MS} from './mixer-meter-frame.js';
 import {MeterBallistics} from './mixer-meter-ballistics.js';
 import {flFaderLevelScale,flFaderGainToPosition} from './fl-fader-scale.js';
@@ -3690,7 +3690,15 @@ channelSettings=new ChannelSettingsView({
  lanes:()=>(engine.session.rawProject?.lanes||[]).filter(lane=>lane?.kind==='instrument'&&typeof lane.id==='string'),editable:c=>channelOpsReady(c),update:(c,fields,label)=>updateRackChannel(c,fields,label),mixerNumber:c=>rackMixerNumber(rackMixerTarget(c)),
  menu:(event,items)=>menu(event,items),channelMenu:(event,id)=>channelMenu(event,id),audition:channel=>engine.auditionSampleStep(channel).catch(()=>{}),hint:text=>{$('#hint').textContent=text;},capability:()=>freestyleHost()?.capabilities?.channelSampler,
  samples:c=>replacementSamples(c),useSample:(c,sample)=>loadChannelSample(c,sample),uploadSample:async(c,file)=>{if(!rackUploadSupported())throw new Error('Loading a file needs a Freestyle Studio project.');await engine.flush();const{sample,audioFileId}=await rackSampleUpload.upload(file);if(!await loadChannelSample(c,{...sample,audioFileId}))throw new Error('The sample was uploaded, but the channel was not changed.');},
+ live:sendLiveChannel,freeCutGroup:c=>freeCutGroup(savedPatternSources(c.patternId)||[],c.sourceId),askName:(title,run)=>textDialog(title,'Name','',run),
+ presets:{load(kind){try{const list=JSON.parse(localStorage.getItem(`vegetable:sampler-presets:${kind}`)||'[]');return Array.isArray(list)?list.filter(item=>typeof item?.name==='string'&&item.values&&typeof item.values==='object'):[];}catch{return[];}},save(kind,list){try{localStorage.setItem(`vegetable:sampler-presets:${kind}`,JSON.stringify(list));}catch{toast('The preset could not be saved in this browser.');}}},
+ playKey:(c,velocity)=>mirrorUi?.noteBinding(c)?pianoNotePreview(c,velocity):{play:pitch=>{engine.auditionSampleStep(c,{velocity,semitones:pitch-(c.cloudSource?.rootPitch??60)}).catch(()=>{});},stop(){}},
  raise:d=>windows.raise(d),openWindow:(title,html)=>dialog(title,html,{modeless:true})});
+/** A sampler setting while its control moves: heard at once in the sounds that play, saved separately. False when the engine cannot do that. */
+function sendLiveChannel(c,fields,{last=false}={}){
+ const live=engine.liveControl,message=freestyleHost()?.capabilities?.channelSampler?.live===true&&live?livePatternChannelMessage({patternId:c.patternId,channelId:c.sourceId,fields}):null;if(!message)return false;
+ const result=live.set(message);return result==='sent'||result==='queued'&&(!last||live.flush(liveControlKey(message))==='sent');
+}
 /** Another sample for one channel, played whole: the old start, length and pitch belonged to the old sample. */
 function loadChannelSample(c,sample){return updateRackChannel(c,{audioFileId:sample.audioFileId,durationSec:sample.durationSec,...sample.audioUrl?{audioUrl:sample.audioUrl}:{},...sample.mimeType?{mimeType:sample.mimeType}:{},name:sample.name,sampleRange:null,rootPitch:null},'Load sample');}
 function rackChannelEdit(c,run){

@@ -576,10 +576,10 @@ export class CloudEngine{
  /** Realtime one-shot sample audition over the control channel (Default step-tap parity). */
  get sampleAudition(){return this._sampleAudition??=new CloudSampleAudition({engine:this});}
  /** FL/Default step audition: a step switched ON plays its channel's sample now, on the data channel; REST only when it cannot. */
- auditionSampleStep(channel){
+ auditionSampleStep(channel,{velocity=.9,semitones=0}={}){
   if(!this.ready||this.loading)return Promise.resolve(false);
-  const handled=this.sampleAudition.play(channel);
-  return Promise.resolve(handled).then(done=>done===true?true:this.preview(channel));
+  const handled=this.sampleAudition.play(channel,{velocity,semitones});
+  return Promise.resolve(handled).then(done=>done===true?true:this.preview(channel,Math.max(0,Math.min(127,60+semitones))));
  }
  /** Re-arm now (entering PAT mode, the view becoming active); a no-op before a project has loaded. */
  armPatternPreview(reason='request'){this._patternArm?.schedule(reason,{immediate:true});}
