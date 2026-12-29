@@ -5,7 +5,7 @@
  * at a time, the newest value of a control replacing an unsent older one. Until it is saved a change is laid over the saved
  * channel (`pending`). A cancelled or refused change sends the saved value back to the engine. `sync()` repaints from the
  * project, so edits made elsewhere (rack, menu, undo, another editor) show up here. */
-import {BEAT_STEPS,ENGINE_CONTROLS,NEEDS_ENGINE,MAX_RELEASE_SEC,STEP_LABELS,VOLUME,beatSeconds,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,knobArc,knobPoint,lfoPath,pitchText,playableOptions,rangeFromTurns,rangeTurns,releaseApplies,rootNoteName,sampleFile,samplerFieldsOf,samplerValue,savedFields,secondsText,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
+import {BEAT_STEPS,ENGINE_CONTROLS,NEEDS_ENGINE,MAX_RELEASE_SEC,STEP_LABELS,VOLUME,beatSeconds,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,knobArc,knobPoint,lfoPath,pitchText,playableOptions,playbackModeItems,rangeFromTurns,rangeTurns,releaseApplies,rootNoteName,sampleFile,samplerFieldsOf,samplerValue,savedFields,secondsText,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
 import {GRAPH,KEYS,WAVE,esc,icon,keyAt,keyLeft,keyboardSvg,keyboardWidth,windowHtml} from './channel-settings-pages.js';
 
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
@@ -20,7 +20,7 @@ export class ChannelSettingsView{
   *  playKey(channel,velocity)->{play(pitch),stop()}, samples(channel)->[{name,...}], useSample(channel,sample),
   *  uploadSample(channel,file)->Promise, capability()->{fields,options,live}, presets{load(kind),save(kind,list)}, askName(title,callback),
   *  raise(dialog), hint(text) */
- constructor(deps){this.deps=deps;this.dialog=null;this.channelId=null;this.waveform=null;this.gesture=null;this.token=0;this.pending=new Map();this.sending=null;this.ranges=new Map();this.zoom={from:0,to:1};this.frame=null;this.tabs={page:'smp',target:'volume',tracking:'key',fxTab:'tools'};this.whiteKey=KEYS.small;this.keysLeft=0;}
+ constructor(deps){this.deps=deps;this.dialog=null;this.channelId=null;this.waveform=null;this.gesture=null;this.token=0;this.pending=new Map();this.sending=null;this.ranges=new Map();this.modes=new Map();this.zoom={from:0,to:1};this.frame=null;this.tabs={page:'smp',target:'volume',tracking:'key',fxTab:'tools'};this.whiteKey=KEYS.small;this.keysLeft=0;}
  get isOpen(){return!!this.dialog?.isConnected&&this.dialog.open;}
  open(channelId){
   const channel=this.deps.getChannel(channelId);if(!channel||channel.type!=='sample')return false;
@@ -94,7 +94,7 @@ export class ChannelSettingsView{
   const model=this.model(),editable=this.editable();if(!model)return null;
   if(name==='on')return{on:!model.muted,ready:editable,change:()=>[['muted',!model.muted]]};
   const engine=this.engine().has(name),on=this.value(name);
-  if(name==='env.volume.enabled'&&!engine)return{on,ready:editable,title:on?'On: the sample stops at the end of the note and fades out over REL':'Off: the whole sample plays each time',change:()=>[['samplePlaybackMode',on?'one-shot':'hold']]};
+  if(name==='env.volume.enabled'&&!engine)return{on,ready:editable,title:`${on?'On: the sample stops at the end of the note and fades out over REL':'Off: the whole sample plays each time'}. Right-click for all playback modes`,change:()=>[['samplePlaybackMode',this.modes.get(this.channelId)?.[on?'off':'on']??(on?'one-shot':'hold')]]};
   return{on,ready:editable&&engine,why:engine?'':NEEDS_ENGINE,change:()=>[[name,!on]]};
  }
  selectState(name){
@@ -171,6 +171,7 @@ export class ChannelSettingsView{
   for(const node of this.$$('[data-number]'))this.bindNumber(node);
   const use=(state,run)=>{if(!state?.ready){this.deps.hint?.(state?.why||'');return;}run(state);};
   for(const node of this.$$('[data-led]'))node.onclick=()=>use(this.ledState(this.named(node.dataset.led)),state=>this.save(state.change()));
+  this.$('[data-led="env.@.enabled"]').addEventListener('contextmenu',event=>{event.preventDefault();event.stopPropagation();const model=this.model();if(this.tabs.target==='volume'&&this.editable())this.deps.menu(event,playbackModeItems(model.mode,mode=>this.save([['samplePlaybackMode',mode]])));});
   for(const node of this.$$('[data-select]'))node.onclick=()=>use(this.selectState(node.dataset.select),state=>this.openMenu(node,state.items));
   for(const node of this.$$('[data-choice]'))node.onclick=()=>{const name=this.named(node.dataset.choice);use(this.selectState(name),state=>state.plays.has(node.dataset.value)?this.save([[name,node.dataset.value]]):this.deps.hint?.(NEEDS_ENGINE));};
   const actions={
@@ -241,7 +242,7 @@ export class ChannelSettingsView{
   const names=Object.keys(ENGINE_CONTROLS).filter(name=>name.startsWith(`${branch}.`)&&this.engine().has(name)),ready=this.editable()&&names.length>0,short=name=>name.slice(branch.length+1),saved=ready?this.deps.presets?.load(kind)??[]:[];
   const use=values=>this.save(names.map(name=>{const control=ENGINE_CONTROLS[name],value=values?.[short(name)];return[name,value!==undefined&&fieldsFor(name,value)?value:control.rest];}),'Load preset');
   this.openMenu(node,[{label:'Default',disabled:!ready,title:ready?'':NEEDS_ENGINE,run:()=>use({})},...saved.length?[null,...saved.map(preset=>({label:preset.name,run:()=>use(preset.values)}))]:[],null,
-   {label:'Save preset as…',disabled:!ready,title:ready?'':NEEDS_ENGINE,run:()=>{const values=Object.fromEntries(names.map(name=>[short(name),this.value(name)]));this.deps.askName('Save preset',name=>this.deps.presets.save(kind,[...saved.filter(preset=>preset.name!==name),{name,values}].sort((a,b)=>a.name.localeCompare(b.name))));}},
+   {label:'Save preset in this browser…',disabled:!ready,title:ready?'':NEEDS_ENGINE,run:()=>{const values=Object.fromEntries(names.map(name=>[short(name),this.value(name)]));this.deps.askName('Save preset',name=>this.deps.presets.save(kind,[...saved.filter(preset=>preset.name!==name),{name,values}].sort((a,b)=>a.name.localeCompare(b.name))));}},
    ...saved.length?[{label:'Delete preset',submenu:saved.map(preset=>({label:preset.name,run:()=>this.deps.presets.save(kind,saved.filter(other=>other!==preset))}))}]:[]]);
  }
  zoomAt(point,scale){const {from,to}=this.zoom,size=clamp((to-from)*scale,.01,1),center=from+(to-from)*point,start=clamp(center-size*point,0,1-size);this.zoom={from:start,to:start+size};this.paint();}
@@ -260,7 +261,7 @@ export class ChannelSettingsView{
   const press=pitch=>{if(drag.pitch===pitch)return;drag.pitch=pitch;keys.querySelector('.down')?.classList.remove('down');keys.querySelector(`[data-pitch="${pitch}"]`)?.classList.add('down');this.held?.play(pitch);this.deps.hint?.(rootNoteName(pitch));};
   const zoned=()=>this.engine().has('key.low')&&this.engine().has('key.high');
   keys.addEventListener('pointerdown',event=>{
-   if(event.button!==0||drag||this.gesture)return;event.preventDefault();keys.focus({preventScroll:true});const {y,pitch}=where(event);
+   if(event.button!==0||drag||this.gesture)return;event.preventDefault();const {y,pitch}=where(event);
    // The ruler above the keys sets the key zone; the keys play, louder further down.
    if(y<KEYS.ruler){if(!zoned()||!this.editable()){this.deps.hint?.(`Key zone: ${NEEDS_ENGINE}`);return;}drag={id:event.pointerId,from:pitch};this.gesture={channelId:this.channelId,name:'key.low',label:'Key zone',pointerId:event.pointerId};}
    else{drag={id:event.pointerId};const channel=this.channel();this.held=this.deps.playKey(channel,clamp((y-KEYS.ruler)/(KEYS.height-KEYS.ruler),.15,1));press(pitch);}
@@ -279,7 +280,10 @@ export class ChannelSettingsView{
  paint(){if(this.dialog)this.reading(()=>this.paintNow());}
  paintNow(){
   const dialog=this.dialog,channel=this.channel();if(!channel||channel.type!=='sample'){this.frame=null;this.close();return;}
-  const model=this.model(),{page,target}=this.tabs,number=this.deps.mixerNumber?.(channel)??'-';
+  const model=this.model(),{page,target}=this.tabs;
+  // The mode the Envelope switch goes back to: gate or classic, not only hold.
+  if(model.modeKnown)this.modes.set(this.channelId,{...this.modes.get(this.channelId),[releaseApplies(model.mode)?'on':'off']:model.mode});
+  const number=this.deps.mixerNumber?.(channel)??'-';
   const text=(node,value)=>{if(node.textContent!==value)node.textContent=value;},header=dialog.querySelector('header');text(header.querySelector('strong'),model.name);text(header.querySelector('small'),number==='-'?'(Master)':`(Insert ${number})`);
   for(const tab of this.$$('[data-set]'))tab.setAttribute('aria-selected',String(this.tabs[tab.dataset.set]===tab.dataset.value));
   for(const node of this.$$('.sw-page'))node.hidden=node.dataset.page==='root'?page==='smp':node.dataset.page!==page;

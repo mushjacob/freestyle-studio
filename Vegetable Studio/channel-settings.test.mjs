@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ENGINE_CONTROLS,VOLUME,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,lfoPath,liveFields,playableOptions,savedFields,knobArc,knobPoint,rangeFromTurns,rangeTurns,sampleFile,samplerField,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
+import {ENGINE_CONTROLS,VOLUME,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,lfoPath,liveFields,playableOptions,playbackModeItems,savedFields,knobArc,knobPoint,rangeFromTurns,rangeTurns,sampleFile,samplerField,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
 
 test('volume: 100% sits where the window draws it, and every knob value survives a turn there and back',()=>{
  assert.equal(VOLUME.turn(1),.78125);assert.equal(VOLUME.at(VOLUME.turn(1)),1);assert.equal(VOLUME.at(1),2);assert.equal(VOLUME.at(0),0);assert.match(VOLUME.text(0),/−∞/);
@@ -55,4 +55,7 @@ test('the envelope is drawn like its knobs: the decay ends at the sustain level,
 });
 test('a menu offers only what the engine plays',()=>{
  assert.equal(playableOptions({fields:['stretch.mode']},'stretch.mode').size,8);assert.deepEqual([...playableOptions({options:{'stretch.mode':['resample']}},'stretch.mode')],['resample']);
+});
+test('every playback mode can be chosen, and the present one is ticked however it is spelled',()=>{
+ let chosen=null;const items=playbackModeItems('one_shot',mode=>chosen=mode);assert.deepEqual(items.map(item=>item.checked),[true,false,false,false,false]);items[2].run();assert.equal(chosen,'gate');
 });

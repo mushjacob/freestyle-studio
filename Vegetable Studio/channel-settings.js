@@ -29,6 +29,8 @@ export function normalizePlaybackMode(mode){
 }
 export function playbackModeLabel(mode){const normal=normalizePlaybackMode(mode);return SAMPLE_PLAYBACK_MODES.find(item=>item.value===normal)?.label??normal;}
 export const isKnownPlaybackMode=mode=>SAMPLE_PLAYBACK_MODES.some(item=>item.value===normalizePlaybackMode(mode));
+/** Menu entries for the playback modes; `run` gets the chosen one. */
+export const playbackModeItems=(mode,run)=>SAMPLE_PLAYBACK_MODES.map(item=>({label:item.label,title:item.hint,checked:item.value===normalizePlaybackMode(mode),run:()=>run(item.value)}));
 /** Release is read for gated modes only. */
 export const releaseApplies=mode=>!['one-shot','loop'].includes(normalizePlaybackMode(mode));
 
