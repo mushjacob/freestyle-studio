@@ -108,8 +108,9 @@ import {PianoStroke,visiblePianoPasteBeat} from './piano-stroke.js';
 import {slicePianoLine} from './piano-slice.js';
 import {pianoGhostMarkup,pianoGhostNotes,isPianoGhostToggle,ghostChannelAt} from './piano-ghosts.js';
 import {PIANO_DEFAULT_BAR_WIDTH,PIANO_ROW_HEIGHT,PIANO_KEY_WIDTH,PIANO_RULER_HEIGHT,PIANO_PITCH_COUNT,PIANO_VELOCITY_RANGE,pianoNoteTop,applyPianoGeometry} from './piano-geometry.js';
-import {patternPreviewSvg,patternLengthBeats} from './pattern-preview.js';
+import {collectPatternPreviewEvents,patternPreviewSvg,patternLengthBeats} from './pattern-preview.js';
 import {setPatternLengthBars,growPatternForNotes} from './pattern-length.js';
+import {BAR,GAP,PITCH,fitRow,gridColumns,gridView,lengthAfter} from './rack-grid.js';
 import {NoteRecorder,pruneScoreLog,scoreLogToNotes} from './note-recorder.js';
 import {computePlaylistGesture} from './playlist-edits.js';
 import {trimPlaylistClipStart,playlistTrimEdge} from './playlist-trim.js';
@@ -243,7 +244,7 @@ const audioClipMutes=new AudioClipMuteHistory(),audioClipMuteOverlay=new Map();
 const audioClipFadesHistory=new AudioClipFadesHistory();
 const mixerHistoryPending=new Map();/* in-flight mixer Undo/Redo values (optimistic) */
 let mixerLastOperation='bus',mixerState=null,mixerPan=null,mixerPanRawState=null,mixerPanReadSequence=0,mixerPanReadRequest=null,mixerMaster=null,mixerMasterRawState=null,mixerMasterReadSequence=0,mixerMasterReadRequest=null,mixerLive=null,mixerRouting=null,mixerRoutingDialog=null,mixerLiveRawState=null,mixerLiveReadSequence=0,mixerLiveReadRequest=null,mixerModelCache=null,mixerModelEpoch=0,mixerView=null,selectedMixerKey=mixerRowKey('bus','master');
-let stepPage=0,pianoTarget='',pianoNeedsFocus=true,pianoCursor=0,pianoClipboard=null,pianoGhostsEnabled=true,activePianoCancel=null,noteProperties=null,notePropertiesFrame=null,notePropertiesPreview=null;const selectedNotes=new Set();
+let rackGrid=gridView(),pianoTarget='',pianoNeedsFocus=true,pianoCursor=0,pianoClipboard=null,pianoGhostsEnabled=true,activePianoCancel=null,noteProperties=null,notePropertiesFrame=null,notePropertiesPreview=null;const selectedNotes=new Set();
 const notePropertiesStyles=new Map();
 let project, selectedChannel='kick', mixerChannel='master', mode='song', tool='select', pianoTool='draw', barWidth=30,playlistLaneHeight=80,playlistZoomPrevious=null,pianoBarWidth=PIANO_DEFAULT_BAR_WIDTH,pianoRowHeight=PIANO_ROW_HEIGHT,pianoZoomPrevious=null,pianoScrubCancel=null,pianoSnapMode='main',pianoSnapMenuCancel=null, selectedClip=null, selectedNote=null, importedTarget=null, recording=false, dirty=false;
 document.documentElement.style.setProperty('--piano-bar',`${PIANO_DEFAULT_BAR_WIDTH}px`);
@@ -759,7 +760,7 @@ function flSelectionRoomChanged(detail){
  if(decision.follow)queueFlSelection();
 }
 function selectPattern(id,publish=true){
- clearPianoSelection();stepPage=0;engine.selectedPattern=id;project.selectedPattern=id;selectedNote=null;
+ clearPianoSelection();rackGrid=gridView({...rackGrid,first:0});engine.selectedPattern=id;project.selectedPattern=id;selectedNote=null;
  const p=pattern();
  selectedChannel=Object.keys(p.notes||{}).find(k=>p.notes[k].length)||Object.keys(p.cloudSources||{})[0]||selectedChannel;
  // Publish before the full playlist redraw and preview setup.
@@ -906,13 +907,21 @@ function rackMissingStepTemplate(row){
  if(prior?.status==='uncertain'&&(engine.session.canonicalProjectReadCompleted||0)<=prior.readSequence)return{reason:'Reload the cloud project before editing this channel again.'};
  return emptyRackSourceTemplate(row);
 }
-function rackStepRows(){return $$('#rack .rack-channel').filter(row=>row.querySelector('.step:not(:disabled)')).map(row=>({channelId:row.dataset.channel,steps:rackQueuedSteps(row.dataset.channel,pattern().steps[row.dataset.channel]||Array(Math.max(16,Math.ceil(patternLengthBeats(pattern())*4))).fill(false))}));}
+function rackStepRows(){return $$('#rack .rack-channel').filter(row=>row.querySelector('.step:not(:disabled)')).map(row=>({channelId:row.dataset.channel,steps:fitRow(rackQueuedSteps(row.dataset.channel,pattern().steps[row.dataset.channel]||[]),Math.max(rackGrid.to,Math.ceil(patternLengthBeats(pattern())*4)))}));}
 function rackMembershipScope(){return{project:engine.projectId,track:engine.session.trackId,load:engine.loadVersion||0,context:engine.session.contextVersion||0,pattern:pattern().id};}
 // Round 12: a held click is judged against the rows/cells it started on. Its
 // own source registration finishing, a canonical re-render or a live-mix repaint
 // mid-click must not cancel it (FL never drops a clicked step).
 let rackStepFrozen=null;
-function rackStepCells(){return $$('.rack-channel .step:not(:disabled)').map(node=>{const bounds=node.getBoundingClientRect();return{channelId:node.closest('.rack-channel').dataset.channel,index:Number(node.dataset.step),left:bounds.left,right:bounds.right,top:bounds.top,bottom:bounds.bottom};});}
+function rackStepCells(){
+ // Only the cells in sight: a drag must not enter steps scrolled out on either side, or rows above and below the list.
+ const list=$('#rack-channels').getBoundingClientRect(),cells=[];
+ for(const grid of $$('#rack .rack-channel .steps')){
+  const view=grid.getBoundingClientRect(),channelId=grid.closest('.rack-channel').dataset.channel;if(view.bottom<=list.top||view.top>=list.bottom)continue;
+  for(const node of grid.querySelectorAll('.step:not(:disabled)')){const {left,right,top,bottom}=node.getBoundingClientRect();if(right>view.left+1&&left<view.right-1)cells.push({channelId,index:Number(node.dataset.step),left,right,top,bottom});}
+ }
+ return cells;
+}
 /** A gesture's per-cell changes against the rows it started on, so it never
  * writes back a stale whole row (cells it did not touch keep current state). */
 // FL: a step toggled off and on again in this session keeps its velocity (its event, pan and pitch are kept by the serializer).
@@ -1001,14 +1010,36 @@ function publishRackSteps(changed,before,registered=new Map()){
   catch(error){clientLog('fl-rack-save-fallback',{code:error?.code??null});rackLiveFailed(error);}
  }
 }
+/** Patterns the rack lengthened in this session: `${project}|${pattern}` → {base, grown: every length it made}, in steps. */
+const rackGrown=new Map(),rackGrownKey=p=>`${engine.projectId}|${p.cloudId||p.id}`;
+/** Complete rows for an edit, and the pattern length it leads to (rack-grid.js `lengthAfter`). */
+function rackFit(changes){
+ const p=pattern(),length=patternStepCount(patternLengthBeats(p)),changed=new Map(changes),auto=rackGrown.get(rackGrownKey(p));let lit=-1,removed=false;
+ for(const [id,steps]of changed){const before=p.steps?.[id]||[];for(let index=0;index<Math.max(steps.length,before.length);index++)if(!!steps[index]!==!!before[index]){if(steps[index])lit=Math.max(lit,index);else removed=true;}}
+ let contentEnd=0;
+ if(removed&&auto){
+  // The Piano roll's stand-ins for rack steps (and their saved events) are not content of their own.
+  const notes={},seen=[...(p.cloudMappedEventIds||[])];for(const [id,list]of Object.entries(p.notes||{}))notes[id]=list.filter(note=>!isStepPianoNote(note)||(seen.push(note.cloudRaw?.id??note.id),false));
+  for(const event of collectPatternPreviewEvents({...p,notes,cloudMappedEventIds:seen,steps:{...p.steps,...Object.fromEntries(changed)}}).events)contentEnd=Math.max(contentEnd,(event.kind==='sample'?event.start+.25:event.start+event.duration)*4);
+ }
+ const next=lengthAfter({length,lit,removed,contentEnd,auto});
+ return{length,next,rows:[...changed].map(([id,steps])=>[id,fitRow(steps,next)])};
+}
+/** Inside an edit: saves the new length and remembers what the rack added. */
+function applyRackLength({length,next}){
+ if(next===length)return;const p=pattern(),key=rackGrownKey(p),auto=rackGrown.get(key);
+ // Undo can bring any of these lengths back, so they stay known until the person sets a length.
+ rackGrown.set(key,auto?.grown.includes(length)?{base:auto.base,grown:[...auto.grown,next]}:{base:length,grown:next>length?[next]:[]});
+ setPatternLengthBars(p,next/BAR);
+}
 function editRackRows(changes){
- const prior={...pattern().steps};
- return rackEdit(()=>{pattern().steps||={};for(const [id,steps]of changes)pattern().steps[id]=steps;},
-  ()=>publishRackSteps(changes,prior));
+ const prior={...pattern().steps},fit=rackFit(changes);
+ return rackEdit(()=>{pattern().steps||={};for(const [id,steps]of fit.rows)pattern().steps[id]=steps;applyRackLength(fit);},
+  ()=>publishRackSteps(fit.rows,prior));
 }
 async function commitRackSteps(result){
  if(rackMembershipBusy)return queueRackSteps(result,'source-registration');
- const changed=[...result.stepsByChannel],rows=rackDisplayRows(),missing=changed.map(([id])=>rows.find(row=>row.id===id&&!row.channel)).filter(Boolean);
+ const fit=rackFit(result.stepsByChannel),changed=fit.rows,fitted=new Map(changed),rows=rackDisplayRows(),missing=changed.map(([id])=>rows.find(row=>row.id===id&&!row.channel)).filter(Boolean);
  clientLog('rack-step-commit',{rows:changed.map(([id,steps])=>[id,steps.map(value=>value?1:0).join('')]),missing:missing.map(row=>row.id),pending:!!engine.pending,inFlight:!!engine.inFlight});
  if(!missing.length){if(result.label)engine.patternHistory?.hintLabel?.(result.label,{kind:'pattern'});const applied=editRackRows(changed);if(!applied&&result.label)engine.patternHistory?.hintLabel?.(null);if(!applied)clientLog('rack-step-dropped',{reason:'edit-refused',blockers:cloudBlockerReasons()});return applied;}
  if(!rackBaseEditable()||engine.interacting){clientLog('rack-step-dropped',{reason:'membership-not-editable',refusal:rackStepRefusal()});return false;}
@@ -1021,13 +1052,13 @@ async function commitRackSteps(result){
   for(const row of missing){
    const current=currentRows.find(item=>item.id===row.id),template=rackMissingStepTemplate(current);if(current?.channel||!template.source||JSON.stringify(template)!==JSON.stringify(templates.get(row.id)))throw new Error('The channel settings changed. Choose the current channel before entering steps.');
    const attemptKey=JSON.stringify([context.project,context.pattern,row.id]),prior=rackMembershipAttempts.get(attemptKey),source=emptyRackSource(current,{id:prior?.source?.id||crypto.randomUUID()}),added=attachPatternSource(prepared,target,source);
-   sourceForRow.set(row.id,added.id);rackMembershipIds.set(row.id,added.id);attempts.push({key:attemptKey,rowId:row.id,source:clone(source),status:'prepared',readSequence:engine.session.canonicalProjectReadRequested||0,steps:clone(result.stepsByChannel.get(row.id))});
+   sourceForRow.set(row.id,added.id);rackMembershipIds.set(row.id,added.id);attempts.push({key:attemptKey,rowId:row.id,source:clone(source),status:'prepared',readSequence:engine.session.canonicalProjectReadRequested||0,steps:clone(fitted.get(row.id))});
   }
   for(const [id,steps]of changed){const targetId=sourceForRow.get(id)||id;if(!prepared.channels.some(channel=>channel.id===targetId&&String(channel.patternId)===String(target.id)&&channel.patternSource))throw new Error('The step row has no exact current-pattern source.');target.steps[targetId]=clone(steps);}
   const existing=new Set(project.channels.map(channel=>channel.id));let applied;
   // A channel-menu Fill names its step (one Undo step with the registrations).
   if(result.label)engine.patternHistory?.hintLabel?.(result.label,{kind:'pattern'});
-  try{rackMembershipLocalCommit=true;applied=rackEdit(()=>{project.channels.push(...prepared.channels.filter(channel=>!existing.has(channel.id)));Object.assign(pattern(),{cloudSources:target.cloudSources,steps:target.steps,notes:target.notes});},()=>publishRackSteps(changed,before.steps,sourceForRow));}finally{rackMembershipLocalCommit=false;}
+  try{rackMembershipLocalCommit=true;applied=rackEdit(()=>{project.channels.push(...prepared.channels.filter(channel=>!existing.has(channel.id)));Object.assign(pattern(),{cloudSources:target.cloudSources,steps:target.steps,notes:target.notes});applyRackLength(fit);},()=>publishRackSteps(changed,before.steps,sourceForRow));}finally{rackMembershipLocalCommit=false;}
   if(!applied){if(result.label)engine.patternHistory?.hintLabel?.(null);return false;}
   for(const attempt of attempts){attempt.status='sending';rackMembershipAttempts.set(attempt.key,attempt);}
   await engine.flush();
@@ -1070,7 +1101,7 @@ async function replayRackSteps(){
  if(channelEdits.length&&!editRackRows(channelEdits)){clientLog('rack-step-dropped',{reason:'replay-edit-refused',blockers:cloudBlockerReasons()});toast('Some step clicks could not be saved; repeat them.');}
  if(missing.size)await commitRackSteps({stepsByChannel:missing});
 }
-const rackStepGesture=new RackStepGesture({getScope:()=>({project:engine.projectId,track:engine.session.trackId,load:engine.loadVersion||0,context:engine.session.contextVersion||0,pattern:pattern().id,channel:selectedChannel,page:stepPage,filter:$('#channel-filter').value,both:useBothStepButtons}),getRows:()=>rackStepFrozen?clone(rackStepFrozen.rows):rackStepRows(),
+const rackStepGesture=new RackStepGesture({getScope:()=>({project:engine.projectId,track:engine.session.trackId,load:engine.loadVersion||0,context:engine.session.contextVersion||0,pattern:pattern().id,channel:selectedChannel,page:[rackGrid.first,rackGrid.columns],filter:$('#channel-filter').value,both:useBothStepButtons}),getRows:()=>rackStepFrozen?clone(rackStepFrozen.rows):rackStepRows(),
  getCells:()=>rackStepFrozen?clone(rackStepFrozen.cells):rackStepCells(),
  getMode:event=>event.button===2||event.ctrlKey&&/Mac/i.test(navigator.platform)?'off':useBothStepButtons?'on':'toggle',isEditable:rackStepEditable,
  onStart:({pointerId,rows})=>{rackStepFrozen={rows:clone(rows),cells:rackStepCells()};engine.interacting=true;activeRackCancel=Object.assign(()=>rackStepGesture.cancel(),{pointerId});for(const node of $$('.rack-channel .step'))rackStepStyles.set(node,{on:node.classList.contains('on'),pressed:node.getAttribute('aria-pressed')});},
@@ -1127,7 +1158,7 @@ function applyRackZipKeyboard(){
  }
 }
 function rackKeyboardStrip(row,anchor,c){
- const p=pattern(),first=stepPage*16,indices=Array.from({length:16},(_,i)=>first+i),columns=stepPitchColumns(p.notes[c.id]||[],indices),mapped=(p.cloudSources?.[c.id]??c.sourceId)!=null;
+ const p=pattern(),{first}=rackGrid,indices=Array.from({length:rackGrid.columns},(_,i)=>first+i),columns=stepPitchColumns(p.notes[c.id]||[],indices),mapped=(p.cloudSources?.[c.id]??c.sourceId)!=null;
  const strip=document.createElement('div');strip.className=`rack-kbd${mapped?'':' readonly'}`;strip.setAttribute('role','group');strip.setAttribute('aria-label',`${c.name} step pitch`);strip.title=mapped?'':'This channel has no saved sample source, so step pitch is read-only.';
  strip.innerHTML=columns.map(({index,pitch})=>`<span class="rack-kbd-col" data-step="${index}" ${pitch===null?'':`data-pitch="${pitch}" title="${esc(flNoteName(Math.max(0,Math.min(127,Math.round(pitch)))))}"`}>${pitch===null?'':`<i style="height:${barFraction(pitch)*100}%"></i>`}</span>`).join('');
  row.append(strip);row.classList.add('rack-kbd-on');strip.style.left=`${anchor.offsetLeft}px`;
@@ -1140,16 +1171,18 @@ function rackKeyboardStrip(row,anchor,c){
   col.onpointerup=ev=>{end();try{move(ev);const pp=pattern(),notes=pp.notes[c.id]||[],next=setStepPitch(notes,index,pitch);if(next===notes)return;edit(()=>{pp.notes[c.id]=next;});}catch(error){fail(error);renderRack();}};
  };});
 }
-function rackGraphContext(){return {projectId:engine.projectId,trackId:engine.session.trackId,load:engine.loadVersion||0,context:engine.session.contextVersion||0,patternId:pattern().id,channelId:channel().id,page:stepPage,filter:$('#channel-filter').value,source:channel().cloudSource??null,mapping:pattern().cloudSources?.[channel().id]??null};}
+function rackGraphContext(){return {projectId:engine.projectId,trackId:engine.session.trackId,load:engine.loadVersion||0,context:engine.session.contextVersion||0,patternId:pattern().id,channelId:channel().id,page:[rackGrid.first,rackGrid.columns],filter:$('#channel-filter').value,source:channel().cloudSource??null,mapping:pattern().cloudSources?.[channel().id]??null};}
 function rackGraphSteps(){return pattern().steps?.[channel().id]||Array(Math.max(16,Math.ceil(patternLengthBeats(pattern())*4))).fill(false);}
+/** The pattern's steps in sight: the graph's columns stand under them. */
+function rackGraphIndices(){const {first,columns}=rackGrid,end=Math.min(first+columns,rackGraphSteps().length);return Array.from({length:Math.max(0,end-first)},(_,index)=>first+index);}
 function rackGraphAvailable(){return engine.ready&&(!currentProjectRack()||rackDisplayRows().find(row=>row.id===rackFocusedRow())?.channel?.id===channel().id)&&!!$$('#rack .rack-channel').find(row=>row.dataset.channel===channel().id&&row.querySelector('.step'));}
 function syncRackGraph(){
  const button=$('#rack-graph-toggle');button.disabled=!rackGraphAvailable();
  if(!rackGraphAvailable()&&rackGraph.visible)rackGraph.hide();
- if(rackGraph.visible)rackGraph.render({indices:Array.from({length:Math.min(16,Math.max(0,rackGraphSteps().length-stepPage*16))},(_,index)=>stepPage*16+index),label:channel().name});
+ if(rackGraph.visible)rackGraph.render({indices:rackGraphIndices(),label:channel().name});
  button.setAttribute('aria-pressed',String(rackGraph.visible));button.classList.toggle('lit',rackGraph.visible);
 }
-function toggleRackGraph(){activeRackCancel?.();activePianoCancel?.();activePlaylistCancel?.();if(!rackGraphAvailable())return toast('Select a sample step channel to open its graph.');rackGraph.toggle({indices:Array.from({length:Math.min(16,Math.max(0,rackGraphSteps().length-stepPage*16))},(_,index)=>stepPage*16+index),label:channel().name});syncRackGraph();}
+function toggleRackGraph(){activeRackCancel?.();activePianoCancel?.();activePlaylistCancel?.();if(!rackGraphAvailable())return toast('Select a sample step channel to open its graph.');rackGraph.toggle({indices:rackGraphIndices(),label:channel().name});syncRackGraph();}
 rackGraph=new RackGraphEditor({element:$('#rack-graph'),getContext:rackGraphContext,getSteps:rackGraphSteps,onStatus:toast,
  isEditable:()=>rackGraphAvailable()&&rackBaseEditable()&&!rackStepGesture.active&&(!engine.interacting||rackGraph.active),
  onInteraction:active=>{if(active){engine.interacting=true;activeRackCancel=()=>rackGraph.cancel();}else{activeRackCancel=null;engine.interacting=false;}},
@@ -1218,24 +1251,72 @@ function syncChannelFilterOptions(rows){const select=$('#channel-filter');if(!se
 /* An FL audio clip's channel: listed in the rack, played from the Playlist, no steps of its own. */
 /** FL's channel number box shows the mixer track the channel plays through ("-" for Master), when Freestyle says. */
 function flInsertNumber(model){const insert=model?.fl?.insert;return Number.isSafeInteger(insert)?(insert===0?'-':String(insert)):null;}
-function rackAudioRowMarkup(rowId,model,selected){const name=model.fl?.name||model.lane?.name||model.name||'Audio clip';return `<div class="rack-channel rack-audio ${selected?'selected':''}" data-channel="${esc(rowId)}" data-rack-row="${esc(rowId)}"><span class="channel-enable ${model.lane?.muted?'off':''}" title="${esc(name)}"></span><button class="small-knob pan" disabled></button><button class="small-knob volume" disabled></button><button class="channel-number" disabled>${flInsertNumber(model)??'-'}</button><button class="channel-name rack-audio-name" title="${esc(name)} · audio clip">${esc(name)}</button><button type="button" class="channel-selected" data-row-id="${esc(rowId)}" aria-label="Select ${esc(name)}" aria-pressed="false"></button><div class="steps">${Array.from({length:16},(_,index)=>`<button class="step" disabled aria-label="${esc(name)} step ${index+1+stepPage*16}"></button>`).join('')}</div></div>`;}
+function rackAudioRowMarkup(rowId,model,selected){const name=model.fl?.name||model.lane?.name||model.name||'Audio clip';return `<div class="rack-channel rack-audio ${selected?'selected':''}" data-channel="${esc(rowId)}" data-rack-row="${esc(rowId)}"><span class="channel-enable ${model.lane?.muted?'off':''}" title="${esc(name)}"></span><button class="small-knob pan" disabled></button><button class="small-knob volume" disabled></button><button class="channel-number" disabled>${flInsertNumber(model)??'-'}</button><button class="channel-name rack-audio-name" title="${esc(name)} · audio clip">${esc(name)}</button><button type="button" class="channel-selected" data-row-id="${esc(rowId)}" aria-label="Select ${esc(name)}" aria-pressed="false"></button>${rackStepsHtml(rowId,{name,disabled:true})}</div>`;}
 /* FL "Select unused channels": selects the channels no pattern uses (it does not filter the rack). */
 function selectUnusedRackRows(){const rows=rackDisplayRows().filter(row=>!row.channel&&row.model&&row.model.kind!=='audio'&&Array.isArray(row.model.memberships)&&row.model.memberships.length===0).map(row=>row.id);if(!rows.length)return toast('Every channel is used in a pattern.');if(!rackSelector?.selectRows?.(rows))return toast('Finish the current edit before selecting channels.');toast(`${rows.length} unused channel${rows.length===1?'':'s'} selected.`);}
-function renderRack(){if(rackStepGesture.active){rackRenderDeferred=true;return;}activeRackCancel?.();for(const widget of rackControlWidgets)widget.destroy();rackControlWidgets.length=0;lastTickKey='';lastTickStep=-1;const rackBeats=patternLengthBeats(pattern()),rackSteps=Math.ceil(rackBeats*4),rackBars=rackBeats/4;stepPage=Math.min(stepPage,Math.max(0,Math.ceil(rackBars)-1));let displayRows=rackDisplayRows();const filter=$('#channel-filter').value;
+/** Steps of the rows on screen by row id; a scroll or a resize redraws them from here without a full rack render. */
+const rackGridRows=new Map();
+function rackStepButtons({name,disabled=false,reason='',steps=()=>null}){
+ const values=steps()||[],label=esc(name);let html='';
+ for(let index=rackGrid.from;index<rackGrid.to;index++){const on=!!values[index];html+=`<button class="step${on?' on':''}${index>=rackGrid.steps?' past':''}" data-step="${index}" ${disabled?'disabled ':''}title="${reason?esc(reason):`${label} · step ${index+1}`}" aria-label="${label} step ${index+1}" aria-pressed="${on}"></button>`;}
+ return html;
+}
+function rackStepsHtml(rowId,spec){rackGridRows.set(rowId,spec);return `<div class="steps" data-grid-row="${esc(rowId)}"><div class="step-track">${rackStepButtons(spec)}</div></div>`;}
+function bindRackSteps(row,{click,off=()=>{}}){
+ const grid=row.querySelector('.steps');if(!grid)return;const at=event=>event.target.closest?.('.step:not(:disabled)');
+ grid.onpointerdown=event=>{const step=at(event);if(step)beginRackStep(event,step);};
+ grid.onclick=event=>{const step=at(event);if(step&&event.detail===0&&!rackStepGesture.active&&rackStepEditable())click(Number(step.dataset.step));};
+ grid.oncontextmenu=event=>{event.preventDefault();const step=at(event);if(step&&!rackStepGesture.active&&rackStepEditable())off(Number(step.dataset.step));};
+}
+/** As many steps as the window has room for. */
+function fitRackGrid(){
+ const list=$('#rack-channels'),anchor=[...list.querySelectorAll('.steps,.note-preview')].find(node=>node.offsetWidth);if(!anchor)return false;
+ const left=Math.round(anchor.getBoundingClientRect().left-list.getBoundingClientRect().left+list.scrollLeft),columns=gridColumns(list.clientWidth-left-10);$('#rack').style.setProperty('--rack-grid-left',`${left}px`);
+ return columns!==rackGrid.columns&&showRackSteps({columns});
+}
+function showRackSteps(change){
+ if(rackStepGesture.active){rackRenderDeferred=true;return false;}
+ const before=rackGrid;rackGrid=gridView({...before,...change});if(before.first===rackGrid.first&&before.columns===rackGrid.columns)return false;
+ if(before.from!==rackGrid.from||before.to!==rackGrid.to){
+  for(const grid of $$('#rack .steps[data-grid-row]')){const spec=rackGridRows.get(grid.dataset.gridRow);if(spec)grid.querySelector('.step-track').innerHTML=rackStepButtons(spec);}
+  lastTickStep=-1;applyRackStepOverlay();
+ }
+ placeRackGrid();if(rackKeyboardEditor)applyRackZipKeyboard();syncRackGraph();return true;
+}
+function placeRackGrid(){
+ const {first,from,columns,range,steps}=rackGrid,rack=$('#rack'),aligned=steps<=columns;
+ rack.style.setProperty('--rack-columns',columns);rack.style.setProperty('--rack-shift',`${(from-first)*PITCH}px`);rack.style.setProperty('--rack-bars',`${-(first%(2*BAR))*PITCH}px`);
+ // A piano-roll preview keeps the steps' time scale while the pattern fits; a longer one is shown complete.
+ rack.style.setProperty('--rack-preview',aligned?`${steps*PITCH}px`:'100%');rack.style.setProperty('--rack-preview-shift',aligned?`${-first*PITCH}px`:'0px');rack.style.setProperty('--rack-preview-bar',aligned?`${BAR*PITCH}px`:`${(columns*PITCH-GAP)*BAR/steps}px`);
+ const thumb=$('#rack-scroll i');thumb.style.left=`${first/range*100}%`;thumb.style.width=`${columns/range*100}%`;const rail=$('#rack-scroll .rs-rail');rail.setAttribute('aria-valuenow',first+1);rail.setAttribute('aria-valuemax',range-columns+1);rail.setAttribute('aria-valuetext',`Steps ${first+1} to ${first+columns}`);
+}
+function installRackGrid(){
+ const list=$('#rack-channels'),scroll=$('#rack-scroll'),rail=scroll.querySelector('.rs-rail'),to=first=>showRackSteps({first});let wheel=0,drag=null;
+ const turn=event=>{const along=event.shiftKey&&!event.deltaX?event.deltaY:event.deltaX;return Math.abs(along)>Math.abs(event.shiftKey?0:event.deltaY)?along:scroll.contains(event.target)?event.deltaY:0;};
+ for(const node of [list,scroll])node.addEventListener('wheel',event=>{const along=turn(event);if(!along)return;event.preventDefault();wheel+=along*(event.deltaMode===1?PITCH:1);const steps=Math.trunc(wheel/PITCH);if(steps){wheel-=steps*PITCH;to(rackGrid.first+steps);}},{passive:false});
+ scroll.querySelector('.rs-left').onclick=()=>to(rackGrid.first-BAR/4);scroll.querySelector('.rs-right').onclick=()=>to(rackGrid.first+BAR/4);
+ rail.addEventListener('pointerdown',event=>{if(event.button!==0)return;event.preventDefault();rail.focus();const box=rail.getBoundingClientRect(),thumb=rail.querySelector('i').getBoundingClientRect(),{range,columns}=rackGrid;
+  if(event.clientX<thumb.left||event.clientX>=thumb.right)to(rackGrid.first+(event.clientX<thumb.left?-columns:columns));else{drag={id:event.pointerId,x:event.clientX,first:rackGrid.first,step:box.width/range};rail.setPointerCapture?.(event.pointerId);}});
+ rail.addEventListener('pointermove',event=>{if(drag?.id===event.pointerId)to(drag.first+Math.round((event.clientX-drag.x)/drag.step));});
+ for(const type of ['pointerup','pointercancel','lostpointercapture'])rail.addEventListener(type,()=>{drag=null;});
+ rail.addEventListener('keydown',event=>{const first={ArrowLeft:rackGrid.first-1,ArrowRight:rackGrid.first+1,PageUp:rackGrid.first-BAR,PageDown:rackGrid.first+BAR,Home:0}[event.key];if(first===undefined)return;event.preventDefault();event.stopPropagation();to(first);});
+ if(typeof ResizeObserver==='function')new ResizeObserver(()=>fitRackGrid()).observe(list);
+}
+installRackGrid();
+function renderRack(){if(rackStepGesture.active){rackRenderDeferred=true;return;}activeRackCancel?.();for(const widget of rackControlWidgets)widget.destroy();rackControlWidgets.length=0;lastTickKey='';lastTickStep=-1;const rackBeats=patternLengthBeats(pattern()),rackSteps=Math.ceil(rackBeats*4),rackBars=rackBeats/4;rackGrid=gridView({...rackGrid,steps:rackSteps});rackGridRows.clear();let displayRows=rackDisplayRows();const filter=$('#channel-filter').value;
  // FL lists channels: rows with a source in some pattern. Instrument tracks no pattern uses yet are
  // listed with the rest (their "Use in this pattern" stays one click away; Select unused channels finds them).
  const laneOnly=row=>!row.channel&&row.model&&Array.isArray(row.model.memberships)&&row.model.memberships.length===0;
  /* FL parity: every channel is listed in the rack, so an instrument added a moment ago is visible (and usable) before any pattern holds its notes. Rows in FL channel order keep their place. */const flOrdered=row=>Number.isSafeInteger(row.model?.fl?.channel);displayRows=[...displayRows.filter(row=>!laneOnly(row)||flOrdered(row)),...displayRows.filter(row=>laneOnly(row)&&!flOrdered(row))];
  /* FL's filter groups: All, Unsorted, Audio, Automation, then the project's own groups. */const groupRows=displayRows.map(rackGroupRow);syncChannelFilterOptions(groupRows);{const shown=new Set(filterRowsByGroup(groupRows,filter).map(row=>row.id));displayRows=displayRows.filter(row=>shown.has(row.id));}
- const focusedRow=rackFocusedRow();$('#rack-channels').innerHTML=displayRows.map(({id:rowId,channel:c,model})=>{if(!c&&model?.kind==='audio')return rackAudioRowMarkup(rowId,model,rowId===focusedRow);const takesSteps=!c&&rackRowTakesSteps(model),emptyTemplate=takesSteps?rackMissingStepTemplate({id:rowId,model}):null;if(!c)return `<div class="rack-channel rack-missing ${rowId===focusedRow?'selected':''}" data-channel="${esc(rowId)}" data-rack-row="${esc(rowId)}"><button class="channel-enable" disabled aria-label="Channel is unused in this pattern"></button><button class="small-knob pan" disabled></button><button class="small-knob volume" disabled></button><button class="channel-number" disabled title="${esc(rackMixerTarget(null,model)?.name?`Heard on ${rackMixerTarget(null,model).name}`:'No verified mixer output')}">${flInsertNumber(model)??rackMixerNumber(rackMixerTarget(null,model))}</button><button class="channel-name" title="Use this instrument in the current pattern">${esc(model?.name||'Project instrument')}</button><button type="button" class="channel-selected" data-row-id="${esc(rowId)}" aria-label="Select ${esc(model?.name||'project instrument')}" aria-pressed="false"></button>${takesSteps?`<div class="steps">${Array.from({length:16},(_,index)=>{const template=emptyTemplate,step=index+stepPage*16;return `<button class="step" data-step="${step}" ${template.source?'':'disabled'} aria-label="${esc(model.name||'Sample')} step ${step+1}" aria-pressed="false" title="${esc(template.reason||`${model.name||'Sample'} · step ${step+1}`)}"></button>`;}).join('')}</div>`:''}<button class="rack-use-score ${takesSteps?'rack-use-settings':'note-preview'}" title="Choose channel settings for this pattern">Use in this pattern</button></div>`;const steps=pattern().steps[c.id]||Array(Math.max(16,rackSteps)).fill(false),notes=pattern().notes[c.id]||[],index=project.channels.indexOf(c);return `<div class="rack-channel ${rowId===focusedRow?'selected':''}" data-channel="${esc(c.id)}" data-rack-row="${esc(rowId)}"><span class="channel-enable ${(flChannelStripValue(c,'mute')??c.mute)?'off':''} ${(flChannelRoomSolo(c)??flChannelStripValue(c,'solo')??c.solo)?'solo':''}" title="Mute ${esc(c.name)} · right-click to ${c.solo?'unsolo':'solo'}"></span><button class="small-knob pan" style="--rotation:${c.pan*130}deg" title="Pan: ${Math.round(c.pan*100)}%"></button><button class="small-knob volume" style="--rotation:${c.volume*250-125}deg" title="Volume: ${Math.round(c.volume*100)}%"></button><button class="channel-number" title="Open mixer">${flInsertNumber(model)??index+1}</button><button class="channel-name" title="${esc(model?.fl?.name||c.name)} · click to select and show/hide its plugin window">${esc(model?.fl?.name||c.name)}</button><button type="button" class="channel-selected" data-row-id="${esc(rowId)}" aria-label="Select ${esc(c.name)}" aria-pressed="false" title="Select channel; right-drag selects multiple channels"></button>${notes.some(note=>!isStepPianoNote(note))?`<div class="note-preview" role="button" tabindex="0" title="Open piano roll" aria-label="${esc(c.name)} piano roll preview">${patternPreviewSvg(pattern(),{sourceIds:[c.id],bpm:project.bpm,noteHeight:6})}</div>`:`<div class="steps">${steps.slice(stepPage*16,stepPage*16+16).map((s,i)=>`<button class="step ${s?'on':''}" data-step="${i+stepPage*16}" title="${esc(c.name)} · step ${i+stepPage*16+1}" aria-label="${esc(c.name)} step ${i+stepPage*16+1}" aria-pressed="${!!s}"></button>`).join('')}</div>`}</div>`;}).join('');
- $$('#rack .rack-channel').forEach(row=>{const id=row.dataset.channel,rowId=row.dataset.rackRow||id,c=project.channels.find(c=>c.id===id);if(row.classList.contains('rack-audio')){liveRackControls(row,rowId,null);row.querySelector('.channel-name').onclick=()=>{selectedRackRow=rowId;try{rackSelector.selection.focus(rowId);}catch{}renderRack();};row.oncontextmenu=e=>{if(e.target.closest('.small-knob'))return;const model=rackDisplayRows().find(item=>item.id===rowId)?.model,items=flStretchMenuItems(flRowChannel(model),true);if(!items.length)return;e.preventDefault();menu(e,[{label:model.fl?.name||model.lane?.name||model.name||'Audio clip',disabled:true},null,...items]);};return;}if(!c){bindUnusedFlRackControls(row,rowId);row.querySelector('.channel-name').onclick=row.querySelector('.rack-use-score').onclick=()=>activateRackRow(rowId);row.querySelector('.channel-name').oncontextmenu=e=>{e.preventDefault();rackRowMenu(e,rowId);};row.querySelectorAll('.step:not(:disabled)').forEach(button=>{button.onpointerdown=event=>beginRackStep(event,button);button.onclick=event=>{if(event.detail!==0||rackStepGesture.active||!rackStepEditable())return;const steps=Array(Math.max(16,Math.ceil(patternLengthBeats(pattern())*4))).fill(false);steps[Number(button.dataset.step)]=true;commitRackSteps({stepsByChannel:new Map([[rowId,steps]])}).catch(fail);};button.oncontextmenu=event=>event.preventDefault();});return;}row.querySelector('.channel-enable').onclick=()=>{if(flChannelStripRow(c)){try{Promise.resolve(toggleFlChannelStrip(c,'mute')).then(()=>renderRack()).catch(fail);}catch(error){fail(error);}return;}edit(()=>c.mute=!c.mute);};row.querySelector('.channel-enable').oncontextmenu=e=>{e.preventDefault();e.stopPropagation();if(flTrackMuteLive()&&flChannelNumber(c)!==null){try{toggleFlChannelRoomSolo(c);}catch(error){fail(error);}return;}if(flChannelStripRow(c)?.controls?.solo?.enabled){try{Promise.resolve(toggleFlChannelStrip(c,'solo')).then(()=>renderRack()).catch(fail);}catch(error){fail(error);}return;}edit(()=>c.solo=!c.solo);};// The mixer track this channel is heard on (FL's insert box): its own instrument lane, its
+ const focusedRow=rackFocusedRow();$('#rack-channels').innerHTML=displayRows.map(({id:rowId,channel:c,model})=>{if(!c&&model?.kind==='audio')return rackAudioRowMarkup(rowId,model,rowId===focusedRow);const takesSteps=!c&&rackRowTakesSteps(model),emptyTemplate=takesSteps?rackMissingStepTemplate({id:rowId,model}):null;if(!c)return `<div class="rack-channel rack-missing ${rowId===focusedRow?'selected':''}" data-channel="${esc(rowId)}" data-rack-row="${esc(rowId)}"><button class="channel-enable" disabled aria-label="Channel is unused in this pattern"></button><button class="small-knob pan" disabled></button><button class="small-knob volume" disabled></button><button class="channel-number" disabled title="${esc(rackMixerTarget(null,model)?.name?`Heard on ${rackMixerTarget(null,model).name}`:'No verified mixer output')}">${flInsertNumber(model)??rackMixerNumber(rackMixerTarget(null,model))}</button><button class="channel-name" title="Use this instrument in the current pattern">${esc(model?.name||'Project instrument')}</button><button type="button" class="channel-selected" data-row-id="${esc(rowId)}" aria-label="Select ${esc(model?.name||'project instrument')}" aria-pressed="false"></button>${takesSteps?rackStepsHtml(rowId,{name:model.name||'Sample',disabled:!emptyTemplate.source,reason:emptyTemplate.reason}):''}<button class="rack-use-score ${takesSteps?'rack-use-settings':'note-preview'}" title="Choose channel settings for this pattern">Use in this pattern</button></div>`;const notes=pattern().notes[c.id]||[],index=project.channels.indexOf(c);return `<div class="rack-channel ${rowId===focusedRow?'selected':''}" data-channel="${esc(c.id)}" data-rack-row="${esc(rowId)}"><span class="channel-enable ${(flChannelStripValue(c,'mute')??c.mute)?'off':''} ${(flChannelRoomSolo(c)??flChannelStripValue(c,'solo')??c.solo)?'solo':''}" title="Mute ${esc(c.name)} · right-click to ${c.solo?'unsolo':'solo'}"></span><button class="small-knob pan" style="--rotation:${c.pan*130}deg" title="Pan: ${Math.round(c.pan*100)}%"></button><button class="small-knob volume" style="--rotation:${c.volume*250-125}deg" title="Volume: ${Math.round(c.volume*100)}%"></button><button class="channel-number" title="Open mixer">${flInsertNumber(model)??index+1}</button><button class="channel-name" title="${esc(model?.fl?.name||c.name)} · click to select and show/hide its plugin window">${esc(model?.fl?.name||c.name)}</button><button type="button" class="channel-selected" data-row-id="${esc(rowId)}" aria-label="Select ${esc(c.name)}" aria-pressed="false" title="Select channel; right-drag selects multiple channels"></button>${notes.some(note=>!isStepPianoNote(note))?`<div class="note-preview" role="button" tabindex="0" title="Open piano roll" aria-label="${esc(c.name)} piano roll preview">${patternPreviewSvg(pattern(),{sourceIds:[c.id],bpm:project.bpm,noteHeight:6})}</div>`:rackStepsHtml(rowId,{name:c.name,steps:()=>pattern().steps?.[c.id]})}</div>`;}).join('');
+ $$('#rack .rack-channel').forEach(row=>{const id=row.dataset.channel,rowId=row.dataset.rackRow||id,c=project.channels.find(c=>c.id===id);if(row.classList.contains('rack-audio')){liveRackControls(row,rowId,null);row.querySelector('.channel-name').onclick=()=>{selectedRackRow=rowId;try{rackSelector.selection.focus(rowId);}catch{}renderRack();};row.oncontextmenu=e=>{if(e.target.closest('.small-knob'))return;const model=rackDisplayRows().find(item=>item.id===rowId)?.model,items=flStretchMenuItems(flRowChannel(model),true);if(!items.length)return;e.preventDefault();menu(e,[{label:model.fl?.name||model.lane?.name||model.name||'Audio clip',disabled:true},null,...items]);};return;}if(!c){bindUnusedFlRackControls(row,rowId);row.querySelector('.channel-name').onclick=row.querySelector('.rack-use-score').onclick=()=>activateRackRow(rowId);row.querySelector('.channel-name').oncontextmenu=e=>{e.preventDefault();rackRowMenu(e,rowId);};bindRackSteps(row,{click:index=>{const steps=[];steps[index]=true;commitRackSteps({stepsByChannel:new Map([[rowId,steps]])}).catch(fail);}});return;}row.querySelector('.channel-enable').onclick=()=>{if(flChannelStripRow(c)){try{Promise.resolve(toggleFlChannelStrip(c,'mute')).then(()=>renderRack()).catch(fail);}catch(error){fail(error);}return;}edit(()=>c.mute=!c.mute);};row.querySelector('.channel-enable').oncontextmenu=e=>{e.preventDefault();e.stopPropagation();if(flTrackMuteLive()&&flChannelNumber(c)!==null){try{toggleFlChannelRoomSolo(c);}catch(error){fail(error);}return;}if(flChannelStripRow(c)?.controls?.solo?.enabled){try{Promise.resolve(toggleFlChannelStrip(c,'solo')).then(()=>renderRack()).catch(fail);}catch(error){fail(error);}return;}edit(()=>c.solo=!c.solo);};// The mixer track this channel is heard on (FL's insert box): its own instrument lane, its
 // declared output lane, a non-Master bus, else the one lane that plays this pattern.
 const rowModel=rackDisplayRows().find(item=>item.channel?.id===c.id)?.model||null,mixerTarget=rackMixerTarget(c,rowModel),mixerButton=row.querySelector('.channel-number');// FL: the box shows the mixer track number; "-" is the Master (or no verified output).
 mixerButton.textContent=flInsertNumber(rowModel)??rackMixerNumber(mixerTarget);mixerButton.disabled=!mixerTarget;mixerButton.title=mixerTarget?`Open ${mixerTarget.name}`:'No verified mixer output';mixerButton.onclick=()=>{if(!mixerTarget)return;selectedMixerKey=mixerTarget.key;mixerChannel=mixerTarget.id;showWindow('mixer');renderMixer();};row.querySelector('.channel-name').onclick=event=>{selectedChannel=id;selectedRackRow=rowId;rackSelector.selection.focus(rowId);renderRack();renderPiano();if((event?.detail??0)<=1&&mirrorUi?.openPlugin(c))return;/* FL is mirrored but cannot show this channel's window: say why, and do not open a cloud stand-in that is not the plug-in FL plays. */if((event?.detail??0)<=1&&isFlShapedProject()){const refused=mirrorUi?.pluginRefusal?.(c);if(refused){toast(refused);return;}}if((event?.detail??0)<=1&&!(c.type==='sample'&&c.audioFileId&&channelSettings?.open(id)))togglePluginWindow(id);};row.querySelector('.channel-name').ondblclick=()=>{if(!channelPlugin(c)&&!(c.type==='sample'&&c.audioFileId&&channelSettings?.open(id)))instrumentDialog(id);};row.querySelector('.channel-name').oncontextmenu=e=>{e.preventDefault();channelMenu(e,id);};{const preview=row.querySelector('.note-preview'),openPiano=()=>{selectedChannel=id;showWindow('piano');renderPiano();};preview?.addEventListener('click',openPiano);preview?.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();openPiano();}});}
- row.querySelectorAll('.step').forEach(b=>{b.onpointerdown=e=>beginRackStep(e,b);b.onclick=e=>{if(e.detail!==0||rackStepGesture.active||!rackStepEditable())return;const before=pattern().steps[id]||Array(Math.max(16,Math.ceil(patternLengthBeats(pattern())*4))).fill(false),next=useBothStepButtons?true:!before[Number(b.dataset.step)];if(!!before[Number(b.dataset.step)]===next)return;const steps=before.slice();steps[Number(b.dataset.step)]=next;editRackRows([[id,steps]]);};b.oncontextmenu=e=>{e.preventDefault();if(rackStepGesture.active||!rackStepEditable()||!pattern().steps[id]?.[Number(b.dataset.step)])return;const steps=pattern().steps[id].slice();steps[Number(b.dataset.step)]=false;editRackRows([[id,steps]]);};});
+ {const write=(index,value)=>{const steps=(pattern().steps[id]||[]).slice();if(!!steps[index]===value)return;steps[index]=value;editRackRows([[id,steps]]);};bindRackSteps(row,{click:index=>write(index,useBothStepButtons||!pattern().steps[id]?.[index]),off:index=>write(index,false)});}
  if(!liveRackControls(row,rowId,c))bindRackControls(row,c);bindRackSampleDrag(row,c);});
- let pager=$('#rack-step-page');if(!pager){pager=document.createElement('select');pager.id='rack-step-page';pager.title='Step sequencer bar';pager.style.cssText='font-size:9px;padding:2px;height:21px';$('#rack-info').before(pager);}pager.innerHTML=Array.from({length:Math.max(1,Math.ceil(rackBars))},(_,i)=>`<option value="${i}" ${i===stepPage?'selected':''}>Bar ${i+1}</option>`).join('');pager.onchange=()=>{stepPage=+pager.value;renderRack();};
- $('#rack-info').textContent=`${rackSteps} STEPS　/　${rackBars} BAR${rackBars!==1?'S':''}`;{const stepsBox=$('#rack-steps');if(stepsBox){stepsBox.textContent=String(rackSteps);stepsBox.title=`Pattern length: ${rackSteps} steps (${rackBars} bar${rackBars!==1?'s':''})`;}}rackSelector?.sync();syncRackGraph();applyRackStepOverlay();paintRackChannelDecor();applyRackZipKeyboard();
+ $('#rack-info').textContent=`${rackSteps} STEPS　/　${rackBars} BAR${rackBars!==1?'S':''}`;{const stepsBox=$('#rack-steps');if(stepsBox){stepsBox.textContent=String(rackSteps);stepsBox.title=`Pattern length: ${rackSteps} steps (${rackBars} bar${rackBars!==1?'s':''})`;}}rackSelector?.sync();syncRackGraph();applyRackStepOverlay();paintRackChannelDecor();applyRackZipKeyboard();fitRackGrid();placeRackGrid();
 }
 // Saved-first REST mixer controls stay clickable while an earlier mixer write
 // persists: MixerControlQueue serializes them and retries a busy controller.
@@ -3409,7 +3490,7 @@ async function renameFocused({editor}){
   const before=saved.name;textDialog('Rename mixer bus','Bus name',before,value=>{if(scope!==JSON.stringify(fileImportScope()))return;const actual=mixerState.snapshot().buses?.find(bus=>(bus.id??bus.bus_id)===row.id);if(!actual||actual.name!==before)return toast('The saved bus name changed. Reopen Rename mixer bus.');mixerState.updateBus({bus_id:row.id,name:value}).then(async()=>{if(scope!==JSON.stringify(fileImportScope()))return;await engine.refresh();if(scope===JSON.stringify(fileImportScope()))renderMixer();}).catch(fail);});
  }finally{renameFocusedPending=false;}
 }
-function patternLengthDialog(p=pattern()){return textDialog('Pattern length','Length in bars (1–64)',patternLengthBeats(p)/4,value=>{const bars=Number(value);if(Number.isInteger(bars)&&bars>=1&&bars<=64)edit(()=>setPatternLengthBars(p,bars));else toast('Enter a whole number from 1 to 64.');});}
+function patternLengthDialog(p=pattern()){return textDialog('Pattern length','Length in bars (1–64)',patternLengthBeats(p)/4,value=>{const bars=Number(value);if(Number.isInteger(bars)&&bars>=1&&bars<=64)edit(()=>{rackGrown.delete(rackGrownKey(p));setPatternLengthBars(p,bars);});else toast('Enter a whole number from 1 to 64.');});}
 function patternMenu(e,id){const p=project.patterns.find(p=>p.id===id);menu(e,[['Rename','',()=>renamePattern(id)],['Clone pattern','',()=>{let next;try{next=clonePatternForCreate(project,p,{id:'local-'+uid()});}catch(error){toast(error.message);return;}edit(()=>{project.patterns.splice(project.patterns.indexOf(p)+1,0,next);project.selectedPattern=next.id;});}],['Pattern length…','',()=>patternLengthDialog(p)],null,['Delete pattern','',()=>deletePattern(id)]]);}
 function deletePattern(id){const p=project.patterns.find(p=>p.id===id);if(!p)return;if(project.patterns.length===1){toast('Keep at least one pattern in the project.');return;}edit(()=>{project.patterns=project.patterns.filter(x=>x!==p);project.clips=project.clips.filter(c=>c.patternId!==id);project.selectedPattern=project.patterns[0].id;});}
 function findUnusedPattern(){const used=new Set((project.clips||[]).map(c=>c.patternId)),found=project.patterns.find(p=>p.id!=='empty'&&!used.has(p.id));if(!found){toast('No unused patterns');return;}selectPattern(found.id);}
@@ -3621,7 +3702,7 @@ function rackChannelEdit(c,run){
 }
 function updateRackChannel(c,fields,label){return rackChannelEdit(c,ops=>ops.update(c.patternId,c.sourceId,fields,{label}));}
 function moveRackChannel(c,direction){const sources=savedPatternSources(c.patternId)||[],position=moveChannelPosition(sources,c.sourceId,direction);if(position===null)return false;const name=sources.find(source=>source?.id===c.sourceId)?.name;return rackChannelEdit(c,ops=>ops.update(c.patternId,c.sourceId,typeof name==='string'?{name}:{},{label:direction==='up'?'Move channel up':'Move channel down',position}));}
-function patternLengthStepsDialog(p=pattern()){const raw=p.cloudRaw,dto=raw?.data?.pattern?raw.data:raw,ppq=Number(dto?.ppq)>0?Number(dto.ppq):96;return textDialog('Pattern length','Length in steps',Math.round(patternLengthBeats(p)*4),value=>{const length=patternLengthFromSteps(Number(value),ppq);if(!length){toast('Enter a whole number of steps, up to 64 bars.');return;}edit(()=>{setPatternLengthBars(p,length.bars);if(dto&&typeof dto==='object'){dto.lengthTicks=length.lengthTicks;if(Object.hasOwn(dto,'length_ticks'))dto.length_ticks=length.lengthTicks;}});});}
+function patternLengthStepsDialog(p=pattern()){const raw=p.cloudRaw,dto=raw?.data?.pattern?raw.data:raw,ppq=Number(dto?.ppq)>0?Number(dto.ppq):96;return textDialog('Pattern length','Length in steps',Math.round(patternLengthBeats(p)*4),value=>{const length=patternLengthFromSteps(Number(value),ppq);if(!length){toast('Enter a whole number of steps, up to 64 bars.');return;}edit(()=>{rackGrown.delete(rackGrownKey(p));setPatternLengthBars(p,length.bars);if(dto&&typeof dto==='object'){dto.lengthTicks=length.lengthTicks;if(Object.hasOwn(dto,'length_ticks'))dto.length_ticks=length.lengthTicks;}});});}
 function channelColorDialog(c){const current=channelColor(c.cloudSource?.color);const d=dialog('Change color',`<form class="channel-color-form"><label>Channel color <input type="color" name="color" value="${esc(current||'#5f8dc4')}"></label><button type="submit" class="primary">Apply</button><button type="button" class="no-color">No color</button><button type="button" class="cancel">Cancel</button></form>`);d.querySelector('.cancel').onclick=()=>d.close();d.querySelector('.no-color').onclick=()=>{d.close();updateRackChannel(c,{color:null},'Change color');};d.querySelector('form').onsubmit=event=>{event.preventDefault();const value=channelColor(d.querySelector('input').value);d.close();if(value)updateRackChannel(c,{color:value},'Change color');};}
 function channelIconOptions(selected){return`<option value="">No icon</option>${CHANNEL_ICONS.map(icon=>`<option value="${icon.id}" ${icon.id===selected?'selected':''}>${esc(icon.glyph+' '+icon.label)}</option>`).join('')}`;}
 function channelIconDialog(c){const d=dialog('Change icon',`<form class="channel-icon-form"><label>Icon <select name="icon">${channelIconOptions(channelIcon(c.cloudSource?.icon))}</select></label><button type="submit" class="primary">Apply</button><button type="button" class="cancel">Cancel</button></form>`);d.querySelector('.cancel').onclick=()=>d.close();d.querySelector('form').onsubmit=event=>{event.preventDefault();const value=d.querySelector('select').value||null;d.close();updateRackChannel(c,{icon:value},'Change icon');};}
@@ -5477,7 +5558,7 @@ function paintSessionBanner(){
   const room=flLive?.room,peers=(()=>{try{return freestyleHost()?.dawRoom?.peers?.()||[];}catch{return[];}})(),self=(()=>{try{return freestyleHost()?.dawRoom?.selfId?.()||null;}catch{return null;}})();
   const host=peers.find(peer=>peer?.id!==self&&peer?.dawConnected===true&&peer?.name)||null;
   sessionBanner.update(sessionNotices({mirror:mirrorUi?.controller?.status()||null,hostName:host?.name||null,
-   room:{active:!!flLive?.active,role:room?.role??null,reconnecting:!!room?.reconnecting,queued:room?.queued||0,waiting:room?.waiting??null}}));
+   room:{active:!!flLive?.active,role:room?.role??null,waiting:room?.waiting??null}}));
  }catch(error){console.warn('[session-banner]',error?.message||error);}
 }
 try{sessionBanner=installSessionBanner({below:$('header.toolbar')});}catch(error){console.warn('[session-banner] unavailable:',error?.message||error);}

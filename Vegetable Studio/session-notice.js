@@ -3,7 +3,7 @@
  *
  *  - the desktop member has not allowed sharing yet (`busy` / `awaiting-approval`), or declined;
  *  - this member's room role is `viewer`;
- *  - the live room is away: reconnecting with edits kept, offline, waiting for the DAW host, or refused;
+ *  - the live room refused this person (a room that is merely away shows nothing);
  *  - an edit the room did not take or that could not be sent (an alert: it stays until dismissed).
  *
  *  `sessionNotices()` is pure (what to say); `installSessionBanner()` draws it. Nothing here sends anything. */
@@ -13,7 +13,7 @@ import {flRoomKeysLabel,FL_ROOM_VIEWER_MESSAGE} from './fl-room.js';
 const MEANWHILE=daw=>`Meanwhile: your edits still sync through the session. Play here starts the Freestyle engine, and ${daw} follows it only through the Freestyle server. You do not hear their ${daw} yet.`;
 
 /** The notices for the state now, most important first: `[{key, tone: 'wait'|'warn'|'info', title, text}]`.
- *  `mirror`: the mirror controller's `status()`; `room`: `{active, role, reconnecting, queued, waiting}` of the FL
+ *  `mirror`: the mirror controller's `status()`; `room`: `{active, role, waiting}` of the FL
  *  room membership (fl-room.js); `hostName`: the desktop DAW member in the roster, when one is known. */
 export function sessionNotices({mirror=null,room=null,hostName=null}={}){
  const out=[],name=mirror?.streamer?.name||hostName||'The DAW host',daw=mirror?.streamer?.daw||'FL Studio';
@@ -24,15 +24,10 @@ export function sessionNotices({mirror=null,room=null,hostName=null}={}){
   text:`${name} is being asked in Freestyle Lite on their Mac: they press “Allow” in the bar over their ${daw}, or in the session panel of Freestyle Lite. ${MEANWHILE(daw)}`});
  else if(consent==='declined')out.push({key:`consent-declined:${mirror.streamer?.id||''}`,tone:'warn',title:`${name} chose not to share their ${daw} audio and plug-in windows with you`,
   text:`They can change that in the session panel of Freestyle Lite on their Mac (“Allow”). ${MEANWHILE(daw)}`});
+ // The room being away (reconnecting, offline, no DAW host) shows nothing: this page rejoins by itself, edits are saved
+ // to the project, and one that is lost is named by roomNoticeText().
  if(room?.active){
-  const queued=Number(room.queued)||0;
-  if(room.reconnecting)out.push({key:'room-reconnecting',tone:'wait',title:'Reconnecting to the live session…',
-   text:queued?`${queued} ${queued===1?'edit is':'edits are'} kept and will be sent as soon as it is back.`:'Edits you make now are kept and sent as soon as it is back.'});
-  else if(room.waiting==='lost'||room.waiting==='retrying')out.push({key:'room-offline',tone:'warn',title:'The live session is offline',
-   text:`This page keeps trying to join it again. Until then your edits are saved to the project, but ${daw} does not get them live, and edits made in ${daw} do not show here.`});
-  else if(room.waiting==='unavailable')out.push({key:'room-unavailable',tone:'wait',title:'Waiting for the DAW host',
-   text:`The project’s live session is not open right now (it ends when the DAW host leaves). This page asks again every 15 seconds and joins as soon as it is back. Your edits are saved to the project meanwhile.`});
-  else if(room.waiting==='refused')out.push({key:'room-refused',tone:'warn',title:'This page could not join the live session',
+  if(room.waiting==='refused')out.push({key:'room-refused',tone:'warn',title:'This page could not join the live session',
    text:`Freestyle refused it (sign in again, or ask the owner for access), so ${daw} does not get your edits live. Reload the page to try again.`});
  }
  return out;

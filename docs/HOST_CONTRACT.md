@@ -129,8 +129,8 @@ host.dawRoom = {
   while it is not joined. The view keeps the edits made meanwhile (in order, one value a key, at most 512, for up
   to 20 s), sends them after the rejoin and tells the person when it had to drop them (`fl-room.js`, "A gap"); it
   shows "Reconnecting…" meanwhile. When the snapshot also carries `retrying: true` (the host keeps trying) and
-  `unavailable: true` (the room is not there now: its session ended when the DAW host left), the view says
-  "Waiting for the DAW host" instead of looking live. A host should rejoin at once after an established connection
+  `unavailable: true` (the room is not there now: its session ended when the DAW host left), the view knows it is
+  not live. Vegetable Studio shows no notice for a room that is merely away. A host should rejoin at once after an established connection
   drops, keep asking for a room that is not there (slowly), and stop only when this person is refused (401, 403).
 
 - `join()` POSTs `/api/v1/realtime/daw-sync-sessions {project_id, origin}`, opens
