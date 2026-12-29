@@ -16,6 +16,9 @@ import {adoptStudioWrite} from './studio-api-bridge.js';
 import {hostFetch} from './freestyle-host-transport.js';
 
 export const CHANNEL_OPERATIONS=Object.freeze(['addPatternChannel','updatePatternChannel','deletePatternChannel','assignPatternChannelToNewTrack']);
+/** One channel in all its patterns, as in the original program. Optional: a contract without it, or a channel without a
+ * `channelKey`, is edited per pattern. */
+export const EVERY_PATTERN='updateChannelEverywhere';
 const clone=value=>value==null?value:structuredClone(value);
 const record=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const id=value=>typeof value==='string'&&value.length>0&&value.length<=128;
@@ -56,7 +59,7 @@ export function patternLengthFromSteps(steps,ppq=96){
  const bars=Math.ceil(lengthTicks/(ppq*4)-1e-9);return bars<1||bars>64?null:{bars,lengthTicks};
 }
 
-const DESCRIPTOR_OPERATIONS=Object.freeze(['updatePatternChannel','addPatternChannel','deletePatternChannel','deleteLane']);
+const DESCRIPTOR_OPERATIONS=Object.freeze([EVERY_PATTERN,'updatePatternChannel','addPatternChannel','deletePatternChannel','deleteLane']);
 /** A 339 undo descriptor {method, path (relative to /api/v1), body} as one
  * typed request {operationId, path params, body}, or null when it carries no
  * descriptor. Only the four channel/lane routes are accepted, and only for
@@ -75,6 +78,16 @@ export function descriptorRequest(descriptor,{projectId,operations=STUDIO_API_OP
   const {project_id:_,...path}=params;return{operationId,path,body:record(descriptor.body)?clone(descriptor.body):{}};
  }
  throw fail(`Freestyle returned an undo request (${method} ${descriptor.path}) outside the Channel Rack routes. It was not sent.`,{operationUncertain:true});
+}
+/** The saved pattern rows after a receipt that lists changed channels ({patternId, channelId, channel}), or null when one of
+ * them is not in `patterns`: then the project has to be read again. */
+export function rowsWithChannels(patterns,copies){
+ if(!Array.isArray(patterns)||!Array.isArray(copies)||!copies.length)return null;const rows=new Map();
+ for(const copy of copies){
+  const row=rows.get(copy?.patternId)??clone(patterns.find(item=>item?.id===copy?.patternId)),sources=(row?.data?.pattern?row.data:row)?.pattern?.sources,index=Array.isArray(sources)?sources.findIndex(source=>source?.id===copy.channelId):-1;
+  if(index<0||copy.channel?.id!==copy.channelId)return null;sources[index]=clone(copy.channel);rows.set(copy.patternId,row);
+ }
+ return[...rows.values()];
 }
 /** The request body an older (pre-339) `undo` stands for (see the module note). */
 export function channelUndoBody(undo,expected){
@@ -142,8 +155,8 @@ export class PatternChannelOps{
   * @param history engine.patternHistory (beginExternalStep/finishExternalStep/failExternalStep)
   * @param flush async () => void: queued local edits saved before this step
   */
- constructor({client=new StudioApiClient(),getScope,read,adopt=null,revision,savedSources,history,flush=async()=>{},onChange=()=>{}}={}){
-  Object.assign(this,{client,getScope,read,adopt,revision,savedSources,history,flush,onChange});this.busy=false;this.last=null;this.receipts=[];
+ constructor({client=new StudioApiClient(),getScope,read,adopt=null,revision,savedSources,history,flush=async()=>{},onChange=()=>{},operations=STUDIO_API_OPERATIONS}={}){
+  Object.assign(this,{client,getScope,read,adopt,revision,savedSources,history,flush,onChange,operations});this.busy=false;this.last=null;this.receipts=[];
  }
  assertScope(scope){if(JSON.stringify(scope)!==JSON.stringify(this.getScope()))throw Object.assign(new Error('The project changed during this Channel Rack edit.'),{name:'AbortError',code:'pattern_channel_scope_changed'});}
  channel(patternId,channelId){const sources=this.savedSources(patternId);if(!Array.isArray(sources))throw notApplied('Reload the saved pattern before editing its channels.');return sources.find(source=>source?.id===channelId)??null;}
@@ -167,7 +180,7 @@ export class PatternChannelOps{
   * write of the step was a pattern-only channel write; otherwise one read. */
  async settle(){
   const receipts=this.receipts;this.receipts=[];const last=receipts.at(-1);
-  if(typeof this.adopt==='function'&&receipts.length&&receipts.every(item=>['updatePatternChannel','addPatternChannel','deletePatternChannel'].includes(item.operationId))&&this.adopt(last.data)===true)return'adopted';
+  if(typeof this.adopt==='function'&&receipts.length&&receipts.every(item=>[EVERY_PATTERN,'updatePatternChannel','addPatternChannel','deletePatternChannel'].includes(item.operationId))&&this.adopt(last.data)===true)return'adopted';
   await this.read();return'read';
  }
  async guarded412(scope,run){
@@ -196,7 +209,7 @@ export class PatternChannelOps{
   * older shape rebuilt for `fallback` {operationId, path}. The descriptor must
   * target the expected operation and channel. */
  undoRequest(undo,expected,fallback,scope){
-  const described=descriptorRequest(undo,{projectId:scope.projectId});
+  const described=descriptorRequest(undo,{projectId:scope.projectId,operations:this.operations});
   if(described){
    if(described.operationId!==fallback.operationId||Object.entries(fallback.path).some(([key,value])=>described.path[key]!==value))throw fail('Freestyle returned an undo for a different channel. It was not sent.',{operationUncertain:true});
    return described;
@@ -205,9 +218,20 @@ export class PatternChannelOps{
  }
  sendRequest(request,scope,options){return this.send(request.operationId,request.path,request.body,scope,options);}
 
+ /** Merge fields into one channel in all its patterns. Undo sends the receipt's before-values of every copy back. */
+ updateEverywhere(patternId,channelId,channelKey,fields,label){
+  const keys=Object.keys(fields),target={operationId:EVERY_PATTERN,path:{channel_key:channelKey}},values=source=>Object.fromEntries(keys.map(key=>[key,source?.[key]??null]));
+  const holds=copies=>copies.every(({patternId:pattern,channelId:channel,channel:saved})=>{const now=this.channel(pattern,channel);return!!now&&same(values(now),values(saved));});
+  const send=async(request,scope)=>{const data=await this.sendRequest(request,scope);if(Array.isArray(data.changedPatternIds)&&!data.changedPatternIds.length)return{unchanged:true};const undo=this.undoRequest(data.undo,'update',target,scope);if(!Array.isArray(data.copies)||!Array.isArray(undo.body?.copies))throw fail('Freestyle did not list the patterns this channel changed in.',{operationUncertain:true});return{copies:data.copies,back:undo};};
+  const again=(what,state)=>async scope=>{if(!holds(state.copies))throw notApplied(`${label} was not ${what}: the channel changed elsewhere.`);Object.assign(state,await send(state.back,scope));return{channelId};};
+  return this.step({label,detail:state=>({patternId,channelId,fields:keys,patterns:state.copies.length}),
+   forward:async scope=>{if(!this.channel(patternId,channelId))throw notApplied('That channel is no longer in the saved pattern.');return send({...target,body:{channel:clone(fields)}},scope);},
+   undo:(state,scope)=>again('undone',state)(scope),redo:(state,scope)=>again('redone',state)(scope)});
+ }
  /** Merge fields into one channel (and/or move it). Undo PATCHes the before-values back. */
  update(patternId,channelId,fields,{label='Channel settings',position}={}){
   if(!id(patternId)||!id(channelId)||!record(fields))throw fail('Choose one saved channel to edit.');
+  const channelKey=position===undefined&&this.operations?.[EVERY_PATTERN]?this.savedSources(patternId)?.find(source=>source?.id===channelId)?.channelKey:null;if(id(channelKey))return this.updateEverywhere(patternId,channelId,channelKey,fields,label);
   const body={channel:clone(fields),...Number.isSafeInteger(position)?{position}:{}},keys=Object.keys(fields),target={operationId:'updatePatternChannel',path:{pattern_id:patternId,channel_id:channelId}};
   const values=source=>Object.fromEntries(keys.map(key=>[key,source?.[key]??null]));
   return this.step({label,detail:state=>({patternId,channelId,fields:keys}),

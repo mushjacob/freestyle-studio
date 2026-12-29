@@ -79,7 +79,7 @@ import {WebMidiInput,writeMidiDevicePref} from './web-midi-input.js';
 import {MidiLinkStore,MidiLearnController} from './midi-learn.js';
 import {readGeneralSettings,writeGeneralSettings,THEMES,UI_SCALE_MIN,UI_SCALE_MAX} from './general-settings.js';
 import {PlaylistCloneController,projectPlaylistCloneRead} from './playlist-clone.js';
-import {PatternChannelOps,SampleWaveformCache,patternChannelOpsSupported,channelColor,channelIcon,channelIconGlyph,CHANNEL_ICONS,randomChannelColor,freeCutGroup,sampleWaveformSvg,moveChannelPosition,patternLengthFromSteps} from './pattern-channel-ops.js';
+import {PatternChannelOps,rowsWithChannels,SampleWaveformCache,patternChannelOpsSupported,channelColor,channelIcon,channelIconGlyph,CHANNEL_ICONS,randomChannelColor,freeCutGroup,sampleWaveformSvg,moveChannelPosition,patternLengthFromSteps} from './pattern-channel-ops.js';
 import {formatTransportPosition} from './transport-position.js';
 import {PlaylistLoopRegion,loopToggleRange} from './playlist-loop.js';
 import {CloudMarkers} from './cloud-markers.js';
@@ -3675,9 +3675,10 @@ async function readChannelRack(){const scope=fileImportScope(),result=await engi
  * and the revision) instead of a whole-project read, so a channel step never
  * waits for read slots behind a slow background project read. */
 function adoptChannelReceipt(data){
- const s=engine.session,raw=s.rawProject,row=data?.pattern,revision=data?.timelineRevision;
- if(!raw||raw.id!==engine.projectId||typeof revision!=='string'||!revision||!row||typeof row.id!=='string'||!Array.isArray(row.pattern?.sources)||!Array.isArray(row.pattern?.events)||!Array.isArray(raw.patterns)||raw.patterns.filter(item=>item?.id===row.id).length!==1)return false;
- const nextRaw={...raw,timelineRevision:revision,patterns:raw.patterns.map(item=>item.id===row.id?structuredClone(row):item),placements:Array.isArray(raw.placements)?raw.placements.map(item=>item?.patternId===row.id&&item.pattern&&typeof item.pattern==='object'?{...item,pattern:structuredClone(row)}:item):raw.placements,...raw._studioApi?{_studioApi:{...raw._studioApi,etag:JSON.stringify(revision)}}:{}};
+ const s=engine.session,raw=s.rawProject,rows=data?.copies?rowsWithChannels(raw?.patterns,data.copies):data?.pattern?[data.pattern]:null,revision=data?.timelineRevision;
+ if(!raw||raw.id!==engine.projectId||typeof revision!=='string'||!revision||!rows||!Array.isArray(raw.patterns)||!rows.every(row=>{const dto=data.copies&&row?.data?.pattern?row.data:row;return typeof row?.id==='string'&&Array.isArray(dto.pattern?.sources)&&Array.isArray(dto.pattern?.events)&&raw.patterns.filter(item=>item?.id===row.id).length===1;}))return false;
+ const saved=new Map(rows.map(row=>[row.id,row]));
+ const nextRaw={...raw,timelineRevision:revision,patterns:raw.patterns.map(item=>saved.has(item.id)?structuredClone(saved.get(item.id)):item),placements:Array.isArray(raw.placements)?raw.placements.map(item=>saved.has(item?.patternId)&&item.pattern&&typeof item.pattern==='object'?{...item,pattern:structuredClone(saved.get(item.patternId))}:item):raw.placements,...raw._studioApi?{_studioApi:{...raw._studioApi,etag:JSON.stringify(revision)}}:{}};
  const state=s.rawState||{},mirror=(value,key)=>Array.isArray(value)?nextRaw[key]:value&&Array.isArray(value[key])?{...value,[key]:nextRaw[key]}:value;
  const nextState={...state,...state.patterns?{patterns:mirror(state.patterns,'patterns')}:{},...state.patternPlacements?{patternPlacements:mirror(state.patternPlacements,'placements')}:{},...Array.isArray(state.placements)?{placements:nextRaw.placements}:{},...state.project?{project:nextRaw}:{}};
  let next;try{next=normalizeCloudProject(nextRaw,nextState,{projectId:engine.projectId,trackId:s.trackId});}catch{return false;}
