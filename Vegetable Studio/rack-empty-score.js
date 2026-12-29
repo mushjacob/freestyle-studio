@@ -58,8 +58,21 @@ function flChannelTemplate(model){
  if(model.kind==='plugin'||model.kind==='sample')return{kind:model.kind,rackId:`fl:${channel}`,dawRef:{daw:'fl',channel,...name?{name}:{},...group?{group}:{}},...name?{name}:{}};
  fail('This FL channel is not an instrument or sampler channel.');
 }
+/** A sample channel with a `channelKey`: the key says it is the same channel, so nothing else has to agree but its settings. */
+function keyedTemplate(model){
+ if(model.current&&model.current.status!=='missing')fail('This channel already has a score or an ambiguous membership in this pattern.');
+ let chosen;
+ for(const member of model.memberships){
+  if(!record(member?.source)||!sourceId(member.source.id)||member.source.channelKey!==model.channelKey)fail('Reload complete, unambiguous channel memberships before adding its score.');
+  const {id,...configuration}=member.source;canonical(configuration);
+  if(chosen&&!equal(chosen,configuration))fail('Choose channel settings from the channel menu: this channel has different settings in other patterns.');
+  chosen=configuration;
+ }
+ return clone(chosen);
+}
 function template(row){
  const model=row?.model??row;
+ if(record(model)&&text(model.channelKey)&&Array.isArray(model.memberships)&&model.memberships.length)return keyedTemplate(model);
  if(!record(model)||!record(model.binding)||!Array.isArray(model.memberships))fail('This channel needs its original instrument binding before it can be used.');
  if(model.binding.kind==='fl-channel')return flChannelTemplate(model);
  if(model.current&&model.current.status!=='missing')fail('This channel already has a score or an ambiguous membership in this pattern.');

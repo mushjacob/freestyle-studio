@@ -56,7 +56,10 @@ export function liveControlAckReference(data){
  return{id:data.id,status:typeof data.status==='string'?data.status:null,data};
 }
 const commandId=()=>globalThis.crypto?.randomUUID?.()||`live-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-export const liveControlKey=message=>!message?'':message.type==='set_pattern_channel'?`channel:${message.pattern_id}:${message.channel_id}:${Object.keys(message.fields).sort()}`:message.type==='set_plugin_param'?`plugin:${message.lane_id}:${message.plugin_index}:${message.parameter_index}`:`${{set_track_gain:'gain',set_track_muted:'mute',set_track_soloed:'solo'}[message.type]}:${message.lane_id}`;
+// The engine takes a key of up to 256 characters; the names of a whole envelope are longer.
+const digest=text=>{let a=0x811c9dc5,b=0x9dc5811c;for(let index=0;index<text.length;index++){const code=text.charCodeAt(index);a=Math.imul(a^code,0x01000193);b=Math.imul(b^code,0x5bd1e995);b^=b>>>13;}return[a,b].map(part=>(part>>>0).toString(16).padStart(8,'0')).join('');};
+const bounded=key=>key.length<=200?key:`${key.slice(0,180)}~${digest(key)}`;
+export const liveControlKey=message=>!message?'':message.type==='set_pattern_channel'?bounded(`channel:${message.pattern_id}:${message.channel_id}:${Object.keys(message.fields).sort()}`):message.type==='set_plugin_param'?`plugin:${message.lane_id}:${message.plugin_index}:${message.parameter_index}`:`${{set_track_gain:'gain',set_track_muted:'mute',set_track_soloed:'solo'}[message.type]}:${message.lane_id}`;
 
 export class CloudLiveControl{
  constructor({monitor,getProjectId=()=>monitor?.projectId,intervalMs=LIVE_CONTROL_INTERVAL_MS,now=()=>globalThis.performance?.now?.()??Date.now(),setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=timer=>clearTimeout(timer)}={}){

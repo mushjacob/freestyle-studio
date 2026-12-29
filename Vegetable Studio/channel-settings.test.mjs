@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {CloudMonitor} from './cloud-monitor.js';
+import {CloudLiveControl,liveControlKey,livePatternChannelMessage} from './cloud-live-control.js';
 import {ENGINE_CONTROLS,VOLUME,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,lfoPath,liveFields,playableOptions,playbackModeItems,savedFields,knobArc,knobPoint,rangeFromTurns,rangeTurns,sampleFile,samplerField,tensionLevel,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,wavePaths,withFields,stretchTimeSteps} from './channel-settings.js';
 import {ARP_CHORDS,ARP_SCALES} from './arp-chords.js';
 
@@ -38,6 +40,16 @@ test('drawing: knobs start at the bottom, the wave keeps its loudest peak, the g
 test('a moving control is sent under flat names, and only what is heard',()=>{
  assert.deepEqual(liveFields({volume:.5,sampleRange:{offsetSec:1,durationSec:2},sampler:{env:{pitch:{amount:.2}},pan:0}}),{volume:.5,sampleRange:{offsetSec:1,durationSec:2},'sampler.env.pitch.amount':.2,'sampler.pan':0});
  assert.deepEqual(heardFields({name:'x',color:'#fff',outputLaneId:null,muted:true}),{muted:true});
+});
+test('a moving control really leaves the page: through the monitor, on the open control channel',()=>{
+ const wire=[],monitor=new CloudMonitor({audio:{}});Object.assign(monitor,{projectId:'project',peer:{connectionState:'connected'},control:{readyState:'open',send:text=>wire.push(JSON.parse(text))}});
+ const live=new CloudLiveControl({monitor,getProjectId:()=>'project'}),message=fields=>livePatternChannelMessage({patternId:'a',channelId:'kick',fields});
+ assert.equal(live.set(message({volume:.5})),'sent');assert.equal(live.set(message({'sampler.pan':-.5})),'sent');assert.equal(live.stats.dropped,0);
+ assert.deepEqual(wire.map(({type,project_id,pattern_id,channel_id,fields,key})=>({type,project_id,pattern_id,channel_id,fields,key})),[{volume:.5},{'sampler.pan':-.5}].map(fields=>({type:'set_pattern_channel',project_id:'project',pattern_id:'a',channel_id:'kick',fields,key:`channel:a:kick:${Object.keys(fields)}`})));assert.ok(wire[1].seq>wire[0].seq);assert.ok(wire.every(item=>item.id));
+});
+test('the key of a live message stays within 256 characters and still tells controls apart',()=>{
+ const envelope=target=>Object.fromEntries(Object.keys(ENGINE_CONTROLS).filter(name=>name.startsWith(`env.${target}.`)).map(name=>[`sampler.${name}`,0])),keyOf=fields=>liveControlKey(livePatternChannelMessage({patternId:'p'.repeat(128),channelId:'c'.repeat(128),fields}));
+ const keys=[envelope('volume'),envelope('pitch'),{volume:1},{'sampler.pan':0}].map(keyOf);assert.ok(keys.every(key=>key.length<=256));assert.equal(new Set(keys).size,4);assert.equal(keyOf(envelope('volume')),keys[0]);
 });
 test('a cancelled change goes back to what is saved, or to the resting value of a setting nobody saved',()=>{
  const channel={volume:.8,mute:false,cloudSource:{rootPitch:62,sampler:{pan:.3}}};

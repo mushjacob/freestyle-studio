@@ -246,7 +246,8 @@ rendering again, and saves nothing. Letting go sends the final value once more a
 **In every pattern**: a channel is one instrument, whichever pattern it plays in. When its source has a `channelKey` and the API
 has `updateChannelEverywhere`, every channel setting is saved for all patterns with that one request (one Undo step that gives
 each pattern its own earlier values back). Otherwise only the open pattern's copy changes. The live message names one copy;
-the engine applies it to all copies with the same key.
+the engine applies it to all copies with the same key. The Channel rack lists a sample channel once per key,
+whatever the copies' `rackId`, sound or range; a channel without a key is joined by those, as before.
 
 **Saved**: the PATCH replaces `sampler` as a whole, so the view always sends the complete object. An `env`, `lfo`, `arp` or
 `echo` branch is saved with all the settings the host lists; any other missing setting has its default.

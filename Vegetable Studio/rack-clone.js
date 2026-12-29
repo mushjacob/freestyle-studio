@@ -72,7 +72,8 @@ export function planChannelClone(project,channelId,{pattern:selected,uid=default
  const name=cloneName(channel.name,project.channels.map(item=>item.name));
  const order=Math.max(-1,...patternSources(owner).map(item=>Number(item.order)).filter(Number.isFinite))+1;
  // Like a newly registered Rack sample, a cloned sample row gets fresh source and rack identities.
- const nextSource={...source,id:sourceId,name,order,...(source.kind==='sample'?{rackId:`rack-clone:${uid()}`}:{})};
+ const {channelKey,...settings}=source;// the clone is a channel of its own
+ const nextSource={...settings,id:sourceId,name,order,...(source.kind==='sample'?{rackId:`rack-clone:${uid()}`}:{})};
  const steps=Array.isArray(owner.steps?.[channel.id])?copy(owner.steps[channel.id]):Array(16).fill(false);
  const notes=(Array.isArray(owner.notes?.[channel.id])?owner.notes[channel.id]:[]).filter(note=>!isStepPianoNote(note)).map(note=>{
   const next=copy(note),noteId=uid();next.id=noteId;
