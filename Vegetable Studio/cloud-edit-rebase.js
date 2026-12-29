@@ -1,6 +1,8 @@
 import {projectedSamplerId} from './fl-sampler-notes.js';
-import {isStepPianoNote} from './step-piano.js';
-import {growPatternForNotes} from './pattern-length.js';
+import {isStepPianoNote,resolvedStepPianoPattern} from './step-piano.js';
+import {growPatternForNotes,setPatternLengthBars} from './pattern-length.js';
+import {flNoteKeyId} from './fl-live-notes.js';
+import {flSourceRef} from './fl-channel-ref.js';
 import {patternLengthBeats} from './pattern-preview.js';
 
 /** Rebase local edits made while an earlier batch was in flight.
@@ -13,7 +15,8 @@ import {patternLengthBeats} from './pattern-preview.js';
  *
  * Rows are merged by id. An unchanged local row adopts its confirmed row. A
  * locally changed pattern keeps its complete local score (pattern writes replace
- * the whole score) with the confirmed channel settings; other rows keep only their locally changed fields. A local
+ * the whole score) with the confirmed channel settings, unless the confirmed one also holds somebody else's change: then
+ * only the notes and steps changed here are put onto it. Other rows keep only their locally changed fields. A local
  * change to a row Freestyle no longer has (or renamed without a known mapping)
  * cannot be merged safely and throws `edit_rebase_conflict`: it is never
  * replayed as a new creation.
@@ -34,13 +37,87 @@ function fieldMerge(local,base,confirmed){
  return out;
 }
 
-const savedSources=pattern=>{const dto=pattern?.cloudRaw?.data?.pattern?pattern.cloudRaw.data:pattern?.cloudRaw;return Array.isArray(dto?.pattern?.sources)?dto.pattern.sources:null;};
+const patternDto=pattern=>pattern?.cloudRaw?.data?.pattern?pattern.cloudRaw.data:pattern?.cloudRaw;
+const savedSources=pattern=>{const dto=patternDto(pattern);return Array.isArray(dto?.pattern?.sources)?dto.pattern.sources:null;};
+/** The sources after both sides changed them: `mine` (from `old`) keeps only what was changed in it, on top of `saved`. */
+const mergeSource=(mine,old,saved)=>same(mine,old)?clone(saved):{...fieldMerge(mine,old,saved),id:mine.id};
 /** A pattern changed here keeps its own score. The channels stored with it follow Freestyle, except for the fields changed
  * here: writing the pattern must not bring back what a channel's settings were before. */
 function mergePattern(row,before,confirmed){
+ if(!sameScore(before,confirmed))return mergeScore(row,before,confirmed);
  const out=clone(row),mine=savedSources(out),old=savedSources(before),saved=savedSources(confirmed);if(!mine||!old||!saved)return out;
  const byId=list=>new Map(list.map(source=>[String(source?.id),source])),was=byId(old),now=byId(saved);
- mine.forEach((source,index)=>{const a=was.get(String(source?.id)),b=now.get(String(source?.id));if(a&&b&&!same(a,b))mine[index]=same(source,a)?clone(b):{...fieldMerge(source,a,b),id:source.id};});
+ mine.forEach((source,index)=>{const a=was.get(String(source?.id)),b=now.get(String(source?.id));if(a&&b&&!same(a,b))mine[index]=mergeSource(source,a,b);});
+ return out;
+}
+
+/** What a note is, as FL compares it: its place and length in ticks, key, velocity in 1/127 and flags. Not its id. */
+const noteValue=(note,ppq)=>JSON.stringify([Math.round(Number(note.start??0)*ppq),Math.max(1,Math.round(Number(note.duration??.25)*ppq)),Number(note.pitch??60),Math.round(Number(note.velocity??.8)*127),!!note.muted,!!note.slide]);
+const ppqOf=pattern=>Number(patternDto(pattern)?.ppq)>0?Number(patternDto(pattern).ppq):96;
+const drawnNotes=(pattern,channel)=>(pattern.notes?.[channel]||[]).filter(note=>!isStepPianoNote(note));
+const stepValue=step=>step===true?Math.round(100/128*127):Math.round((Number(step)||0)*127);
+const channelsOf=pattern=>[...new Set([...Object.keys(pattern.steps||{}),...Object.keys(pattern.notes||{})])];
+/** Which source of `confirmed` is a source of `before`: the same id, else the only one with the same FL channel or channel
+ * key. FL Studio's bridge gives a new channel's source another id when it saves it. */
+function sourceMatcher(before,confirmed){
+ const from=savedSources(before)||[],to=savedSources(confirmed)||[],keys=[(source,dto)=>flSourceRef(source,dto)?.channel,source=>source?.channelKey];
+ return id=>{
+  if(to.some(source=>String(source?.id)===id))return id;const mine=from.find(source=>String(source?.id)===id);if(!mine)return id;
+  for(const key of keys){const value=key(mine,patternDto(before));if(value==null)continue;const hits=to.filter(source=>key(source,patternDto(confirmed))===value);if(hits.length===1&&from.filter(source=>key(source,patternDto(before))===value).length===1)return String(hits[0].id);}
+  return id;};
+}
+/** Is the saved pattern what was sent, apart from channel settings and note ids? Then nobody else's change is in it. */
+function sameScore(before,confirmed){
+ if(!patternDto(before)?.pattern||!patternDto(confirmed)?.pattern)return true;
+ const matched=sourceMatcher(before,confirmed),content=(pattern,name=id=>id)=>{const ppq=ppqOf(pattern),mapped=new Set((pattern.cloudMappedEventIds||[]).map(String)),score={};
+  for(const channel of channelsOf(pattern)){const steps=(pattern.steps?.[channel]||[]).flatMap((step,index)=>step?[[index,stepValue(step)]]:[]),notes=drawnNotes(pattern,channel).map(note=>noteValue(note,ppq)).sort();if(steps.length||notes.length)score[name(String(pattern.cloudSources?.[channel]??channel))]=[steps,notes];}
+  const sources=[...new Set([...savedSources(pattern)||[]].map(source=>name(String(source?.id))).concat(Object.values(pattern.cloudSources||{}).map(id=>name(String(id))),Object.keys(score)))].sort();
+  return{name:pattern.name,length:patternLengthBeats(pattern),swing:Number(pattern.swing)||0,score,sources,raw:(patternDto(pattern).pattern.events||[]).filter(event=>!mapped.has(String(event?.id)))};};
+ try{return same(content(resolvedStepPianoPattern(before),matched),content(resolvedStepPianoPattern(confirmed)));}catch{return false;}
+}
+
+/** The notes and steps changed here (`before` -> `row`), put one by one onto the saved pattern somebody else changed too.
+ * A note is found again by its id, by the id FL gives it, or by what it was. The same note changed on both sides, or a
+ * channel the saved pattern no longer has, throws: neither version is written over the other. */
+function mergeScore(row,before,confirmed){
+ const refuse=()=>{throw conflict(`Not saved: “${row.name||'The pattern'}” changed in Freestyle after this edit started, so it was not overwritten. Repeat the edit.`);};
+ row=resolvedStepPianoPattern(row);before=resolvedStepPianoPattern(before);
+ const rest=({steps,notes,bars,cloudRaw,cloudSources,cloudMappedEventIds,cloudStepPiano,...own})=>own,out={...fieldMerge(rest(row),rest(before),confirmed),id:confirmed.id},ppq=ppqOf(confirmed),placed=[];
+ for(const name of['steps','notes','cloudSources'])out[name]??={};
+ // Channels are found by the source they play: the page may name them differently after a save.
+ const matched=sourceMatcher(before,confirmed),sourceOf=channel=>matched(String(row.cloudSources?.[channel]??before.cloudSources?.[channel]??channel)),had=channel=>Object.hasOwn(before.cloudSources||{},channel)||Object.hasOwn(before.steps||{},channel)||Object.hasOwn(before.notes||{},channel);
+ const place=channel=>{const found=Object.keys(out.cloudSources).find(key=>String(out.cloudSources[key])===sourceOf(channel));if(found)return found;if([out.steps,out.notes].some(map=>Object.hasOwn(map,channel)))return channel;if(had(channel))refuse();if(Object.hasOwn(row.cloudSources||{},channel))out.cloudSources[channel]=clone(row.cloudSources[channel]);return channel;};
+ for(const channel of new Set([...channelsOf(before),...channelsOf(row)])){
+  const was=before.steps?.[channel]||[],now=row.steps?.[channel]||[],cells=[];
+  for(let step=0;step<Math.max(was.length,now.length);step++)if(!same(was[step]||false,now[step]||false))cells.push([step,now[step]||false]);
+  if(cells.length){const steps=out.steps[place(channel)]??=[];for(const [step,value]of cells){while(steps.length<step)steps.push(false);steps[step]=clone(value);}}
+  const old=drawnNotes(before,channel),mine=drawnNotes(row,channel),oldById=new Map(old.map(note=>[String(note.id),note])),mineById=new Map(mine.map(note=>[String(note.id),note]));
+  const changed=mine.filter(note=>oldById.has(String(note.id))&&!same(note,oldById.get(String(note.id)))),removed=old.filter(note=>!mineById.has(String(note.id))),added=mine.filter(note=>!oldById.has(String(note.id)));
+  if(!changed.length&&!removed.length&&!added.length)continue;
+  const at=place(channel),notes=out.notes[at]??=[],free=new Set(notes.filter(note=>!isStepPianoNote(note))),pairs=new Map();
+  // By id first, for every note; only then by content, so that a note alike does not take another one's place.
+  for(const note of old){const hit=[...free].find(item=>String(item.id)===String(note.id)||flNoteKeyId(item.id)===flNoteKeyId(note.id));if(hit){pairs.set(note,hit);free.delete(hit);}}
+  for(const note of old){if(pairs.has(note))continue;const value=noteValue(note,ppq),hit=[...free].find(item=>noteValue(item,ppq)===value);if(hit){pairs.set(note,hit);free.delete(hit);}}
+  const untouched=(note,hit)=>noteValue(note,ppq)===noteValue(hit,ppq);
+  const write=(hit,note,from)=>{const {id,cloudRaw}=hit;Object.assign(hit,fieldMerge(note,from,hit),{id});if(note.cloudRaw&&!same(note.cloudRaw,from.cloudRaw))hit.cloudRaw={...clone(note.cloudRaw),id:cloudRaw?.id??id};placed.push(hit);};
+  for(const note of removed){const hit=pairs.get(note);if(!hit)continue;if(!untouched(note,hit))refuse();notes.splice(notes.indexOf(hit),1);}
+  for(const note of changed){const from=oldById.get(String(note.id)),hit=pairs.get(from);if(!hit)refuse();if(untouched(note,hit))continue;if(!untouched(from,hit))refuse();write(hit,note,from);}
+  for(const note of added){
+   // With FL Studio in the room the note may already be saved through the room.
+   const known=[...free].find(item=>flNoteKeyId(item.id)===flNoteKeyId(note.id))??[...free].find(item=>untouched(note,item));
+   if(known){free.delete(known);if(!untouched(note,known))write(known,note,{});continue;}
+   const drawn=clone(note);notes.push(drawn);placed.push(drawn);
+  }
+ }
+ for(const channel of Object.keys(before.cloudSources||{}))if(!Object.hasOwn(row.cloudSources||{},channel)){const at=Object.keys(out.cloudSources).find(key=>String(out.cloudSources[key])===sourceOf(channel));if(at)for(const map of[out.cloudSources,out.steps,out.notes])delete map[at];}
+ const dto=patternDto(out),mine=savedSources(row)||[],old=savedSources(before)||[],find=(list,id)=>list.findIndex(source=>String(source?.id)===id);
+ if(Array.isArray(dto?.pattern?.sources)){
+  const sources=dto.pattern.sources;
+  for(const source of old){const id=String(source?.id),index=find(sources,matched(id)),own=mine[find(mine,id)];if(index<0)continue;if(!own)sources.splice(index,1);else sources[index]={...mergeSource(own,source,sources[index]),id:sources[index].id};}
+  for(const source of mine)if(find(old,String(source?.id))<0&&find(sources,String(source?.id))<0)sources.push(clone(source));
+ }
+ // Set by hand: the length chosen here. Grown by a note: at least that long.
+ const from=patternLengthBeats(before),to=patternLengthBeats(row);if(to<from||to>patternLengthBeats(out)&&to!==from)setPatternLengthBars(out,to/4);growPatternForNotes(out,placed);
  return out;
 }
 
@@ -212,6 +289,17 @@ export function rebaseRackStepEdit(base,next,fresh){
  return rebased;
 }
 
+/** Nothing but notes and steps changed (a note may have made its pattern longer): such an edit can be put onto a pattern
+ * somebody else changed too, note by note (see `mergeScore`). Not in a project linked to FL Studio: the room carries its
+ * notes as well, and `rebaseProjectedSamplerEdit` knows which of them may be sent again. */
+export function isScoreEdit(base,next){
+ const other=({patterns,selectedPattern,cloud,...rest})=>rest;
+ if(!object(base)||!object(next)||!Array.isArray(base.patterns)||!Array.isArray(next.patterns)||base.patterns.length!==next.patterns.length||!same(other(base),other(next)))return false;
+ if([base,next].some(project=>project.cloud?.rawProject?.dawView?.daw==='fl'))return false;
+ const header=({steps,notes,bars,cloudStepPiano,...rest})=>{const out=clone(rest),dto=patternDto(out);if(dto)for(const key of['bars','lengthTicks','length_ticks'])delete dto[key];return out;};
+ return base.patterns.every((before,index)=>{const after=next.patterns[index];return same(before,after)||patternDto(before)?.pattern&&patternLengthBeats(after)>=patternLengthBeats(before)&&same(header(before),header(after));});
+}
+
 /** Edits queued behind a batch, on top of what that batch saved. Step cells are put onto the saved patterns one by one, so
  * a step someone else added meanwhile stays; any other edit writes its whole pattern (see `rebaseLocalEdits`). */
 export function rebaseQueuedEdits(local,base,saved,ids={}){
@@ -219,10 +307,10 @@ export function rebaseQueuedEdits(local,base,saved,ids={}){
  if(!same(local.selectedPattern,base.selectedPattern))steps.selectedPattern=clone(local.selectedPattern);return steps;
 }
 /** Edits made while the project changed in Freestyle (`base` and `saved` are both saved projects). What they touch must be
- * unchanged there, apart from channel settings; step cells and a single sampler note go onto the new project one by one.
+ * unchanged there, apart from channel settings; step cells and notes go onto the new project one by one.
  * Anything else would write an old pattern over somebody's newer one: it throws. */
 export function rebaseOntoSaved(local,base,saved){
  const targets=editTargetsUnchanged(base,local,saved);if(targets.ok)return rebaseLocalEdits(local,base,saved);
- const next=rebaseProjectedSamplerEdit(base,local,saved)||rebaseRackStepEdit(base,local,saved);
+ const next=rebaseProjectedSamplerEdit(base,local,saved)||rebaseRackStepEdit(base,local,saved)||(isScoreEdit(base,local)?rebaseLocalEdits(local,base,saved):null);
  if(!next)throw conflict(`Not saved: ${targets.label} changed in Freestyle after this edit started, so it was not overwritten. Repeat the edit.`);return next;
 }
