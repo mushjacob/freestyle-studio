@@ -90,7 +90,15 @@ function mergeScore(row,before,confirmed){
  for(const channel of new Set([...channelsOf(before),...channelsOf(row)])){
   const was=before.steps?.[channel]||[],now=row.steps?.[channel]||[],cells=[];
   for(let step=0;step<Math.max(was.length,now.length);step++)if(!same(was[step]||false,now[step]||false))cells.push([step,now[step]||false]);
-  if(cells.length){const steps=out.steps[place(channel)]??=[];for(const [step,value]of cells){while(steps.length<step)steps.push(false);steps[step]=clone(value);}}
+  if(cells.length){
+   const at=place(channel),steps=out.steps[at]??=[],drawn=new Set(drawnNotes(before,channel).map(note=>flNoteKeyId(note.id)));
+   // A saved step that got another id is read back as a note of the same place, length and key: it is still that step.
+   const asNote=(step,value)=>{const like=noteValue({start:step/4,velocity:typeof value==='number'?value:100/128},ppq);return drawnNotes(out,at).find(note=>!drawn.has(flNoteKeyId(note.id))&&noteValue(note,ppq)===like);};
+   for(const [step,value]of cells){
+    if(!steps[step]){const old=was[step]&&asNote(step,was[step]);if(old)out.notes[at].splice(out.notes[at].indexOf(old),1);else if(value&&asNote(step,value))continue;}
+    while(steps.length<step)steps.push(false);steps[step]=clone(value);
+   }
+  }
   const old=drawnNotes(before,channel),mine=drawnNotes(row,channel),oldById=new Map(old.map(note=>[String(note.id),note])),mineById=new Map(mine.map(note=>[String(note.id),note]));
   const changed=mine.filter(note=>oldById.has(String(note.id))&&!same(note,oldById.get(String(note.id)))),removed=old.filter(note=>!mineById.has(String(note.id))),added=mine.filter(note=>!oldById.has(String(note.id)));
   if(!changed.length&&!removed.length&&!added.length)continue;

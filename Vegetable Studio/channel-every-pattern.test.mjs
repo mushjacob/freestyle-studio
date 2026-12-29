@@ -188,3 +188,23 @@ test('a later save time alone never locks Undo when the project is read again; a
  history.observe(project(.8,'2026-01-01T00:00:05Z'));assert.equal(history.blocked,null);assert.equal(history.entries.length,1);assert.equal(history.drifted(project(.8,'2026-01-01T00:00:09Z')),false);
  assert.equal(history.drifted(project(.3,'2026-01-01T00:00:09Z')),true);history.observe(project(.3,'2026-01-01T00:00:09Z'));assert.match(String(history.blocked),/changed outside/);
 });
+
+test('an instrument step that FL Studio saved under another id is still that step: switched off it stays off, and it is never doubled',()=>{
+ const make=(ids,more=[])=>normalizeCloudProject({id:'project',name:'P',bpm:120,timelineRevision:'r1',lanes:[{id:'lane',kind:'instrument',name:'Piano'}],placements:[],patterns:[{id:'a',name:'a',ppq:96,bars:1,lengthTicks:384,pattern:{version:1,sources:[{id:'piano',kind:'plugin',laneId:'lane',name:'Piano',volume:1,order:0}],events:[...ids.map(([id,tick,velocity=.8])=>({id:id??`vegetable-step:piano:${tick}`,type:'midi',sourceId:'piano',startTick:tick,durationTick:24,note:60,velocity})),...more]}}]},{},{projectId:'project',trackId:null});
+ const base=make([[null,0],[null,48]]),events=(saved,change)=>{const local=structuredClone(base);change(local.patterns[0].steps.piano);const out=rebaseLocalEdits(local,base,saved);return serializeCloudPattern(out.patterns[0],out).pattern.events.map(event=>[event.startTick,event.velocity]).sort((a,b)=>a[0]-b[0]);};
+ assert.equal(base.patterns[0].steps.piano[2],.8);
+ for(const saved of[make([['x1',0],['x2',48]]),make([['x1',0],['x2',48],['theirs',96]]),make([[null,0],[null,48],['theirs',96]])]){
+  const theirs=saved.patterns[0].notes.piano.some(note=>note.id==='theirs')?[[96,.8]]:[];
+  assert.deepEqual(events(saved,steps=>{steps[2]=false;}),[[0,.8],...theirs]);
+  assert.deepEqual(events(saved,steps=>{steps[2]=.5;}),[[0,.8],[48,.5],...theirs]);
+ }
+ assert.deepEqual(events(make([['x1',0],['x2',48],['x3',72]]),steps=>{steps[3]=.8;}),[[0,.8],[48,.8],[72,.8]]);
+});
+test('recorded notes wait until an edit is possible and are added once; only leaving their project gives them up',async()=>{
+ const {addTakeWhenPossible}=await import('./recorded-take.js'),run=({busy=0,refuse=0,leaveAt=Infinity}={})=>{
+  const queue=[],seen={added:0,asked:0,gone:0,looks:0};addTakeWhenPossible(()=>{seen.asked++;if(refuse-->0)return false;seen.added++;return true;},{blocked:()=>busy-->0,sameProject:()=>seen.looks++<leaveAt,gone:()=>seen.gone++,later:fn=>queue.push(fn)});
+  for(let i=0;i<500&&queue.length;i++)queue.shift()();return{...seen,left:queue.length};};
+ assert.deepEqual(run(),{added:1,asked:1,gone:0,looks:1,left:0},'at once when nothing is in the way');
+ const held=run({busy:80});assert.equal(held.added,1);assert.equal(held.asked,1,'no refused edit, so nothing is shown while a knob is held');
+ assert.equal(run({refuse:3}).added,1);const left=run({busy:80,leaveAt:20});assert.equal(left.added,0);assert.equal(left.gone,1);assert.equal(left.left,0);
+});

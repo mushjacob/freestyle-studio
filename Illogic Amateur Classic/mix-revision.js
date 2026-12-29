@@ -175,7 +175,7 @@ export class MixRevisionTracker{
   Object.assign(this,{client,onExternalChange,onChange,onMix,waitMs:Math.max(0,Math.min(MIX_WAIT_MAX_MS,Math.floor(waitMs))),maxInFlight:Math.max(1,Math.min(MIX_MAX_WAITS_IN_FLIGHT,maxInFlight)),backoffMs,maxBackoffMs,ownTtlMs,abortGraceMs,setTimer,clearTimer,now,random,page});
   this.projectId=null;this.revision=null;this.mix=null;this.supported=null;this.generation=0;this.inFlight=0;this.maxObservedInFlight=0;this.failures=0;this.running=false;this.lastError=null;
   this.own=new Map();this.timers=new Set();this.controllers=new Set();this.stats={waits:0,notModified:0,changes:0,external:0,errors:0};
-  this.resting=null;this.refused=false;
+  this.resting=null;
   page?.addEventListener?.('visibilitychange',()=>{if(!page.hidden)this.wake();});page?.defaultView?.addEventListener?.('online',()=>this.wake());
  }
  get ifMatch(){return mixEtag(this.revision);}
@@ -194,7 +194,6 @@ export class MixRevisionTracker{
  });}
  /** The tab is shown again, the network is back or the project was opened again: go on now. */
  wake(){
-  if(this.refused&&this.projectId){this.refused=false;this.run();return;}
   if(this.resting&&this.now()>=this.resting.notBefore)this.resting.end();
  }
  /** Start (or keep) the single long-poll loop for a project. */
@@ -210,7 +209,7 @@ export class MixRevisionTracker{
  /** Stop the loop and forget the project (project change, disconnect). */
  stop(){
   this.generation++;this.running=false;for(const controller of this.controllers)try{controller.abort();}catch{}this.controllers.clear();
-  for(const handle of this.timers)this.clearTimer(handle);this.timers.clear();this.resting=null;this.refused=false;
+  for(const handle of this.timers)this.clearTimer(handle);this.timers.clear();this.resting=null;
   const had=!!this.mix;this.projectId=null;this.revision=null;this.mix=null;this.supported=null;this.failures=0;this.own.clear();this.notify();if(had)this.mixChanged();
  }
  /** Remember a value this client sent (realtime or REST) for one control. */
@@ -334,10 +333,9 @@ export class MixRevisionTracker{
     if(generation!==this.generation||error?.name==='AbortError')return;
     this.stats.errors++;this.lastError={code:error?.code??null,status:error?.status??null,message:String(error?.message||error).slice(0,200)};this.notify();
     if(error?.status===409&&error?.code==='engine_update_required'){this.supported=false;this.notify();return;}
-    // Asking again does not bring a sign-in back: `wake()` tries once more.
-    if([401,403].includes(error?.status)){this.refused=true;return;}
     if([400,404].includes(error?.status))return;
-    this.failures++;delay=Math.min(this.maxBackoffMs,Math.round(this.backoffMs*2**Math.min(10,this.failures-1)*(1+this.random()*.5)));notBefore=this.now()+this.backoffMs;
+    // Asking again does not bring a sign-in back: once a minute is enough to notice that it is.
+    this.failures=[401,403].includes(error?.status)?11:this.failures+1;delay=Math.min(this.maxBackoffMs,Math.round(this.backoffMs*2**Math.min(10,this.failures-1)*(1+this.random()*.5)));notBefore=this.now()+this.backoffMs;
     const retryAfter=Number(error?.retryAfter)*1000;if(error?.status===429&&Number.isFinite(retryAfter)&&retryAfter>0){delay=Math.max(delay,retryAfter);notBefore=this.now()+retryAfter;}
    }
   }

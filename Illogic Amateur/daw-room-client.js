@@ -177,7 +177,7 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
   if(error.code==='editor_required')state.role='viewer';
   emit(errorListeners,{code:error.code,message:error.message,key,id:m.id??null,reverted});
  }
- let quickTries=2;
+ let quickTries=2,quickProject=null;
  function scheduleReconnect(first){
   if(reconnectTimer!==null||holds<=0)return;
   let wait=backoff;if(first!==undefined){wait=first;backoff=RECONNECT_MIN_MS;}else backoff=Math.min(RECONNECT_MAX_MS,backoff*2);
@@ -204,6 +204,7 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
    const projectId=String(getProjectId()||'');
    if(state.joined&&state.projectId===projectId)return Promise.resolve({peerId:state.peerId,role:state.role,peers:state.peers.slice(),iceServers:state.iceServers,iceExpiresAt:state.iceExpiresAt,code:state.code});
    if(state.projectId&&state.projectId!==projectId)close();
+   if(quickProject!==projectId){quickProject=projectId;quickTries=2;}
    // A socket that closes before welcome (a used ticket after a browser-side retry, a network blip) is tried again
    // with a fresh ticket twice (1 s, 2 s), but only once per outage: a view that asks again and again gets one attempt each
    // time. Anything else (a refused POST, a missing ticket, an error frame) rejects at once.

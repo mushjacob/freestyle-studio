@@ -114,6 +114,7 @@ import {collectPatternPreviewEvents,patternPreviewSvg,patternLengthBeats} from '
 import {setPatternLengthBars,growPatternForNotes} from './pattern-length.js';
 import {BAR,GAP,LINKED_STEPS,MAX_STEPS,PITCH,fitRow,gridColumns,gridView,keepFarSteps,lengthAfter} from './rack-grid.js';
 import {NoteRecorder,pruneScoreLog,scoreLogToNotes} from './note-recorder.js';
+import {addTakeWhenPossible} from './recorded-take.js';
 import {computePlaylistGesture} from './playlist-edits.js';
 import {trimPlaylistClipStart,playlistTrimEdge} from './playlist-trim.js';
 import {slipPlaylistClipContents} from './playlist-slip.js';
@@ -4322,9 +4323,18 @@ function keepRecordedNotes(taken,attempt){
   clientLog('note-take-again',{attempt:attempt+1,notes:taken.notes.length});if(!commitRecordedNotes({...taken,patternId:p?.id||taken.patternId},attempt+1))toast('The recorded notes could not be saved. Please record them again.');
  }).catch(error=>{clientLog('note-take-again-failed',{message:String(error?.message||error).slice(0,160)});toast('The recorded notes could not be saved. Please record them again.');});
 }
+/** What makes edit() refuse. Asked before a take is added, so that waiting shows nothing. */
+function editsBlocked(){return workspaceBusy()||rackClipboardBusy||!!rackGraph?.writing&&!rackGraphLocalCommit||rangeBusy()||sliceBusy()||!!cloudLibrary?.writeBusy||!!engine.editBlocked||!engine.ready||staleProject()&&!!queuedProject;}
+/** False when there is nothing to add or no place for it; true when the take is added or waits for edits to be possible. */
 function commitRecordedNotes(taken,attempt=0){
- if(!taken?.notes.length)return false;const p=project.patterns.find(x=>x.id===taken.patternId),id=taken.channelId;
- if(!p||!project.channels.some(c=>c.id===id)){toast('The recorded notes could not be placed: their pattern or channel no longer exists.');return false;}
+ if(!taken?.notes.length)return false;const projectId=engine.projectId,named=project.patterns.find(x=>x.id===taken.patternId)?.name;let added;
+ addTakeWhenPossible(()=>{const same=project.patterns.filter(x=>x.name===named),p=project.patterns.find(x=>x.id===taken.patternId)||(same.length===1?same[0]:null);return added=addRecordedNotes({...taken,patternId:p?.id||taken.patternId},attempt);},{blocked:editsBlocked,sameProject:()=>engine.projectId===projectId,gone:()=>toast('The recorded notes could not be saved: their project was closed first.')});
+ return added!==null;
+}
+/** True: added. False: the edit was refused. Null: the pattern or channel is gone. */
+function addRecordedNotes(taken,attempt){
+ const p=project.patterns.find(x=>x.id===taken.patternId),id=taken.channelId;
+ if(!p||!project.channels.some(c=>c.id===id)){toast('The recorded notes could not be placed: their pattern or channel no longer exists.');return null;}
  const existing=p.notes[id]||[],added=taken.notes.map(n=>({id:uid(),...n})),ok=edit(()=>{p.notes[id]=[...existing,...added];growPatternForNotes(p,p.notes[id]);});
  if(ok!==false){keepRecordedNotes({...taken,patternName:p.name},attempt);toast(`Recorded ${countLabel(added.length,'note')} into ${p.name}.`);}return ok!==false;
 }
