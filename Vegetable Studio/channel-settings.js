@@ -204,8 +204,6 @@ export function sampleFile(source,name=''){const text=String(source?.filename||s
 export function withFields(source,fields){const out={...source};for(const[key,value]of Object.entries(fields||{}))out[key]=value&&typeof value==='object'&&!Array.isArray(value)&&key!=='sampleRange'?withFields(source?.[key],value):value;return out;}
 /** One change as flat names for the live message, {'sampler.env.volume.attackSec':.2}, and what is saved under those names. */
 export function liveFields(fields,path=''){const out={};for(const[key,value]of Object.entries(fields||{})){const name=path?`${path}.${key}`:key;if(value&&typeof value==='object'&&!Array.isArray(value)&&key!=='sampleRange')Object.assign(out,liveFields(value,name));else out[name]=value;}return out;}
-/** What is saved under those names, to go back to after a cancelled or refused change. */
-export function savedFields(channel,names){const source=channel?.cloudSource,own={volume:channel?.volume,muted:channel?.mute===true};return Object.fromEntries(names.map(name=>[name,name in own?own[name]:name.startsWith('sampler.')?samplerValue(source,name.slice(8)):source?.[name]??null]));}
 /** Changes that are heard; a name, a colour or a mixer track is only saved. */
 export const heardFields=fields=>Object.fromEntries(Object.entries(liveFields(fields)).filter(([name])=>!['name','color','outputLaneId'].includes(name)));
 /** A changed envelope, LFO, arpeggio or echo is saved with all its settings, so nobody has to know what an unsaved one means. */

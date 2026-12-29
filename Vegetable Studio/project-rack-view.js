@@ -39,11 +39,11 @@ function bindingFor(source,fl=null){
  if(fl&&(source.kind==='sample'||source.kind==='plugin'))return{binding:{kind:'fl-channel',channel:fl.channel},missing:[]};
  if(source.kind==='plugin'){
   // The public PatternChannel names a plug-in channel by its instrument lane alone (laneId);
-  // instrumentType is an older optional field and only refines the binding when it is present.
+  // instrumentType is an older optional field and only refines the binding when it says something ('' does not).
   const missing=[];if(!durable(source.laneId))missing.push('laneId');
-  if(own(source,'instrumentType')&&source.instrumentType!=null&&(typeof source.instrumentType!=='string'||!source.instrumentType.trim()))missing.push('instrumentType');
+  if(source.instrumentType!=null&&source.instrumentType!==''&&(typeof source.instrumentType!=='string'||!source.instrumentType.trim()))missing.push('instrumentType');
   if(missing.length)return{binding:null,missing};
-  const binding={kind:'plugin',laneId:source.laneId,...(typeof source.instrumentType==='string'?{instrumentType:source.instrumentType}:{})};
+  const binding={kind:'plugin',laneId:source.laneId,...(source.instrumentType?{instrumentType:source.instrumentType}:{})};
   // Extra explicit plugin identities are compared conservatively. This does not
   // infer dispatch semantics or a new server contract for those optional fields.
   for(const field of extraPluginIdentity)if(own(source,field))binding[field]=clone(source[field]);
@@ -101,22 +101,31 @@ export function projectRackView(project){
  complete(project.patterns);
  const patterns=project.patterns.map(canonicalPattern),patternIds=patterns.map(pattern=>pattern.patternId);
  if(new Set(patternIds).size!==patternIds.length)throw error('The rack contains duplicate canonical pattern identities.','rack_membership_ambiguous');
- const currentPatternId=patternIds.includes(project.selectedPattern)?project.selectedPattern:null,groups=new Map(),diagnostics=[],rowKeys=new Map(),memberKeys=new Map();
+ const currentPatternId=patternIds.includes(project.selectedPattern)?project.selectedPattern:null,groups=new Map(),keyed=new Map(),diagnostics=[],rowKeys=new Map(),memberKeys=new Map();
  function rowFor(groupKey,kind,binding){
   let row=groups.get(groupKey);if(row)return row;
   const rowId=boundedId('project-rack',[projectId,groupKey]);if(rowKeys.has(rowId)&&rowKeys.get(rowId)!==groupKey)throw error('Rack row identity collision; no bindings were merged.','rack_row_id_collision');rowKeys.set(rowId,groupKey);
-  row={id:rowId,projectId,kind,binding:clone(binding),memberships:[],diagnostics:[],lane:null,fl:null};groups.set(groupKey,row);return row;
+  row={id:rowId,projectId,kind,binding:clone(binding),memberships:[],diagnostics:[],lane:null,fl:null,channelKey:null};groups.set(groupKey,row);return row;
+ }
+ /** The row of one source. Sample sources with one `channelKey` are one channel, whatever else differs, and two keys are
+  * two channels. The row keeps the id of its first source's binding, so it stays the same when the key arrives. */
+ function rowOf(source,fl,binding,patternId,claimed){
+  const groupKey=key(binding?['binding',binding]:['independent-source',patternId,String(source.id)]),shared=!fl&&source.kind==='sample'&&id(source.channelKey)&&!claimed.has(source.channelKey)?source.channelKey:null;
+  if(!shared)return rowFor(groupKey,source.kind,binding);
+  claimed.add(shared);let row=keyed.get(shared);if(row)return row;
+  const taken=groups.get(groupKey);row=rowFor(taken&&(taken.channelKey||taken.memberships.some(member=>member.patternId===patternId))?key(['channel',shared]):groupKey,source.kind,binding);row.channelKey=shared;keyed.set(shared,row);return row;
  }
  for(const {entry,dto,patternId}of patterns){
+  const claimed=new Set();
   for(const source of dto.pattern.sources){
-   const fl=flSourceRef(source,dto),{binding,missing}=bindingFor(source,fl),groupKey=key(binding?['binding',binding]:['independent-source',patternId,String(source.id)]),row=rowFor(groupKey,source.kind,binding);
+   const fl=flSourceRef(source,dto),{binding,missing}=bindingFor(source,fl),row=rowOf(source,fl,binding,patternId,claimed);
    if(row.memberships.some(member=>member.patternId===patternId))throw error('A pattern has more than one source for the same explicit rack binding.','rack_membership_ambiguous');
    const membershipKey=key([projectId,patternId,String(source.id)]),membershipId=boundedId('rack-membership',membershipKey);
    if(memberKeys.has(membershipId)&&memberKeys.get(membershipId)!==membershipKey)throw error('Rack membership identity collision.','rack_row_id_collision');memberKeys.set(membershipId,membershipKey);
    const member={id:membershipId,projectId,patternId,sourceId:source.id,channelId:channelFor(project,entry,patternId,source.id),source:clone(source),events:clone(dto.pattern.events.filter(event=>event.sourceId!=null&&String(event.sourceId)===String(source.id))),overrides:overrides(source)};
    row.memberships.push(member);
    if(fl){row.fl=row.fl||{channel:fl.channel,name:null,group:null};if(fl.name&&!row.fl.name)row.fl.name=fl.name;if(fl.group&&!row.fl.group)row.fl.group=fl.group;}
-   if(!binding)addDiagnostic(row,diagnostics,'rack_binding_incomplete',{rowId:row.id,patternId,sourceId:source.id,missing});
+   if(!binding&&!row.channelKey)addDiagnostic(row,diagnostics,'rack_binding_incomplete',{rowId:row.id,patternId,sourceId:source.id,missing});
    if(member.channelId===null)addDiagnostic(row,diagnostics,'rack_ui_binding_missing',{rowId:row.id,patternId,sourceId:source.id});
   }
  }
@@ -172,7 +181,7 @@ export function projectRackView(project){
   if(row.orders.length>1)addDiagnostic(row,diagnostics,'rack_orders_differ',{rowId:row.id,orders:row.orders.slice()});
   row.overrideDifferences=overrideFields.filter(field=>new Set(row.memberships.map(member=>key([own(member.source,field),member.source[field]]))).size>1);
   if(row.overrideDifferences.length)addDiagnostic(row,diagnostics,'rack_pattern_overrides_differ',{rowId:row.id,fields:row.overrideDifferences.slice()});
-  const handle=row.binding?.kind==='sample'?key(['sample',row.binding.rackId]):row.binding?.kind==='plugin'?key(['plugin',row.binding.laneId]):null;
+  const handle=row.binding?.kind==='sample'&&!row.channelKey?key(['sample',row.binding.rackId]):row.binding?.kind==='plugin'?key(['plugin',row.binding.laneId]):null;
   if(handle){if(!sameHandle.has(handle))sameHandle.set(handle,[]);sameHandle.get(handle).push(row);}
  }
  for(const conflicting of sameHandle.values())if(conflicting.length>1){const code=conflicting[0].kind==='sample'?'rack_sample_binding_conflict':'rack_plugin_binding_conflict',rowIds=conflicting.map(row=>row.id).sort(compare);for(const row of conflicting)addDiagnostic(row,diagnostics,code,{rowId:row.id,rowIds});}

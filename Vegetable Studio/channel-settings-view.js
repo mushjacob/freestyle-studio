@@ -5,7 +5,7 @@
  * at a time, the newest value of a control replacing an unsent older one. Until it is saved a change is laid over the saved
  * channel (`pending`). A cancelled or refused change sends the saved value back to the engine. `sync()` repaints from the
  * project, so edits made elsewhere (rack, menu, undo, another editor) show up here. */
-import {stretchTimeSteps,BEAT_STEPS,ENGINE_CONTROLS,NEEDS_ENGINE,MAX_RELEASE_SEC,STEP_LABELS,VOLUME,beatSeconds,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,knobArc,knobPoint,lfoPath,pitchText,playableOptions,playbackModeItems,rangeFromTurns,rangeTurns,releaseApplies,rootNoteName,sampleFile,samplerFieldsOf,samplerValue,savedFields,secondsText,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
+import {stretchTimeSteps,BEAT_STEPS,ENGINE_CONTROLS,NEEDS_ENGINE,MAX_RELEASE_SEC,STEP_LABELS,VOLUME,beatSeconds,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,knobArc,knobPoint,lfoPath,pitchText,playableOptions,playbackModeItems,rangeFromTurns,rangeTurns,releaseApplies,rootNoteName,sampleFile,samplerFieldsOf,samplerValue,secondsText,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
 import {GRAPH,KEYS,WAVE,esc,icon,keyAt,keyLeft,keyboardSvg,keyboardWidth,windowHtml} from './channel-settings-pages.js';
 
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
@@ -122,8 +122,9 @@ export class ChannelSettingsView{
  }
  /** Lets the engine play a change now. False when it is heard only after it is saved. */
  send(fields,last=false){const channel=this.deps.getChannel(this.channelId),heard=heardFields(fields);return!!channel&&!!Object.keys(heard).length&&this.deps.live?.(channel,heard,{last})===true;}
- /** The engine goes back to what these settings are without this change. */
- takeBack(change,others){const channel=this.deps.getChannel(change.channelId);if(!channel||!change.heard)return;const own=change.channelId===this.channelId?this.overlaid(others):channel,names=Object.keys(heardFields(change.fields));if(names.length)this.deps.live?.(channel,savedFields(own,names),{last:true});}
+ /** The engine drops these values: every copy of the channel plays its own saved ones again, or those of a change that is
+  * still on its way. */
+ takeBack(change,others){const channel=this.deps.getChannel(change.channelId);if(!channel||!change.heard)return;const kept=Object.assign({},...others.filter(other=>other?.heard&&other.channelId===change.channelId).map(other=>heardFields(other.fields))),names=Object.keys(heardFields(change.fields));if(names.length)this.deps.live?.(channel,Object.fromEntries(names.map(name=>[name,name in kept?kept[name]:null])),{last:true});}
  save(pairs,label){
   const fields=this.fields(pairs);if(!fields){this.status('That value cannot be saved.');this.paint();return;}
   if(!this.editable()){this.status('Save this pattern in Freestyle before changing its channels.');this.paint();return;}
@@ -142,9 +143,10 @@ export class ChannelSettingsView{
    this.sending=null;if(saved===false)this.takeBack(change,[...this.pending.values(),this.gesture]);this.paint();
   }
  }
- /** A moving control: shown and heard now, saved by `finishGesture`. */
- preview(pairs){
-  const gesture=this.gesture;if(!gesture)return;const fields=this.fields(pairs);if(!fields)return;Object.assign(gesture,{pairs,fields});gesture.heard=this.send(fields)||gesture.heard;this.paint();
+ /** A moving control: shown and heard now, saved by `finishGesture`, with every setting turned on the way (Shift moves both
+  * loop markers until it is released). */
+ preview(moved){
+  const gesture=this.gesture;if(!gesture)return;const pairs=[...new Map([...gesture.pairs??[],...moved])],fields=this.fields(pairs);if(!fields)return;Object.assign(gesture,{pairs,fields});gesture.heard=this.send(fields)||gesture.heard;this.paint();
  }
  finishGesture(){const gesture=this.gesture;this.gesture=null;if(gesture?.pairs)this.save(gesture.pairs,gesture.label);else this.paint();}
  cancelGesture(){const gesture=this.gesture;this.gesture=null;if(gesture?.fields)this.takeBack(gesture,[this.sending,...this.pending.values()]);this.paint();}

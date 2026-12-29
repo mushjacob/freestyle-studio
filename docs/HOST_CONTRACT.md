@@ -228,11 +228,12 @@ one `sampler` object on the pattern source, and each of its settings works as so
 capabilities.channelSampler = {
   fields: ['pan', 'pitch', 'loop.start', 'env.volume.attackSec', …], // what the engine plays; the rest is shown greyed out
   options: {'stretch.mode': ['resample']},                           // optional: the menu entries it plays, per setting
-  live: true                                                         // it takes `set_pattern_channel` (below)
+  live: true,                                                        // it takes `set_pattern_channel` (below)
+  takesBack: true                                                    // ... and `null` in it
 }
 ```
 
-**While a control moves**, with `live: true`, the view sends on the project's control channel at most every 33 ms per control:
+**While a control moves**, with `live: true` and `takesBack: true`, the view sends on the project's control channel at most every 33 ms per control:
 
 ```json
 {"type":"set_pattern_channel","pattern_id":"…","channel_id":"…","fields":{"sampler.env.volume.attackSec":0.28},"id":"…","key":"…"}
@@ -241,7 +242,17 @@ capabilities.channelSampler = {
 `fields` has flat names: `volume`, `muted`, `rootPitch`, `sampleRange`, `samplePlaybackMode`, `sampleReleaseTauSec`,
 `cutGroup` and `sampler.<setting>`. The engine applies them at once to that channel, sounding voices included, without
 rendering again, and saves nothing. Letting go sends the final value once more and then saves it with the channel PATCH
-(one Undo step). After Escape or a refused save the view sends the saved values back the same way.
+(one Undo step). After Escape or a refused save the view sends `null` for those fields: every copy of the channel drops the
+live value and plays its own saved one again (copies saved before `channelKey` can differ). Without `takesBack` nothing is
+sent live, and a change is heard once it is saved.
+
+**In every pattern**: a channel is one instrument, whichever pattern it plays in. When its source has a `channelKey` and the API
+has `updateChannelEverywhere`, every channel setting is saved for all patterns with that one request (one Undo step that gives
+each pattern its own earlier values back). Otherwise, also when the server answers that it does not know
+the route (405, or 404 for a channel that is there), only the open pattern's copy changes. The Channel rack's volume, mute, solo
+and Replace are saved the same way. The live message names one copy;
+the engine applies it to all copies with the same key. The Channel rack lists a sample channel once per key,
+whatever the copies' `rackId`, sound or range; a channel without a key is joined by those, as before.
 
 **Saved**: the PATCH replaces `sampler` as a whole, so the view always sends the complete object. An `env`, `lfo`, `arp` or
 `echo` branch is saved with all the settings the host lists; any other missing setting has its default.

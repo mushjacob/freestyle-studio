@@ -323,7 +323,7 @@ export class CloudMonitor extends EventTarget {
   }
   sendControl(message) {
     if(this.peer?.connectionState!=='connected'||this.control?.readyState!=='open')throw new Error('Connect the Freestyle cloud audio monitor before sending live controls.');
-    const allowed=new Set(['set_track_gain','set_track_muted','set_track_soloed','set_plugin_param','set_mix_state','transport_play','transport_pause','transport_seek','transport_seek_and_play','pattern_preview_start','pattern_preview_stop',...LIVE_PERFORMANCE_MESSAGES]);
+    const allowed=new Set(['set_track_gain','set_track_muted','set_track_soloed','set_plugin_param','set_pattern_channel','set_mix_state','transport_play','transport_pause','transport_seek','transport_seek_and_play','pattern_preview_start','pattern_preview_stop',...LIVE_PERFORMANCE_MESSAGES]);
     if(!message||!allowed.has(message.type))throw new Error('This live control type has no verified Freestyle data-channel contract.');
     // Issue #9 (Realtime → Instrument notes and pad samples): these carry project_id but no key or seq; every one is played.
     if(LIVE_PERFORMANCE_MESSAGES.has(message.type)){const payload={...message,project_id:this.projectId};this.control.send(JSON.stringify(payload));return {sent:true,seq:null,payload};}

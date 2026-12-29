@@ -56,7 +56,10 @@ export function liveControlAckReference(data){
  return{id:data.id,status:typeof data.status==='string'?data.status:null,data};
 }
 const commandId=()=>globalThis.crypto?.randomUUID?.()||`live-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-export const liveControlKey=message=>!message?'':message.type==='set_pattern_channel'?`channel:${message.pattern_id}:${message.channel_id}:${Object.keys(message.fields).sort()}`:message.type==='set_plugin_param'?`plugin:${message.lane_id}:${message.plugin_index}:${message.parameter_index}`:`${{set_track_gain:'gain',set_track_muted:'mute',set_track_soloed:'solo'}[message.type]}:${message.lane_id}`;
+// The engine takes a key of up to 256 characters; the names of a whole envelope are longer.
+const digest=text=>{let a=0x811c9dc5,b=0x9dc5811c;for(let index=0;index<text.length;index++){const code=text.charCodeAt(index);a=Math.imul(a^code,0x01000193);b=Math.imul(b^code,0x5bd1e995);b^=b>>>13;}return[a,b].map(part=>(part>>>0).toString(16).padStart(8,'0')).join('');};
+const bounded=key=>key.length<=200?key:`${key.slice(0,180)}~${digest(key)}`;
+export const liveControlKey=message=>!message?'':message.type==='set_pattern_channel'?bounded(`channel:${message.pattern_id}:${message.channel_id}:${Object.keys(message.fields).sort()}`):message.type==='set_plugin_param'?`plugin:${message.lane_id}:${message.plugin_index}:${message.parameter_index}`:`${{set_track_gain:'gain',set_track_muted:'mute',set_track_soloed:'solo'}[message.type]}:${message.lane_id}`;
 
 export class CloudLiveControl{
  constructor({monitor,getProjectId=()=>monitor?.projectId,intervalMs=LIVE_CONTROL_INTERVAL_MS,now=()=>globalThis.performance?.now?.()??Date.now(),setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=timer=>clearTimeout(timer)}={}){
@@ -87,6 +90,8 @@ export class CloudLiveControl{
   const key=liveControlKey(message);if(!key)return'invalid';
   for(const observer of this.observers)try{observer(message);}catch{}
   if(!scope||!this.current(scope)){this.cancel(key);return'unavailable';}
+  // The same setting can wait under another key (one marker, then both): an older value must not follow this one.
+  if(message.type==='set_pattern_channel')for(const other of[...this.entries.values()]){const old=other.message;if(other.key===key||old?.type!==message.type||old.pattern_id!==message.pattern_id||old.channel_id!==message.channel_id)continue;const fields=Object.fromEntries(Object.entries(old.fields).filter(([name])=>!(name in message.fields)));if(Object.keys(fields).length)old.fields=fields;else this.cancel(other.key);}
   const entry=this.entries.get(key)||{key,lastSentAt:-Infinity,timer:null};entry.message={...message,key};entry.scope=scope;entry.valid=valid;this.entries.set(key,entry);
   const wait=entry.lastSentAt+this.intervalMs-this.now();
   if(wait<=0)return this.send(entry);
