@@ -103,9 +103,11 @@ export function settingsModel(channel,waveform=null){
  * value nobody plays would only look like a working knob. */
 const pct=value=>`${Math.round(value*100)}%`,time=value=>value>0?`${value<1?`${Math.round(value*1000)} ms`:`${value.toFixed(2)} s`}`:'none',cents=value=>`${value>0?'+':''}${Math.round(value)} cents`;
 const beatText=value=>`${Number(value.toFixed(3))} beat${value===1?'':'s'}`;
-const flag=(label,rest=false)=>({label,flag:true,rest}),part=(label,rest=0,step=.001)=>({label,min:0,max:1,rest,step,text:pct}),signed=label=>({label,min:-1,max:1,rest:0,step:.01,text:value=>`${value>0?'+':''}${Math.round(value*100)}%`});
-// Times grow with the cube of the turn, so short ones have room. `at`: where the knob rests, as a turn.
-const secs=(label,{max=10,at=0}={})=>({label,min:0,max,rest:Number((max*at**3).toFixed(3)),step:.001,curve:3,seconds:true,text:time}),beats=(label,rest)=>({label,min:.0625,max:4,rest,step:.0625,log:true,beats:true,text:beatText}),count=(label,min,max,rest,none='')=>({label,min,max,rest,step:1,integer:true,text:value=>none&&value===min?none:String(value)});
+const flag=(label,rest=false)=>({label,flag:true,rest}),part=(label,rest=0,step=.001)=>({label,min:0,max:1,rest,step,text:pct}),signed=(label,span=1)=>({label,min:-span,max:span,rest:0,step:.01,text:value=>`${value>0?'+':''}${Math.round(value*100)}%`}),depth=label=>({label,min:0,max:4,rest:0,step:.01,text:pct});
+// Times grow exponentially with the turn, as measured in the original: `grow` is how much faster the end of the turn moves
+// than its start. `at`: where the knob rests, as a turn.
+const grown=(at,grow)=>(grow**at-1)/(grow-1),secs=(label,{min=0,at=0}={})=>({label,min,max:64,rest:Number((min+(64-min)*grown(at,1000)).toFixed(3)),step:.001,grow:1000,seconds:true,text:time});
+const beats=(label,rest,{min=0,max=1,grow=0,text=beatText}={})=>({label,min,max,rest,step:.001,grow,beats:true,text}),count=(label,min,max,rest,none='')=>({label,min,max,rest,step:1,integer:true,text:value=>none&&value===min?none:String(value)});
 const panning={label:'Panning',min:-1,max:1,rest:0,step:.01,text:value=>Math.abs(value)<.005?'Centered':`${Math.round(Math.abs(value)*100)}% ${value<0?'left':'right'}`};
 const under=(path,controls,owner='')=>Object.fromEntries(Object.entries(controls).map(([name,control])=>[`${path}.${name}`,owner?{...control,owner}:control]));
 /** What an envelope or LFO can move. Panning has an LFO only. */
@@ -115,7 +117,7 @@ const amount=(target,label)=>target==='pitch'?{...signed(label),text:value=>cent
 const envelope=(target,label)=>under(`env.${target}`,{enabled:flag('Envelope'),delaySec:secs('Delay'),attackSec:secs('Attack',{at:20000/65536}),holdSec:secs('Hold',{at:20000/65536}),decaySec:secs('Decay',{at:30000/65536}),sustain:part('Sustain',.39,.01),releaseSec:secs('Release',{at:20000/65536}),
  attackTension:signed('Attack tension'),decayTension:signed('Decay tension'),releaseTension:{...signed('Release tension'),rest:target==='volume'?-.79:0},tempoSync:flag('Tempo'),...target==='volume'?{}:{amount:amount(target,'Envelope amount')}},label);
 const lfo=(target,label)=>under(`lfo.${target}`,{shape:{label:'LFO shape',rest:'sine',options:[['sine','Sine'],['triangle','Triangle'],['square','Square']]},delaySec:secs('LFO delay'),attackSec:secs('LFO attack',{at:20000/65536}),amount:amount(target,'LFO amount'),
- speedHz:{label:'LFO speed',min:.05,max:50,rest:1.61,step:.01,log:true,text:value=>`${value.toFixed(2)} Hz`},tempoSync:flag('Tempo'),global:flag('Global')},label);
+ periodSec:secs('LFO speed',{min:.01,at:32950/65536}),tempoSync:flag('Tempo'),global:flag('Global')},label);
 const tracking=(source,label,mid)=>under(`track.${source}`,{pan:signed(`${label} to panning`),modX:signed(`${label} to Mod X`),modY:signed(`${label} to Mod Y`),mid});
 export const ENGINE_CONTROLS=Object.freeze({
  pan:panning,pitch:{label:'Channel pitch',min:-48,max:48,rest:0,step:.01,text:value=>pitchText(value)},
@@ -126,17 +128,17 @@ export const ENGINE_CONTROLS=Object.freeze({
  'stretch.timeSec':{label:'Time',min:0,max:60,rest:0,step:.01,curve:3,text:time},
  'stretch.mode':{label:'Stretching mode',rest:'resample',options:[['auto','Auto'],['resample','Resample'],['stretch','Stretch'],['stretch_pro','Stretch pro'],['generic','Generic'],['mono','Mono'],['slice_stretch','Slice stretch'],['slice_map','Slice map']]},
  removeDc:flag('Remove DC offset'),normalize:flag('Normalize'),reverse:flag('Reverse'),reversePolarity:flag('Reverse polarity'),fadeStereo:flag('Fade stereo'),swapStereo:flag('Swap stereo'),
- fadeIn:part('Fade in'),fadeOut:part('Fade out'),crossfade:part('Crossfade'),trim:part('Trim threshold'),
+ fadeIn:depth('Fade in'),fadeOut:depth('Fade out'),crossfade:part('Crossfade'),trim:part('Trim threshold'),
  ...under('fx',{boost:part('Boost',0,.01),clip:flag('Clip'),eq:signed('EQ'),ringMix:part('Ring modulation mix',0,.01),ringFreq:part('Ring modulation frequency',0,.01),cut:part('Filter cutoff',1,.01),res:part('Filter resonance',0,.01),reverb:part('Reverb',0,.01),reverbType:{label:'Reverb type',rest:'a',options:[['a','A'],['b','B']]},stereoDelay:signed('Stereo delay'),pogo:signed('Pogo')}),
  ...Object.assign({},...MOD_TARGETS.filter(([target])=>target!=='pan').map(([target,label])=>envelope(target,label)),...MOD_TARGETS.map(([target,label])=>lfo(target,label))),
  'filter.type':{label:'Filter type',rest:'fast_lp',options:[['fast_lp','Fast LP'],['lp','LP'],['bp','BP'],['hp','HP'],['bs','BS'],['lpx2','LPx2'],['svf_lp','SVF LP'],['svf_lpx2','SVF LPx2']]},'filter.modX':part('Filter Mod X (cutoff)',1),'filter.modY':part('Filter Mod Y (resonance)'),
  ...under('levels',{pan:panning,volume:{label:'Volume',min:0,max:2,rest:1,step:.01,centered:true,text:pct},modX:signed('Mod X'),modY:signed('Mod Y')}),
- ...under('poly',{max:count('Maximum polyphony',0,64,0,'---'),mono:flag('Mono'),porta:flag('Porta'),slideSec:secs('Slide time',{max:2,at:.3})}),
- ...under('time',{gate:part('Gate',1),shift:part('Shift'),swing:part('Swing',1,.01),fullPorta:flag('Full porta',true)}),
+ ...under('poly',{max:count('Maximum polyphony',0,64,0,'---'),mono:flag('Mono'),porta:flag('Porta'),slideBeats:beats('Slide time',.038,{max:2,grow:211})}),
+ ...under('time',{gateBeats:beats('Gate',1,{min:1/32,grow:25.2,text:value=>value>=1?'off':beatText(value)}),shift:{...part('Shift'),grow:27.2},swing:part('Swing',1,.01),fullPorta:flag('Full porta',true)}),
  ...tracking('velocity','Velocity',part('Velocity middle',.78,.01)),...tracking('key','Key',{label:'Middle key',min:0,max:127,rest:60,step:1,text:value=>rootNoteName(value)}),
  cut:count('Cut',0,64,0,'---'),cutBy:count('Cut by',0,64,0,'---'),
- ...under('arp',{direction:{label:'Arpeggiator',rest:'off',options:[['off','Off'],['up','Up'],['down','Down'],['up_down','Up-down'],['up_down_twice','Up-down, ends twice'],['random','Random']]},timeBeats:beats('Arpeggiator time',.25),gate:part('Arpeggiator gate',1,.01),range:count('Range in octaves',1,8,1),repeat:count('Repeat',1,8,1,'---'),slide:flag('Slide'),chord:{label:'Chord',rest:'auto_sustain',options:[['none','(none)'],['auto','Auto'],['auto_sustain','Auto (sustain)'],...['major','minor','7','maj7','m7','sus2','sus4','dim','aug','add9'].map(key=>[key,CHORD_TYPES[key].label])]}}),
- ...under('echo',{feed:{label:'Echo feedback',min:0,max:2,rest:0,step:.01,text:value=>value?pct(value):'off'},pan:signed('Echo panning'),modX:signed('Echo Mod X'),modY:signed('Echo Mod Y'),pitchCents:{label:'Echo pitch',min:-1200,max:1200,rest:0,step:1,text:cents},timeBeats:{label:'Echo time',min:0,max:4,rest:1.5,step:1/96,beats:true,text:beatText},count:count('Echoes',1,10,4),pingPong:flag('Ping pong'),fat:flag('Fat mode')}),
+ ...under('arp',{direction:{label:'Arpeggiator',rest:'off',options:[['off','Off'],['up','Up'],['down','Down'],['up_down','Up-down'],['up_down_twice','Up-down, ends twice'],['random','Random']]},timeBeats:beats('Arpeggiator time',.25,{min:1/32,grow:25.2}),gate:part('Arpeggiator gate',1,.01),range:count('Range in octaves',1,8,1),repeat:count('Repeat',1,8,1,'---'),slide:flag('Slide'),chord:{label:'Chord',rest:'auto_sustain',options:[['none','(none)'],['auto','Auto'],['auto_sustain','Auto (sustain)'],...['major','minor','7','maj7','m7','sus2','sus4','dim','aug','add9'].map(key=>[key,CHORD_TYPES[key].label])]}}),
+ ...under('echo',{feed:{label:'Echo feedback',min:0,max:2,rest:0,step:.01,text:value=>value?pct(value):'off'},pan:signed('Echo panning',2),modX:signed('Echo Mod X'),modY:signed('Echo Mod Y'),pitchCents:{label:'Echo pitch',min:-1200,max:1200,rest:0,step:1,text:cents},timeBeats:beats('Echo time',.75,{max:2}),count:count('Echoes',1,10,4),pingPong:flag('Ping pong'),fat:flag('Fat mode')}),
  ...under('key',{fineCents:{label:'Fine tune',min:-100,max:100,rest:0,step:1,text:cents},mainPitch:flag('Enable main pitch',true),addToKey:flag('Add to key'),low:count('Lowest key',0,127,0),high:count('Highest key',0,127,127)})
 });
 /** Names the running engine plays. */
@@ -152,11 +154,12 @@ export function samplerField(name,value){
 }
 
 /** Knob turn (0…1, both ends at the bottom) ↔ value. */
-export function turnOf(control,value){const {min,max,log,curve=1}=control;return log?Math.log(value/min)/Math.log(max/min):((value-min)/(max-min))**(1/curve);}
-export function valueAt(control,turn){const {min,max,log,step,curve=1}=control,at=clamp(turn,0,1),raw=log?min*(max/min)**at:min+(max-min)*at**curve;return clamp(Number((Math.round(raw/step)*step).toFixed(6)),min,max);}
-/** Channel volume: 100% (0 dB) sits at 78% of the turn, the top is twice as loud. */
+export function turnOf(control,value){const {min,max,log,grow,curve=1}=control,part=(value-min)/(max-min);return log?Math.log(value/min)/Math.log(max/min):grow?Math.log(1+part*(grow-1))/Math.log(grow):part**(1/curve);}
+export function valueAt(control,turn){const {min,max,log,step,grow,curve=1}=control,at=clamp(turn,0,1),raw=log?min*(max/min)**at:min+(max-min)*(grow?grown(at,grow):at**curve);return clamp(Number((Math.round(raw/step)*step).toFixed(6)),min,max);}
+/** Channel volume, on the original's curve: 0 dB at 78% of the turn, +5.2 dB at the top. */
 export const VOLUME_REST=.78125;
-export const VOLUME={label:'Volume',min:0,max:2,rest:1,turn:value=>value<=1?value*VOLUME_REST:VOLUME_REST+(value-1)*(1-VOLUME_REST),at:turn=>round3(turn<=VOLUME_REST?turn/VOLUME_REST:1+(turn-VOLUME_REST)/(1-VOLUME_REST)),text:value=>`${Math.round(VOLUME.turn(value)*100)}% / ${value>0?`${(20*Math.log10(value)).toFixed(1)} dB`:'−∞ dB'}`};
+const LOUD=(11**VOLUME_REST-1)/10;
+export const VOLUME={label:'Volume',min:0,max:2,rest:1,turn:value=>Math.min(1,Math.log(1+10*LOUD*value)/Math.log(11)),at:turn=>round3((11**turn-1)/10/LOUD),text:value=>`${Math.round(VOLUME.turn(value)*100)}% / ${value>0?`${(20*Math.log10(value)).toFixed(1)} dB`:'−∞ dB'}`};
 export const pitchText=semitones=>`${semitones>0?'+':''}${Number(semitones.toFixed(2))} semitone${Math.abs(semitones)===1?'':'s'}`;
 /** Sample start and length as knob turns: the length is the part of what is left after the start. */
 export function rangeTurns(range){if(!range)return{start:0,length:1};const left=range.fullSec-range.startSec;return{start:range.startSec/range.fullSec,length:left>0?clamp((range.endSec-range.startSec)/left,0,1):1};}
@@ -169,19 +172,25 @@ export function wavePaths(peaks,{from=0,to=1,width=544,height=110,columns=1088}=
  for(let x=0;x<columns;x++){const a=(from+(to-from)*x/columns)*peaks.length,b=(from+(to-from)*(x+1)/columns)*peaks.length,first=Math.min(peaks.length-1,Math.floor(a)),last=Math.max(first,Math.min(peaks.length-1,Math.ceil(b)-1));let top=0,sum=0;for(let i=first;i<=last;i++){const value=Number(peaks[i])||0;top=Math.max(top,value);sum+=value;}loud.push(top);mean.push(sum/(last-first+1)*.7);}
  return{peak:trace(loud),body:trace(mean)};
 }
+const CURVE=24;
+/** Level at `part` of a rise whose tension is −1…1: below 0 it starts slowly, above 0 it starts fast. A fall is the same curve
+ * read backwards. Measured in the original. */
+export function tensionLevel(part,tension){const bend=Math.log(1+.1*(6335**Math.abs(tension)-1));if(bend<.001)return part;const k=tension<0?bend:-bend;return(Math.exp(k*part)-1)/(Math.exp(k)-1);}
 /** An envelope drawn in a box: its line and its points. Each time takes `unit` pixels per full turn of its knob; the decay
  * is the time from full level to silence, so it is drawn only as far as the sustain level. */
 export function envelopePath(value,{width,height},fixed=0){
- const top=2,floor=height-2,left=2,turn=name=>(Math.min(10,value(name))/10)**(1/3),sustain=value('sustain'),parts=[turn('delaySec'),turn('attackSec'),turn('holdSec'),turn('decaySec')*(1-sustain),turn('releaseSec')];
+ const top=2,floor=height-2,left=2,turn=name=>turnOf(ENGINE_CONTROLS['env.volume.delaySec'],clamp(value(name),0,64)),sustain=value('sustain'),parts=[turn('delaySec'),turn('attackSec'),turn('holdSec'),turn('decaySec')*(1-sustain),turn('releaseSec')];
  const unit=fixed||Math.min(width*.33,(width-left-4)/Math.max(.01,parts.reduce((sum,part)=>sum+part,0)));
- const bend=(a,b,tension)=>`Q${(a[0]+(b[0]-a[0])*(.5+tension*.45)).toFixed(1)} ${(a[1]+(b[1]-a[1])*(.5-tension*.45)).toFixed(1)} ${b[0].toFixed(1)} ${b[1].toFixed(1)}`;
+ // The original draws the whole curve between two points, also for a decay that stops at the sustain level.
+ const bend=(a,b,tension)=>{if(!tension)return`L${b[0].toFixed(1)} ${b[1].toFixed(1)}`;const falls=b[1]>a[1];let line='';for(let step=1;step<=CURVE;step++){const at=step/CURVE,level=falls?1-tensionLevel(1-at,tension):tensionLevel(at,tension);line+=`L${(a[0]+(b[0]-a[0])*at).toFixed(1)} ${(a[1]+(b[1]-a[1])*level).toFixed(1)}`;}return line;};
  let x=left;const at=index=>x+=parts[index]*unit,delay=[at(0),floor],attack=[at(1),top],hold=[at(2),top],decay=[at(3),floor-(floor-top)*sustain],release=[at(4),floor];
  return{unit,points:{delay,attack,hold,decay,release},line:`M${left} ${floor}L${delay[0].toFixed(1)} ${floor}${bend(delay,attack,value('attackTension'))}L${hold[0].toFixed(1)} ${top}${bend(hold,decay,value('decayTension'))}${bend(decay,release,value('releaseTension'))}`};
 }
-/** Two seconds of an LFO: still during the delay, growing during the attack. */
-export function lfoPath({shape,delaySec,attackSec,amount,speedHz},{width,height}){
+/** An LFO as the original draws it, by knob turns and not by time: still during the delay, growing during the attack. */
+export function lfoPath({shape,delaySec,attackSec,amount,periodSec},{width,height}){
+ const turn=(name,value)=>turnOf(ENGINE_CONTROLS[`lfo.volume.${name}`],value),delay=turn('delaySec',delaySec)*width/2,attack=turn('attackSec',attackSec)*width/2,period=8+64*turn('periodSec',periodSec);
  const mid=height/2,wave=at=>shape==='square'?at%1<.5?1:-1:shape==='triangle'?1-4*Math.abs((at+.25)%1-.5):Math.sin(at*2*Math.PI);let line='';
- for(let x=0;x<=width;x+=.5){const at=x/width*2-delaySec,level=at<=0?0:amount*(attackSec>0?Math.min(1,at/attackSec):1);line+=`${x?'L':'M'}${x} ${(mid-(level?wave(at*speedHz)*level*(mid-3):0)).toFixed(1)}`;}return line;
+ for(let x=0;x<=width;x+=.5){const at=x-delay,level=at<=0?0:amount*(attack>0?Math.min(1,at/attack):1);line+=`${x?'L':'M'}${x} ${(mid-(level?wave(at/period)*level*(mid-2):0)).toFixed(1)}`;}return line;
 }
 /** Seconds between the vertical grid lines: the smallest round step that leaves at most four parts. */
 export function gridStep(span){return[.005,.01,.025,.05,.1,.25,.5,1,2.5,5,10,25,60].find(step=>span/step<=4)??120;}

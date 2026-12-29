@@ -93,15 +93,22 @@ dialog.channel-settings-window .sw-strip.zoomed i{border:1px solid #c8cece88;bac
 .sampler-window .sw-group > *{position:absolute;pointer-events:auto}
 .sampler-window .sw-group > .sw-group{pointer-events:none}
 .sampler-window [hidden]{display:none!important}
-.sampler-window .sw-targets{display:flex;left:12px;top:77px;height:29px}
-dialog.studio-dialog.channel-settings-window .sw-targets button{padding:0 6px 1px;color:#d5dee3;font-size:11.500px;line-height:28px}
+.sampler-window .sw-targets{display:flex;left:11px;top:77px;height:29px}
+dialog.studio-dialog.channel-settings-window .sw-targets button{padding:0 4px 1px;color:#d5dee3;font-size:11.500px;line-height:28px}
 dialog.studio-dialog.channel-settings-window .sw-targets button[aria-selected="true"]{background:#22272b;color:#56ed9e}
 dialog.studio-dialog.channel-settings-window .sw-tab{display:grid;place-items:center;color:#d5dee3;font-size:11.500px}
 dialog.studio-dialog.channel-settings-window .sw-tab:is([aria-selected="true"],[aria-checked="true"]){background:#22272b;color:#fdc54a}
 dialog.studio-dialog.channel-settings-window [data-page="env"] .sw-tab[aria-checked="true"]{color:#56ed9e}
 dialog.studio-dialog.channel-settings-window .sw-tab[data-choice="arp.direction"][aria-checked="true"]{color:#d5dee3}
-dialog.studio-dialog.channel-settings-window .sw-ab{border:1px solid #1e2327;border-radius:2px;background:#24292d;color:#91969a;font-size:9px;line-height:13px}
-dialog.studio-dialog.channel-settings-window .sw-ab[aria-checked="true"]{background:#efa027;color:#22272b}
+dialog.channel-settings-window .sw-ab{position:absolute}
+dialog.channel-settings-window .sw-ab > i{position:absolute;left:0;top:0;box-sizing:border-box;width:14px;height:30px;border:1px solid #454c50;border-radius:7px;background:#24292d}
+dialog.channel-settings-window .sw-ab > i::after{content:"";position:absolute;left:1px;top:1px;width:10px;height:10px;border-radius:50%;background:#a9adaf}
+dialog.channel-settings-window .sw-ab:has([data-value="b"][aria-checked="true"]) > i::after{top:17px}
+dialog.studio-dialog.channel-settings-window .sw-ab button{position:absolute;padding:0 0 0 17px;color:#a4a8aa;font-size:10.500px;line-height:15px;text-align:left}
+dialog.studio-dialog.channel-settings-window .sw-ab button[aria-checked="true"]{color:#d6d5d1}
+dialog.channel-settings-window .sw-well{position:absolute;border-radius:4px;background:#2e3337}
+dialog.studio-dialog.channel-settings-window .sw-led.small{font-size:8.200px;gap:6px;text-transform:uppercase}
+dialog.channel-settings-window .sw-led.small > i{width:9px;height:9px;margin:0 3px;border-width:1px}
 dialog.studio-dialog.channel-settings-window .sw-pre{color:#c8cece}
 dialog.studio-dialog.channel-settings-window .sw-pre[aria-selected="true"]{background:#21262f;color:#fdc54a}
 dialog.studio-dialog.channel-settings-window .sw-pre{display:grid;place-items:center}

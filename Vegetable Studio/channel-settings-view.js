@@ -78,9 +78,9 @@ export class ChannelSettingsView{
    return{turn:start?turns.start:turns.length,origin:0,rest:start?0:1,label:start?'Sample start':'Sample length',text:model.range?`${(start?model.range.startSec:model.range.endSec-model.range.startSec).toFixed(3)} s`:'Reading the sample…',ready:editable&&!!model.range,change:turn=>[['range',rangeFromTurns(start?{start:turn,length:turns.length}:{start:turns.start,length:turn},model.full)]],step:.005};
   }
   if(name==='env.volume.releaseSec'&&!engine.has(name)){const on=releaseApplies(model.mode);return{turn:model.release/MAX_RELEASE_SEC,origin:0,rest:0,label:'Release',text:`${model.release.toFixed(3)} s`,ready:editable&&on,why:on?'':'Switch the envelope on to use the release',change:turn=>[['sampleReleaseTauSec',turn*MAX_RELEASE_SEC]],step:.005};}
-  const control=ENGINE_CONTROLS[name],value=this.value(name),branch=name.split('.').slice(0,-1).join('.'),timed=control.seconds&&/^(env|lfo)\./.test(name),idle=name==='poly.slideSec'&&engine.has(name)&&!this.value('poly.porta')&&!this.value('poly.mono');
+  const control=ENGINE_CONTROLS[name],value=this.value(name),branch=name.split('.').slice(0,-1).join('.'),timed=control.seconds&&/^(env|lfo)\./.test(name),idle=name==='poly.slideBeats'&&engine.has(name)&&!this.value('poly.porta')&&!this.value('poly.mono');
   // Presets of the "Set" menu; choosing one of an envelope or LFO switches its Tempo on.
-  const set=control.beats?BEAT_STEPS.filter(([beat])=>beat>=control.min&&beat<=control.max).map(([beat,label])=>({label,pairs:[[name,beat]]})):timed||name.endsWith('.speedHz')?BEAT_STEPS.map(([beat,label])=>({label,pairs:[[name,timed?beatSeconds(beat):Number((1/beatSeconds(beat)).toFixed(2))],[`${branch}.tempoSync`,true]]})):null;
+  const set=control.beats?BEAT_STEPS.filter(([beat])=>beat>=control.min&&beat<=control.max).map(([beat,label])=>({label,pairs:[[name,beat]]})):timed?BEAT_STEPS.map(([beat,label])=>({label,pairs:[[name,beatSeconds(beat)],[`${branch}.tempoSync`,true]]})):null;
   return{turn:turnOf(control,value),origin:control.min<0||control.centered?.5:name==='loop.end'&&value===1&&!this.value('loop.enabled')?1:0,rest:turnOf(control,control.rest),label:control.owner?`${control.owner}: ${control.label.toLowerCase()}`:control.label,text:timed?secondsText(value,this.value(`${branch}.tempoSync`)):control.text(value),
    ready:editable&&engine.has(name)&&!idle,why:!engine.has(name)?NEEDS_ENGINE:idle?'Switch Porta or Mono on to use the slide time':'',set,change:(turn,both)=>this.loopSafe(name,valueAt(control,turn),both),reset:()=>[[name,control.rest]],step:control.integer?1/(control.max-control.min):.01};
  }
@@ -252,7 +252,7 @@ export class ChannelSettingsView{
  // -------------------------------------------------------------- preview keyboard
  drawKeys(left){
   const svg=this.$('.sw-keys svg'),width=keyboardWidth(this.whiteKey);svg.setAttribute('viewBox',`0 0 ${width} ${KEYS.height}`);svg.style.width=`${width}px`;svg.innerHTML=keyboardSvg(this.whiteKey,rootNoteName);
-  const root=this.model()?.rootPitch??60,start=left??keyLeft(24,this.whiteKey),at=keyLeft(root,this.whiteKey),room=542-this.whiteKey;this.scrollKeys(at<start?at:at>start+room?at-room:start);
+  const root=this.model()?.rootPitch??60,start=left??keyLeft(24,this.whiteKey)+8.5,at=keyLeft(root,this.whiteKey),room=542-this.whiteKey;this.scrollKeys(at<start?at:at>start+room?at-room:start);
  }
  scrollKeys(left){const most=keyboardWidth(this.whiteKey)-542;this.keysLeft=clamp(left,0,most);const keys=this.$('.sw-keys svg');if(keys)keys.style.left=`${-this.keysLeft}px`;const thumb=this.$('.sw-key-scroll i');if(thumb)thumb.style.left=`calc((100% - ${KEYS.thumb}px) * ${(this.keysLeft/most).toFixed(4)})`;}
  stopKey(){const held=this.held;this.held=null;held?.stop();this.$('.sw-keys .down')?.classList.remove('down');}
@@ -312,7 +312,7 @@ export class ChannelSettingsView{
   }
  }
  paintGraphs(target){
-  const lfo=this.$('[data-graph="lfo"]'),of=key=>this.value(`lfo.${target}.${key}`),wave=lfoPath({shape:of('shape'),delaySec:of('delaySec'),attackSec:of('attackSec'),amount:of('amount'),speedHz:of('speedHz')},GRAPH.lfo);lfo.querySelector('path').setAttribute('d',wave);lfo.classList.toggle('off',!this.engine().has(`lfo.${target}.amount`));
+  const lfo=this.$('[data-graph="lfo"]'),of=key=>this.value(`lfo.${target}.${key}`),wave=lfoPath({shape:of('shape'),delaySec:of('delaySec'),attackSec:of('attackSec'),amount:of('amount'),periodSec:of('periodSec')},GRAPH.lfo);lfo.querySelector('path').setAttribute('d',wave);lfo.classList.toggle('off',!this.engine().has(`lfo.${target}.amount`));
   if(target==='pan')return;const graph=this.$('[data-graph="envelope"]'),{line,points}=envelopePath(key=>this.value(`env.${target}.${key}`),GRAPH.envelope);graph.querySelector('path').setAttribute('d',line);graph.classList.toggle('off',!this.value(`env.${target}.enabled`));
   // The same circles stay in place while one of them is dragged.
   const group=graph.querySelector('g');if(!group.childElementCount)group.innerHTML=Object.keys(points).map(name=>`<circle data-point="${name}" r="3.300"/>`).join('');for(const circle of group.children){const [x,y]=points[circle.dataset.point];circle.setAttribute('cx',x.toFixed(1));circle.setAttribute('cy',y.toFixed(1));}
