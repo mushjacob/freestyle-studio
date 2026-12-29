@@ -211,7 +211,7 @@ test('a host that refuses a write while it says it is joined: the edit is kept a
 test('a room that cannot be joined yet keeps being asked for; a refused person is not',async()=>{
  let calls=0,error={status:404};
  const timers=[],host={available:true,join:async()=>{calls++;throw error;},leave(){},state:()=>({}),onOps:()=>()=>{},sendOps:()=>false};
- const room=createFlRoom({getRoom:()=>host,later:(fn,ms)=>{timers.push({fn,ms});return timers.length;},cancel(){}});
+ const room=createFlRoom({getRoom:()=>host,later:(fn,ms)=>{timers.push({fn,ms});return timers.length;},cancel(){},random:()=>0});
  await room.start();assert.equal(room.waiting,'unavailable');
  for(let i=0;i<7;i++){const timer=timers.shift();timer.fn();await tick();}
  assert.equal(calls,8,'not given up after five attempts');assert.equal(timers[0].ms,15_000);

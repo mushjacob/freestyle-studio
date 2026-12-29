@@ -209,7 +209,7 @@ host.dawRoom = {
   may already be flowing before a view calls `join()`.
 - Standalone (`daw-room-client.js`): an attempt has 8 s to get the ticket and the socket's address
   (`ticket_timeout`) and 8 s from there to `welcome` (`welcome_timeout`; like a socket that closes before
-  `welcome`, tried twice more before `join()` rejects). `leave()` by the last holder and `reset()` reject a `join()`
+  `welcome`, tried twice more before the first `join()` of an outage rejects; later ones try once). `leave()` by the last holder and `reset()` reject a `join()`
   under way with `superseded`. The ticket POST goes through the bridge (`/fs/api/v1/...`), the socket opens
   directly from the page to the Freestyle origin that `/api/status` names (`freestyleOrigin`); the bridge never
   relays the socket. The page pings every 5 s and asks for fresh ICE (`{"type":"ice"}`) a minute before it expires.

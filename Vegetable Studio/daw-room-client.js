@@ -129,7 +129,7 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
       answered();welcomed=true;backoff=RECONNECT_MIN_MS;
       Object.assign(state,{joined:true,peerId:m.peerId||browserPeerId(deviceId()),role:m.role||null,code,projectId,error:null});
       if(Array.isArray(m.iceServers))state.iceServers=m.iceServers;state.iceExpiresAt=m.iceExpiresAt??null;scheduleIce(m.iceExpiresAt);
-      if(pingTimer!==null)stopEvery(pingTimer);pingUnanswered=null;pingTimer=every(ping,PING_MS);welcomedAt=now();
+      if(pingTimer!==null)stopEvery(pingTimer);pingUnanswered=null;pingTimer=every(ping,PING_MS);welcomedAt=now();quickTries=2;
       ownWrites=[];setPicture(m.state);setPeers(m.peers);emit(stateListeners,snapshot());emit(opsListeners,[],{from:null,seq:m.seq??null,reset:true});
       lastTransport=roomTransport(m.transport,now());if(lastTransport)emit(transportListeners,lastTransport,{replay:true});
       resolve({peerId:state.peerId,role:state.role,peers:state.peers.slice(),iceServers:state.iceServers,iceExpiresAt:state.iceExpiresAt,code});
@@ -195,6 +195,7 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
   if(error.code==='editor_required')state.role='viewer';
   emit(errorListeners,{code:error.code,message:error.message,key,id:m.id??null,reverted});
  }
+ let quickTries=2;
  function scheduleReconnect(first){
   if(reconnectTimer!==null||holds<=0)return;
   let wait=backoff;if(first!==undefined){wait=first;backoff=RECONNECT_MIN_MS;}else backoff=Math.min(RECONNECT_MAX_MS,backoff*2);
@@ -222,9 +223,10 @@ export function createDawRoom({apiFetch,getProjectId,deviceId,pageOrigin=()=>glo
    if(state.joined&&state.projectId===projectId)return Promise.resolve({peerId:state.peerId,role:state.role,peers:state.peers.slice(),iceServers:state.iceServers,iceExpiresAt:state.iceExpiresAt,code:state.code});
    if(state.projectId&&state.projectId!==projectId)close();
    // A socket that closes before welcome (a used ticket after a browser-side retry, a network blip) is tried again
-   // with a fresh ticket twice (1 s, 2 s); anything else (a refused POST, a missing ticket, an error frame) rejects at once.
+   // with a fresh ticket twice (1 s, 2 s), but only once per outage: a view that asks again and again gets one attempt each
+   // time. Anything else (a refused POST, a missing ticket, an error frame) rejects at once.
    const attempt=n=>connect().catch(error=>{
-    if(error?.fatal||!error||!('closeCode' in error)||n>=2||holds<=0)throw error;
+    if(error&&'closeCode' in error&&n>=quickTries)quickTries=0;if(error?.fatal||!error||!('closeCode' in error)||n>=quickTries||holds<=0)throw error;
     const mine=generation;
     return new Promise(resolve=>{set(resolve,RECONNECT_MIN_MS*2**n);}).then(()=>{if(mine!==generation)throw replaced();return attempt(n+1);});
    });
