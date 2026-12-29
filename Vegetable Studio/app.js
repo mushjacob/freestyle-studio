@@ -114,7 +114,7 @@ import {collectPatternPreviewEvents,patternPreviewSvg,patternLengthBeats} from '
 import {setPatternLengthBars,growPatternForNotes} from './pattern-length.js';
 import {BAR,GAP,LINKED_STEPS,MAX_STEPS,PITCH,fitRow,gridColumns,gridView,keepFarSteps,lengthAfter} from './rack-grid.js';
 import {NoteRecorder,pruneScoreLog,scoreLogToNotes} from './note-recorder.js';
-import {RecordedTakes,TAKE_DAYS,addTakeWhenPossible,channelInPattern,missingNotes} from './recorded-take.js';
+import {RecordedTakes,TAKE_DAYS,addTakeWhenPossible,afterRefusal,channelInPattern,hasTake,missingNotes,noteKeys} from './recorded-take.js';
 import {computePlaylistGesture} from './playlist-edits.js';
 import {trimPlaylistClipStart,playlistTrimEdge} from './playlist-trim.js';
 import {slipPlaylistClipContents} from './playlist-slip.js';
@@ -4310,25 +4310,34 @@ function takeNoteRecording(){
    was written), or drops them unsent behind another refused save, they go onto the reloaded project again. After any other
    failure the write may still land: never repeated. */
 let noteTakeRefusal=null;
-const recordedTakes=new RecordedTakes();
+const recordedTakes=new RecordedTakes();recordedTakes.clean();
+engine.onPatternsSaved=ids=>recordedTakes.patternsSaved(ids);
 // Before the view shuts itself down (below); an embedded view that is taken out only gets `pagehide`.
 for(const type of['beforeunload','pagehide'])window.addEventListener(type,()=>recordedTakes.leave());
 /** Who plays here. The standalone page has one account and does not name it. */
 function takePerson(){const host=freestyleHost();try{const id=host?.getUser?.()?.id;return id!=null&&id!==''?String(id):host?.mode==='standalone'?'standalone':null;}catch{return null;}}
 const takeSize=item=>countLabel(item.taken.notes.length,'recorded note');
 function dropTake(item){recordedTakes.end(item);toast('The recorded notes could not be saved. Please record them again.');}
-/** The take stays stored until its save is confirmed. */
-function keepRecordedNotes(item,attempt){
+/** The take stays stored until its save is confirmed, or Freestyle refuses it for good (the refusal itself says why). */
+function keepRecordedNotes(item,attempt,waits){
  const seq=engine.editSeq||0;noteTakeRefusal=null;
  void engine.whenSaved?.().then(async saved=>{
   if(saved){recordedTakes.end(item);return;}
-  const refused=noteTakeRefusal;/* now: another edit may set it while this waits */
   // Its page is closing: the next page looks whether the notes arrived.
   if(!recordedTakes.has(item.id))return;
-  if(attempt>=3||!refused||!(refused.status===412&&!refused.uncertain||seq>refused.sentSeq)){recordedTakes.end(item);return;}
-  for(let i=0;i<300&&(engine.applying||engine.inFlight||workspaceBusy());i++)await new Promise(resolve=>setTimeout(resolve,100));
-  clientLog('note-take-again',{attempt:attempt+1,notes:item.taken.notes.length});placeTake(item,attempt+1);
+  const next=afterRefusal(noteTakeRefusal,seq);/* now: another edit may set it while this waits */
+  if(next==='final'){recordedTakes.end(item);return;}
+  if(next==='again'&&attempt<3)for(let i=0;i<300&&(engine.applying||engine.inFlight||workspaceBusy());i++)await new Promise(resolve=>setTimeout(resolve,100));
+  else{await saveWorksAgain(item,waits);attempt=-1;waits++;}
+  clientLog('note-take-again',{attempt:attempt+1,waits,notes:item.taken.notes.length});placeTake(item,attempt+1,waits);
  }).catch(error=>{clientLog('note-take-again-failed',{message:String(error?.message||error).slice(0,160)});dropTake(item);});
+}
+/** Waits a while (longer each time, three times at most) or until another edit was saved. The notes have ids: if the save
+ * without an answer did arrive, they are not added twice. */
+async function saveWorksAgain(item,waits){
+ if(!waits)toast(`${takeSize(item)} not saved yet: they are kept and added as soon as Freestyle saves again.`);
+ const saves=engine.savedSeq||0;let left=[5,20,60][waits]??Infinity;
+ while(left>0&&(engine.savedSeq||0)===saves&&engine.projectId===item.projectId&&recordedTakes.has(item.id)){await new Promise(resolve=>setTimeout(resolve,500));if(navigator.onLine!==false)left-=.5;}
 }
 /** What makes edit() refuse. Asked before a take is added, so that waiting shows no message. */
 function editsBlocked(){return workspaceBusy()||rackClipboardBusy||!!rackGraph?.writing&&!rackGraphLocalCommit||rangeBusy()||sliceBusy()||!!cloudLibrary?.writeBusy||!!engine.editBlocked||!engine.ready||rackHistorySaving()||(project?.cloud?.projectId||project?.id)!==engine.projectId||staleProject()&&!!queuedProject;}
@@ -4337,10 +4346,10 @@ function commitRecordedNotes(taken){
  placeTake(recordedTakes.begin({id:uid(),at:Date.now(),person:takePerson(),projectId:engine.projectId,sent:false,taken:{patternId:taken.patternId,channelId:taken.channelId,patternName,notes}}));
 }
 /** Adds the take now, or as soon as edits are possible. */
-function placeTake(item,attempt=0){
- addTakeWhenPossible(()=>addRecordedNotes(item,attempt),{blocked:editsBlocked,sameProject:()=>engine.projectId===item.projectId,held:()=>recordedTakes.has(item.id),
+function placeTake(item,attempt=0,waits=0){
+ addTakeWhenPossible(()=>addRecordedNotes(item,attempt,waits),{blocked:editsBlocked,sameProject:()=>engine.projectId===item.projectId,held:()=>recordedTakes.has(item.id),
   waiting:()=>{$('#hint').textContent=`${takeSize(item)} will be added to ${item.taken.patternName} in a moment`;},
-  gone:why=>{if(why!=='left'){dropTake(item);return;}recordedTakes.end(item,{keep:true});toast(item.person?`${takeSize(item)} not saved yet: they are added when you open that project again.`:'The recorded notes could not be saved: their project was closed first.');}});
+  gone:why=>{if(why!=='left'){dropTake(item);return;}toast(recordedTakes.end(item,{keep:true})?`${takeSize(item)} not saved yet: they are added when you open that project again.`:'The recorded notes could not be saved: their project was closed first.');}});
 }
 /** Takes that were not saved yet when the page, this view or their project was left. A page that is just closing may still
  * hold one: looked at once more. */
@@ -4350,18 +4359,21 @@ function addLeftTakes(again=true){
   .then(busy=>{if(busy&&again)setTimeout(()=>{if(engine.projectId===projectId)addLeftTakes(false);},5000);}).catch(error=>clientLog('note-take-resume-failed',{message:String(error?.message||error).slice(0,160)}));
 }
 /** True: added, or there already. False: the edit was refused and nothing is changed. Null: the pattern or channel is gone. */
-function addRecordedNotes(item,attempt){
+function addRecordedNotes(item,attempt,waits){
  // A new pattern gets its saved id meanwhile. Never by name: "Pattern 2" can be another one by now.
- const {taken}=item,now=engine.savedPatternIds?.[taken.patternId];if(now&&!project.patterns.some(x=>x.id===taken.patternId)){taken.channelId=channelInPattern(taken.channelId,taken.patternId,now);taken.patternId=now;}
+ const {taken}=item,now=engine.savedPatternIds?.[taken.patternId]??item.savedPatternId;if(now&&!project.patterns.some(x=>x.id===taken.patternId)){taken.channelId=channelInPattern(taken.channelId,taken.patternId,now);taken.patternId=now;}
  const p=project.patterns.find(x=>x.id===taken.patternId),id=taken.channelId;
+ // The page of a new pattern was closed before the answer: its saved id is not known, but its notes are.
+ if(item.sent&&!p&&project.patterns.some(x=>hasTake(taken.notes,x))){recordedTakes.end(item);return true;}
  if(!p||!project.channels.some(c=>c.id===id)){recordedTakes.end(item);toast('The recorded notes could not be placed: their pattern or channel no longer exists.');return null;}
- const notes=item.sent?missingNotes(taken.notes,p.notes[id]||[]):taken.notes;if(!notes.length){recordedTakes.end(item);return true;}
+ if(!item.sent&&project.cloud?.rawProject?.dawView?.daw==='fl')item.had=noteKeys(p.notes[id]);
+ const notes=item.sent?missingNotes(taken.notes,p.notes[id]||[],item.had):taken.notes;if(!notes.length){recordedTakes.end(item);return true;}
  const before=structuredClone(p),seq=engine.editSeq||0;let ok,failure=null;
  try{ok=edit(()=>{p.notes[id]=[...p.notes[id]||[],...structuredClone(notes)];growPatternForNotes(p,p.notes[id]);});}
  catch(error){failure=error;clientLog('note-take-refused',{message:String(error?.message||error).slice(0,160)});}
  // Accepted is accepted, even if drawing the change failed afterwards: trying again would add the notes twice.
  if((engine.editSeq||0)===seq){if(failure){for(const key of Object.keys(p))if(!Object.hasOwn(before,key))delete p[key];Object.assign(p,before);}return false;}
- recordedTakes.sent(item);keepRecordedNotes(item,attempt);toast(`Recorded ${countLabel(notes.length,'note')} into ${p.name}.`);return true;
+ recordedTakes.sent(item);keepRecordedNotes(item,attempt,waits);toast(`Recorded ${countLabel(notes.length,'note')} into ${p.name}.`);return true;
 }
 function noteRecordTap(startVoice){return(current,pitch,velocity)=>{const voice=startVoice(current,pitch,velocity),session=noteRec;if(!session||current?.id!==session.channelId)return voice;if(session.mirror&&(!voice?.mirror||!session.mirror.positionAt()?.playing))return voice;const beat=noteRecordBeat();if(beat===null||!session.recorder.noteOn(pitch,velocity,beat))return voice;let released=false;return{...voice,ready:voice.ready,release(){if(!released){released=true;if(noteRec===session)session.recorder.noteOff(pitch,noteRecordBeat());}return voice.release();}};};}
 const flRecord=new FlRecord({dialog:(title,content)=>dialog(title,content,{className:'fl-record-dialog'}),listInputs:async()=>await freestyleHost()?.recording?.inputs?.()||[],setInput:input=>engine.recorder.setInput?.(input),onChange:()=>{try{paintRecordingButton();mixerView?.render();renderEffects();}catch{}}});

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {RecordedTakes,addTakeWhenPossible,channelInPattern,missingNotes} from './recorded-take.js';
+import {RecordedTakes,addTakeWhenPossible,afterRefusal,channelInPattern,hasTake,missingNotes,noteKeys} from './recorded-take.js';
 
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0)),DAY=86_400_000;
 /** One browser: storage and locks shared by its pages. `close(page)` ends the locks a page holds, as the browser does. */
@@ -41,18 +41,21 @@ test('only the person who played it gets it, only in its project, and not weeks 
  const b=browser(),one=b.page();one.begin(take(b));await tick();one.leave();one.close();const page=b.page();
  for(const scope of[{person:'bob'},{person:null},{projectId:'q'}]){assert.deepEqual((await resume(page,scope)).add,[]);assert.equal(b.data.size,1,JSON.stringify(scope));}
  b.wait(8*DAY);const late=await resume(page);assert.equal(late.add.length,0);assert.equal(late.old.length,1,'its person is told');assert.equal(b.data.size,0);
- page.write(take(b));b.wait(31*DAY);await resume(page,{person:'bob',projectId:'q'});assert.equal(b.data.size,0,'nothing stays for good');
+ page.write(take(b));page.clean();assert.equal(b.data.size,1);b.wait(31*DAY);b.page().clean();assert.equal(b.data.size,0,'nothing stays for good, whoever starts the page');
  const unknown=b.page();unknown.begin(take(b,{person:null}));await tick();unknown.leave();assert.equal(b.data.size,0,'nobody known: nothing stored');
 });
 test('its project left: another page may go on; no storage or no locks in this browser: the page still works',async()=>{
- const b=browser(),one=b.page(),item=one.begin(take(b));await tick();one.end(item,{keep:true});await tick();assert.equal(b.held.size,0);assert.equal((await resume(one)).add.length,1,'also the same page, when the project is opened again');
- const bare=b.page({storage:()=>{throw new Error('blocked');},locks:()=>undefined}),own=bare.begin(take(b));await tick();assert.equal(bare.has('t1'),true);assert.deepEqual((await resume(bare)).add,[]);bare.end(own);assert.equal(bare.has('t1'),false);
+ const b=browser(),one=b.page(),item=one.begin(take(b));await tick();assert.equal(one.end(item,{keep:true}),true);await tick();assert.equal(b.held.size,0);assert.equal((await resume(one)).add.length,1,'also the same page, when the project is opened again');
+ const bare=b.page({storage:()=>{throw new Error('blocked');},locks:()=>undefined}),own=bare.begin(take(b));await tick();assert.equal(bare.has('t1'),true);assert.deepEqual((await resume(bare)).add,[]);assert.equal(bare.end(own,{keep:true}),false,'the message must not promise what is not stored');assert.equal(bare.has('t1'),false);
  const quick=b.page(),short=quick.begin(take(b,{id:'t2'}));quick.end(short);await tick();assert.equal(b.data.has('vegetable:take:t2'),false,'ended before its lock was there');assert.equal(b.held.has('vegetable:take:t2'),false);
 });
-test('a repeat adds only what is not there yet, also when FL Studio gave the notes other ids',()=>{
- const notes=[{id:'n1',pitch:60,start:0},{id:'n2',pitch:62,start:1.0004}];
- assert.deepEqual(missingNotes(notes,[]).length,2);assert.deepEqual(missingNotes(notes,[{id:'n1',pitch:65,start:3}]).map(n=>n.id),['n2'],'moved meanwhile: still that note');
- assert.deepEqual(missingNotes(notes,[{id:'fl:3:s-n1',pitch:60,start:0},{id:'fl:3:77',pitch:62,start:1}]),[]);assert.equal(missingNotes([{pitch:60,start:0}],[{pitch:61,start:0}]).length,1,'no id is not the same id');
+test('a repeat adds only what is not there yet; the same riff played again is never taken for it',()=>{
+ const notes=[{id:'n1',pitch:60,start:0},{id:'n2',pitch:62,start:1.0004}],riff=[{id:'o1',pitch:60,start:.001},{id:'o2',pitch:62,start:1}],ids=(...args)=>missingNotes(...args).map(note=>note.id);
+ assert.deepEqual(ids(notes,[]),['n1','n2']);assert.deepEqual(ids(notes,riff),['n1','n2'],'an earlier take of the same notes');assert.deepEqual(ids(notes,[...riff,{id:'n1',pitch:65,start:3}]),['n2'],'moved meanwhile: still that note');
+ // FL Studio in the project: saved notes get other ids.
+ const had=noteKeys(riff),fl=[{id:'fl:3:s-n1',pitch:60,start:0},{id:'fl:3:77',pitch:62,start:1}];
+ assert.deepEqual(ids(notes,[...riff,...fl],had),[]);assert.deepEqual(ids(notes,riff,had),['n1','n2']);assert.deepEqual(ids(notes,[...riff,{id:'fl:3:77',pitch:62,start:1}],had),['n1']);
+ assert.deepEqual(ids([{id:'a',pitch:60,start:0},{id:'b',pitch:60,start:.002}],[{id:'fl:3:5',pitch:60,start:0}],[]),['b'],'one saved note stands for one note');assert.equal(missingNotes([{pitch:60,start:0}],[{pitch:61,start:0}]).length,1,'no id is not the same id');
 });
 test('a take follows its pattern by id only; a new pattern gets its saved id',async()=>{
  const own=id=>`pattern-source:${encodeURIComponent(JSON.stringify([id,'lane 1']))}`;
@@ -60,4 +63,15 @@ test('a take follows its pattern by id only; a new pattern gets its saved id',as
  const {allocatePatternSourceChannelId}=await import('./cloud-session.js');assert.equal(channelInPattern(allocatePatternSourceChannelId('new','lane',[],{scoped:true}),'new','saved'),allocatePatternSourceChannelId('saved','lane',[],{scoped:true}),'the ids this view really uses');
  const app=await readFile(new URL('./app.js',import.meta.url),'utf8'),part=app.slice(app.indexOf('let noteTakeRefusal=null'),app.indexOf('function noteRecordTap('));
  assert.doesNotMatch(part,/\.name===/);assert.match(part,/role==='viewer'\)return/);
+});
+test('only a confirmed save or a final refusal ends a take: no answer, a server fault or 429 keeps it',()=>{
+ for(const status of[0,401,408,409,425,429,500,502,503,504])assert.equal(afterRefusal({status,uncertain:false,sentSeq:5},5),'later',String(status));
+ for(const status of[400,403,404,410,413,422])assert.equal(afterRefusal({status,uncertain:false,sentSeq:5},5),'final',String(status));
+ assert.equal(afterRefusal({status:412,uncertain:false,sentSeq:5},5),'again');assert.equal(afterRefusal({status:412,uncertain:true,sentSeq:5},5),'later');assert.equal(afterRefusal(null,5),'later');
+ assert.equal(afterRefusal({status:403,uncertain:false,sentSeq:4},5),'again','not sent, behind the refused save of another edit');
+});
+test('a take in a new pattern whose page was closed before the answer: found by its saved id or by its notes',async()=>{
+ const b=browser(),one=b.page(),item=one.begin(take(b,{taken:{patternId:'local',channelId:'c',patternName:'Pattern 2',notes:[{id:'n1',pitch:60,start:0}]}}));await tick();one.patternsSaved({other:'x'});one.patternsSaved({local:'saved'});assert.equal(item.taken.patternId,'local','this page still shows it under its own id');one.leave();one.close();
+ assert.equal((await resume(b.page())).add[0].savedPatternId,'saved');
+ const notes=[{id:'n1',pitch:60,start:0},{id:'n2',pitch:62,start:1}];assert.equal(hasTake(notes,{notes:{c:[{id:'n2'}],d:[{id:'n1'}]}}),true);assert.equal(hasTake(notes,{notes:{c:[{id:'n1'}]}}),false);assert.equal(hasTake([{pitch:60,start:0}],{notes:{c:[{pitch:60,start:0}]}}),false,'by id only');
 });

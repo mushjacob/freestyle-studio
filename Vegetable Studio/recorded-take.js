@@ -19,10 +19,27 @@ export function addTakeWhenPossible(add,{blocked,sameProject,held=()=>true,gone=
  look();
 }
 
-/** The notes of a take that a channel does not have yet: by id, by the id FL Studio gives it, or by key and place (half a
- * tick at 96 PPQ). Asked when the take may have been saved already. */
-export function missingNotes(notes,have){
- return notes.filter(note=>!have.some(item=>note.id!=null&&flNoteKeyId(item.id)===flNoteKeyId(note.id)||item.pitch===note.pitch&&Math.abs(item.start-note.start)<.006));
+const keys=notes=>new Set((notes||[]).filter(note=>note.id!=null).map(note=>flNoteKeyId(note.id)));
+/** The notes of a take that a channel does not have yet, by id. Asked when the take may have been saved already.
+ * `had`: with FL Studio in the project saved notes get other ids. Then a note of the same key and place (half a tick at 96
+ * PPQ) is the saved one too, but not one that was there before the take (`had`, its ids): the same riff played again. */
+export function missingNotes(notes,have,had=null){
+ const known=keys(have),missing=notes.filter(note=>note.id==null||!known.has(flNoteKeyId(note.id)));if(!had)return missing;
+ const old=new Set(had),mine=keys(notes),free=have.filter(note=>!old.has(flNoteKeyId(note.id))&&!mine.has(flNoteKeyId(note.id)));
+ return missing.filter(note=>{const at=free.findIndex(item=>item.pitch===note.pitch&&Math.abs(item.start-note.start)<.006);if(at<0)return true;free.splice(at,1);return false;});
+}
+export const noteKeys=notes=>[...keys(notes)];
+
+/** The save of a take that did not have an answer arrived after all: every note is in this pattern, by id. */
+export function hasTake(notes,pattern){
+ const ids=keys(Object.values(pattern?.notes||{}).flat());return notes.every(note=>note.id!=null&&ids.has(flNoteKeyId(note.id)));
+}
+
+/** What a refused save means for the take. `again`: nothing was written, or it was not sent behind another refused save.
+ * `final`: Freestyle will not take these notes. `later`: no answer, a server fault, too many requests, signed out. */
+const FINAL=new Set([400,403,404,410,413,422]);
+export function afterRefusal(refused,seq){
+ if(refused&&seq>refused.sentSeq)return'again';if(refused&&FINAL.has(refused.status))return'final';return refused?.status===412&&!refused.uncertain?'again':'later';
 }
 
 /** The channel of a pattern that got its saved id meanwhile: rack channels carry the pattern id in their own. */
@@ -43,7 +60,8 @@ export class RecordedTakes{
  constructor({storage=()=>globalThis.localStorage,locks=()=>globalThis.navigator?.locks,now=Date.now,prefix='vegetable:take:'}={}){Object.assign(this,{storage,locks,now,prefix});this.open=new Map();}
  key(id){return `${this.prefix}${id}`;}
  read(id){try{const item=JSON.parse(this.storage().getItem(this.key(id))||'null');return item?.id===id&&item.projectId&&item.person&&Array.isArray(item.taken?.notes)&&item.taken.notes.length?item:null;}catch{return null;}}
- write(item){if(!item.person)return;try{this.storage().setItem(this.key(item.id),JSON.stringify(item));}catch{/* no storage in this browser */}}
+ /** False: nobody known, no storage in this browser, or it is full. */
+ write(item){if(!item.person)return false;try{this.storage().setItem(this.key(item.id),JSON.stringify(item));return true;}catch{return false;}}
  forget(id){try{this.storage().removeItem(this.key(id));}catch{/* no storage in this browser */}}
  stored(){const items=[];try{const storage=this.storage();for(let i=0;i<storage.length;i++){const key=storage.key(i);if(key?.startsWith(this.prefix)){const item=this.read(key.slice(this.prefix.length));if(item)items.push(item);}}}catch{/* no storage in this browser */}return items;}
  /** Resolves the function that gives the lock back, or null while another page works on this take. */
@@ -57,8 +75,12 @@ export class RecordedTakes{
  has(id){return this.open.has(id);}
  /** Its notes are in the project of this page: after a reload they may be saved already. */
  sent(item){item.sent=true;if(this.open.has(item.id))this.write(item);}
- /** This page is done with it. `keep`: another page of the same project goes on. */
- end(item,{keep=false}={}){const entry=this.open.get(item.id);this.open.delete(item.id);if(keep)this.write(item);else this.forget(item.id);entry?.release?.();}
+ /** New patterns got their saved ids: a page that opens later knows only those. */
+ patternsSaved(ids){for(const {item}of this.open.values()){const id=ids?.[item.taken.patternId];if(id&&item.savedPatternId!==id){item.savedPatternId=id;this.write(item);}}}
+ /** This page is done with it. `keep`: another page of the same project goes on; true if it is really stored for that. */
+ end(item,{keep=false}={}){const entry=this.open.get(item.id);this.open.delete(item.id);const stored=keep&&this.write(item);if(!keep)this.forget(item.id);entry?.release?.();return stored;}
+ /** Nothing stays for good, whoever played it. */
+ clean(){for(const item of this.stored())if(this.now()-(Number(item.at)||0)>FORGET_DAYS*DAY)this.forget(item.id);}
  /** The page goes away. From here on it adds nothing more; the locks end with it. */
  leave(){for(const {item}of this.open.values())this.write(item);this.open.clear();}
  /** The takes of this project that an earlier page left, for the person who played them: `add`, or `old` when too much time
@@ -66,7 +88,7 @@ export class RecordedTakes{
  async resume({projectId,person},{add,old}){
   let busy=0;
   for(const found of this.stored()){
-   const age=this.now()-(Number(found.at)||0);if(age>FORGET_DAYS*DAY){this.forget(found.id);continue;}
+   const age=this.now()-(Number(found.at)||0);
    if(!person||found.person!==person||found.projectId!==projectId||this.open.has(found.id))continue;
    const release=await this.claim(found.id);if(!release){busy++;continue;}
    // Another page may have finished it before its lock ended.

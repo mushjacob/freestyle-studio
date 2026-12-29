@@ -223,7 +223,7 @@ export class PatternPreviewArm{
   const text=await response.text().catch(()=>'');let data=null;try{data=JSON.parse(text);}catch{}
   if(!response.ok){
    if(data?.code==='stale_preview_request'){const floor=Number(data.stopped_through_preview_request_id)||0;if(floor>this.requestId)this.requestId=floor;return {stopped:true,code:'stale_preview_request'};}
-   throw Object.assign(new Error(`patterns/preview ${response.status}: ${String(data?.error||data?.message||text).slice(0,160)}`),{status:response.status,code:data?.code});
+   throw Object.assign(new Error(`patterns/preview ${response.status}: ${String(data?.error?.message||data?.message||(typeof data?.error==='string'?data.error:text)).slice(0,160)}`),{status:response.status,code:data?.code??data?.error?.code});
   }
   this.stats.lastStartMs=Math.round(performance.now()-started);
   return {...data,preview_request_id:data?.preview_request_id??requestId};
