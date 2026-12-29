@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ENGINE_CONTROLS,VOLUME,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,lfoPath,liveFields,playableOptions,playbackModeItems,savedFields,knobArc,knobPoint,rangeFromTurns,rangeTurns,sampleFile,samplerField,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
+import {ENGINE_CONTROLS,VOLUME,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,lfoPath,liveFields,playableOptions,playbackModeItems,savedFields,knobArc,knobPoint,rangeFromTurns,rangeTurns,sampleFile,samplerField,tensionLevel,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
 
 test('volume: 100% sits where the window draws it, and every knob value survives a turn there and back',()=>{
- assert.equal(VOLUME.turn(1),.78125);assert.equal(VOLUME.at(VOLUME.turn(1)),1);assert.equal(VOLUME.at(1),2);assert.equal(VOLUME.at(0),0);assert.match(VOLUME.text(0),/−∞/);
+ assert.ok(Math.abs(VOLUME.turn(1)-.78125)<1e-9);assert.equal(VOLUME.at(VOLUME.turn(1)),1);assert.equal(VOLUME.at(1),1.815);assert.equal(VOLUME.turn(2),1);assert.equal(VOLUME.at(0),0);assert.match(VOLUME.text(0),/−∞/);
  for(const [name,control]of Object.entries(ENGINE_CONTROLS)){if(control.flag||control.options)continue;assert.ok(Math.abs(valueAt(control,turnOf(control,control.rest))-control.rest)<control.step+1e-9,name);assert.equal(valueAt(control,1),control.max,name);assert.equal(valueAt(control,0),control.min,name);}
 });
 test('sample start and length: the length knob is a part of what is left, and a full sample clears the range',()=>{
@@ -44,14 +44,21 @@ test('a cancelled change goes back to what is saved, or to the resting value of 
 });
 test('an envelope is saved with all its settings, others stay as they are',()=>{
  const plays=new Set(['pan','env.volume.enabled','env.volume.attackSec','env.volume.sustain','env.pitch.sustain','lfo.volume.amount']),changed={env:{volume:{enabled:true}}};
- assert.deepEqual(completeSampler({env:{volume:{enabled:true,sustain:.7}}},changed,plays),{env:{volume:{enabled:true,sustain:.7,attackSec:.284}}});
+ assert.deepEqual(completeSampler({env:{volume:{enabled:true,sustain:.7}}},changed,plays),{env:{volume:{enabled:true,sustain:.7,attackSec:.463}}});
  const sampler={pan:.2};assert.equal(completeSampler(sampler,{pan:.2},plays),sampler);
 });
 test('the envelope is drawn like its knobs: the decay ends at the sustain level, and all of it stays in the box',()=>{
  const rest=name=>ENGINE_CONTROLS[`env.volume.${name}`].rest,{points}=envelopePath(rest,{width:273,height:84});
  for(const [name,x]of Object.entries({delay:2,attack:29,hold:57,decay:82,release:110}))assert.ok(Math.abs(points[name][0]-x)<1,name);assert.ok(Math.abs(points.decay[1]-50.8)<.1);
- const long=envelopePath(name=>/Sec$/.test(name)?10:0,{width:273,height:84});assert.ok(long.points.release[0]<=273);
- assert.equal(new Set(lfoPath({shape:'sine',delaySec:0,attackSec:0,amount:0,speedHz:2},{width:20,height:10}).match(/ [\d.]+/g)).size,1,'no amount, a flat line');
+ const long=envelopePath(name=>/Sec$/.test(name)?64:0,{width:273,height:84});assert.ok(long.points.release[0]<=273);
+ assert.equal(new Set(lfoPath({shape:'sine',delaySec:0,attackSec:0,amount:0,periodSec:.5},{width:20,height:10}).match(/ [\d.]+/g)).size,1,'no amount, a flat line');
+});
+test('knob scales match what the original program rendered',()=>{
+ const near=(a,b,part,what)=>assert.ok(Math.abs(a-b)<=b*part,`${what}: ${a} instead of ${b}`),time=ENGINE_CONTROLS['env.volume.attackSec'];
+ for(const [turn,gain]of[[2500/12800,.0597],[5000/12800,.1553],[1,1]])near(VOLUME.at(turn)/VOLUME.at(1),gain,.01,'volume');
+ for(const [raw,sec]of[[20000,.4688],[30000,1.4532],[45000,7.2918],[65536,64]])near(valueAt(time,raw/65536),sec,.015,'envelope time');
+ for(const [raw,ticks]of[[1024,24],[1200,43],[1350,70]])near(valueAt(ENGINE_CONTROLS['arp.timeBeats'],(raw-447)/1000)*96,ticks,.03,'arpeggiator time');
+ for(const [part,tension,level]of[[.5,-1,.0382],[.5,-.5,.2514],[.25,-.25,.1982],[.5,.5,.7486],[.1,1,.4764]])near(tensionLevel(part,tension),level,.005,'tension');
 });
 test('a menu offers only what the engine plays',()=>{
  assert.equal(playableOptions({fields:['stretch.mode']},'stretch.mode').size,8);assert.deepEqual([...playableOptions({options:{'stretch.mode':['resample']}},'stretch.mode')],['resample']);
