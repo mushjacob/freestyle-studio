@@ -218,6 +218,70 @@ host.dawRoom = {
   which is closed and joined again. A server that pings the page itself (protocol-level ping) is not affected by
   timer throttling.
 
+## Sampler channels: `capabilities.channelSampler`
+
+Vegetable Studio's Channel settings window edits a sample channel. Name, color, volume, on/off, mixer track, sample range,
+root note, `samplePlaybackMode`, `sampleReleaseTauSec` and `cutGroup` are channel fields that play today. Everything else is
+one `sampler` object on the pattern source, and each of its settings works as soon as the host names it:
+
+```js
+capabilities.channelSampler = {
+  fields: ['pan', 'pitch', 'loop.start', 'env.volume.attackSec', …], // what the engine plays; the rest is shown greyed out
+  options: {'stretch.mode': ['resample']},                           // optional: the menu entries it plays, per setting
+  live: true                                                         // it takes `set_pattern_channel` (below)
+}
+```
+
+**While a control moves**, with `live: true`, the view sends on the project's control channel at most every 33 ms per control:
+
+```json
+{"type":"set_pattern_channel","pattern_id":"…","channel_id":"…","fields":{"sampler.env.volume.attackSec":0.28},"id":"…","key":"…"}
+```
+
+`fields` has flat names: `volume`, `muted`, `rootPitch`, `sampleRange`, `samplePlaybackMode`, `sampleReleaseTauSec`,
+`cutGroup` and `sampler.<setting>`. The engine applies them at once to that channel, sounding voices included, without
+rendering again, and saves nothing. Letting go sends the final value once more and then saves it with the channel PATCH
+(one Undo step). After Escape or a refused save the view sends the saved values back the same way.
+
+**Saved**: the PATCH replaces `sampler` as a whole, so the view always sends the complete object. An `env`, `lfo`, `arp` or
+`echo` branch is saved with all the settings the host lists; any other missing setting has its default.
+
+| Setting | Values (default) |
+|---|---|
+| `pan` | −1…1 (0) |
+| `pitch` | semitones, −48…48 (0) |
+| `startOffset`, `loop.start`, `loop.end` | part of the trimmed sample, 0…1 (0, 0, 1) |
+| `loop.enabled`, `loop.pingPong` | true / false (false) |
+| `declick` | `out` (default), `transient`, `transient_bleed`, `generic_bleed`, `smooth_bleed`, `crossfade_bleed`, `none` |
+| `stretch.mode` | `resample` (default), `auto`, `stretch`, `stretch_pro`, `generic`, `mono`, `slice_stretch`, `slice_map` |
+| `stretch.pitchCents`, `.multiplier`, `.timeSec` | −1200…1200 (0), 0.25…4 (1), 0…60, where 0 means off (0) |
+| `removeDc`, `normalize`, `reverse`, `reversePolarity`, `fadeStereo`, `swapStereo` | true / false (false) |
+| `fadeIn`, `fadeOut`, `crossfade`, `trim` | 0…1 (0) |
+| `fx.boost`, `.ringMix`, `.ringFreq`, `.res`, `.reverb` | 0…1 (0); `fx.cut` 0…1 (1) |
+| `fx.eq`, `.stereoDelay`, `.pogo` | −1…1 (0) |
+| `fx.clip`, `fx.reverbType` | true / false (false); `a` (default) or `b` |
+| `env.<volume\|modX\|modY\|pitch>.enabled` | true / false (false) |
+| `env.….delaySec`, `.attackSec`, `.holdSec`, `.decaySec`, `.releaseSec` | seconds, 0…10 (0, 0.284, 0.284, 0.961, 0.284). The decay is the time from full level to silence, so it reaches the sustain level after `decaySec × (1 − sustain)` |
+| `env.….sustain` | 0…1 (0.39) |
+| `env.….attackTension`, `.decayTension`, `.releaseTension` | −1…1 (0, 0, −0.8); below 0 most of the change comes first |
+| `env.….amount` | −1…1 (0); not for `volume` |
+| `lfo.<pan\|volume\|modX\|modY\|pitch>.shape` | `sine` (default), `triangle`, `square` |
+| `lfo.….delaySec`, `.attackSec`, `.amount`, `.speedHz` | 0…10 (0, 0.284), −1…1 (0), 0.05…50 (1.58) |
+| `lfo.….global` | true / false (false): one LFO for all notes |
+| `env.….tempoSync`, `lfo.….tempoSync` | true / false (false): the times and the speed are meant at 120 BPM and scale with the tempo |
+| `filter.type` | `fast_lp` (default), `lp`, `bp`, `hp`, `bs`, `lpx2`, `svf_lp`, `svf_lpx2` |
+| `filter.modX`, `filter.modY` | cutoff and resonance, 0…1 (1, 0) |
+| `levels.pan`, `.volume`, `.modX`, `.modY` | −1…1 (0), 0…2 (1), −1…1 (0) |
+| `poly.max`, `.mono`, `.porta`, `.slideSec` | 0…64, 0 means no limit (0); false; false; 0…2 (0.031) |
+| `time.gate`, `.shift`, `.swing`, `.fullPorta` | 0…1, 1 means no gate (1); 0…1 of a step (0); 0…1 of the rack's swing (1); true |
+| `track.<velocity\|key>.pan`, `.modX`, `.modY`, `.mid` | −1…1 (0); `mid` 0…1 (0.5) for velocity, 0…127 (60) for key |
+| `cut`, `cutBy` | 0…64, 0 means none (0). Until both are listed, both show and set `cutGroup` |
+| `arp.direction` | `off` (default), `up`, `down`, `up_down`, `up_down_twice`, `random` |
+| `arp.timeBeats`, `.gate`, `.range`, `.repeat`, `.slide`, `.chord` | 0.0625…4 (0.25), 0…1 (1), 1…8 octaves (1), 1…8 (1), false, `none`, `auto`, `auto_sustain` (default) or a chord name |
+| `echo.feed` | volume of each echo against the one before, 0…2 (0, off) |
+| `echo.pan`, `.modX`, `.modY`, `.pitchCents`, `.timeBeats`, `.count`, `.pingPong`, `.fat` | −1…1 (0) three times, −1200…1200 (0), 0.0625…4 (0.5), 1…10 (4), false, false |
+| `key.fineCents`, `.mainPitch`, `.addToKey`, `.low`, `.high` | −100…100 (0), true, false, 0…127 (0, 127) |
+
 ## Standalone mapping onto the public API
 
 | App call | Public Studio API v1 |

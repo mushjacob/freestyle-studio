@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ENGINE_CONTROLS,VOLUME,fieldsFor,gridStep,knobArc,knobPoint,rangeFromTurns,rangeTurns,sampleFile,samplerField,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
+import {ENGINE_CONTROLS,VOLUME,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,lfoPath,liveFields,playableOptions,playbackModeItems,savedFields,knobArc,knobPoint,rangeFromTurns,rangeTurns,sampleFile,samplerField,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
 
 test('volume: 100% sits where the window draws it, and every knob value survives a turn there and back',()=>{
  assert.equal(VOLUME.turn(1),.78125);assert.equal(VOLUME.at(VOLUME.turn(1)),1);assert.equal(VOLUME.at(1),2);assert.equal(VOLUME.at(0),0);assert.match(VOLUME.text(0),/−∞/);
@@ -33,4 +33,29 @@ test('drawing: knobs start at the bottom, the wave keeps its loudest peak, the g
  const peaks=Array(100).fill(.1);peaks[50]=1;const paths=wavePaths(peaks,{width:20,height:10,columns:10});assert.match(paths.peak,/ 0L/,'the loud peak reaches the top');assert.equal(wavePaths([],{}),null);
  for(const span of [.02,.66,1.2,30])assert.ok(span/gridStep(span)<=4);
  assert.deepEqual(sampleFile({mimeType:'audio/wav'},'808 Clap'),{name:'808 Clap',ext:'.wav'});assert.deepEqual(sampleFile({filename:'a.b.mp3'},'x'),{name:'a.b',ext:'.mp3'});
+});
+test('a moving control is sent under flat names, and only what is heard',()=>{
+ assert.deepEqual(liveFields({volume:.5,sampleRange:{offsetSec:1,durationSec:2},sampler:{env:{pitch:{amount:.2}},pan:0}}),{volume:.5,sampleRange:{offsetSec:1,durationSec:2},'sampler.env.pitch.amount':.2,'sampler.pan':0});
+ assert.deepEqual(heardFields({name:'x',color:'#fff',outputLaneId:null,muted:true}),{muted:true});
+});
+test('a cancelled change goes back to what is saved, or to the resting value of a setting nobody saved',()=>{
+ const channel={volume:.8,mute:false,cloudSource:{rootPitch:62,sampler:{pan:.3}}};
+ assert.deepEqual(savedFields(channel,['volume','muted','rootPitch','sampleRange','sampler.pan','sampler.env.volume.sustain']),{volume:.8,muted:false,rootPitch:62,sampleRange:null,'sampler.pan':.3,'sampler.env.volume.sustain':.39});
+});
+test('an envelope is saved with all its settings, others stay as they are',()=>{
+ const plays=new Set(['pan','env.volume.enabled','env.volume.attackSec','env.volume.sustain','env.pitch.sustain','lfo.volume.amount']),changed={env:{volume:{enabled:true}}};
+ assert.deepEqual(completeSampler({env:{volume:{enabled:true,sustain:.7}}},changed,plays),{env:{volume:{enabled:true,sustain:.7,attackSec:.284}}});
+ const sampler={pan:.2};assert.equal(completeSampler(sampler,{pan:.2},plays),sampler);
+});
+test('the envelope is drawn like its knobs: the decay ends at the sustain level, and all of it stays in the box',()=>{
+ const rest=name=>ENGINE_CONTROLS[`env.volume.${name}`].rest,{points}=envelopePath(rest,{width:273,height:84});
+ for(const [name,x]of Object.entries({delay:2,attack:29,hold:57,decay:82,release:110}))assert.ok(Math.abs(points[name][0]-x)<1,name);assert.ok(Math.abs(points.decay[1]-50.8)<.1);
+ const long=envelopePath(name=>/Sec$/.test(name)?10:0,{width:273,height:84});assert.ok(long.points.release[0]<=273);
+ assert.equal(new Set(lfoPath({shape:'sine',delaySec:0,attackSec:0,amount:0,speedHz:2},{width:20,height:10}).match(/ [\d.]+/g)).size,1,'no amount, a flat line');
+});
+test('a menu offers only what the engine plays',()=>{
+ assert.equal(playableOptions({fields:['stretch.mode']},'stretch.mode').size,8);assert.deepEqual([...playableOptions({options:{'stretch.mode':['resample']}},'stretch.mode')],['resample']);
+});
+test('every playback mode can be chosen, and the present one is ticked however it is spelled',()=>{
+ let chosen=null;const items=playbackModeItems('one_shot',mode=>chosen=mode);assert.deepEqual(items.map(item=>item.checked),[true,false,false,false,false]);items[2].run();assert.equal(chosen,'gate');
 });

@@ -5,6 +5,8 @@
  *  - lane solo   {type:'set_track_soloed',track_id:-1,lane_id,soloed}       key `solo:<lane>`
  *  - lane plugin {type:'set_plugin_param',lane_id,plugin_index,parameter_index,value_norm,
  *                 expected_plugin_type,expected_plugin_instance_id}          key `plugin:<lane>:<slot>:<param>`
+ *  - sampler     {type:'set_pattern_channel',pattern_id,channel_id,fields}  key `channel:<pattern>:<channel>:<names>`
+ *                 only when capabilities.channelSampler.live is true
  * CloudMonitor.sendControl adds project_id, seq, control_route and sent_at_ms.
  * Durable lane IDs are the identity; runtime numeric track IDs are never
  * promoted (Pro also sends track_id:-1 with lane_id when it has no binding).
@@ -41,6 +43,11 @@ export function livePluginParameterMessage({laneId,pluginIndex,parameterIndex,va
  if(!id(laneId)||!Number.isInteger(pluginIndex)||pluginIndex<0||!Number.isInteger(parameterIndex)||parameterIndex<0||!finite(valueNorm)||valueNorm<0||valueNorm>1||!id(instanceId))return null;
  return{type:'set_plugin_param',lane_id:laneId,plugin_index:pluginIndex,parameter_index:parameterIndex,value_norm:valueNorm,expected_plugin_type:String(pluginType||'').toLowerCase(),expected_plugin_instance_id:instanceId};
 }
+/** Sampler settings of one channel while a control moves: heard at once, not saved. */
+export function livePatternChannelMessage({patternId,channelId,fields}={}){
+ if(!id(patternId)||!id(channelId)||!fields||typeof fields!=='object'||Array.isArray(fields)||!Object.keys(fields).length)return null;
+ return{type:'set_pattern_channel',pattern_id:patternId,channel_id:channelId,fields:{...fields}};
+}
 const TRACK_FIELDS={set_track_gain:['gain','gain'],set_track_muted:['mute','muted'],set_track_soloed:['solo','soloed']};
 const revisionOf=value=>{for(const key of ['mix_revision','mixRevision']){const found=value?.[key];if(Number.isSafeInteger(found)&&found>=0)return found;}return null;};
 /** {id,status,data} of a documented ack frame, or null. */
@@ -49,7 +56,7 @@ export function liveControlAckReference(data){
  return{id:data.id,status:typeof data.status==='string'?data.status:null,data};
 }
 const commandId=()=>globalThis.crypto?.randomUUID?.()||`live-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-export const liveControlKey=message=>!message?'':message.type==='set_plugin_param'?`plugin:${message.lane_id}:${message.plugin_index}:${message.parameter_index}`:`${{set_track_gain:'gain',set_track_muted:'mute',set_track_soloed:'solo'}[message.type]}:${message.lane_id}`;
+export const liveControlKey=message=>!message?'':message.type==='set_pattern_channel'?`channel:${message.pattern_id}:${message.channel_id}:${Object.keys(message.fields).sort()}`:message.type==='set_plugin_param'?`plugin:${message.lane_id}:${message.plugin_index}:${message.parameter_index}`:`${{set_track_gain:'gain',set_track_muted:'mute',set_track_soloed:'solo'}[message.type]}:${message.lane_id}`;
 
 export class CloudLiveControl{
  constructor({monitor,getProjectId=()=>monitor?.projectId,intervalMs=LIVE_CONTROL_INTERVAL_MS,now=()=>globalThis.performance?.now?.()??Date.now(),setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=timer=>clearTimeout(timer)}={}){
@@ -95,8 +102,8 @@ export class CloudLiveControl{
   let valid=this.current(entry.scope);if(valid&&entry.valid)try{valid=entry.valid()!==false;}catch{valid=false;}
   if(!valid){this.stats.dropped++;this.stats.last={key:entry.key,status:'stale'};this.cancel(entry.key);return'unavailable';}
   // A mix command carries its own id: its documented ack is matched by that id (never seq).
-  const id=TRACK_FIELDS[message.type]?commandId():null,outgoing=id?{...message,id}:message;
-  try{const receipt=this.monitor.sendControl(outgoing);entry.lastSentAt=this.now();this.stats.sent++;if(id){this.sent.push({id,peer:entry.scope.peer,projectId:entry.scope.projectId,message:{type:message.type,lane_id:message.lane_id,[TRACK_FIELDS[message.type][1]]:message[TRACK_FIELDS[message.type][1]]}});if(this.sent.length>64)this.sent.splice(0,this.sent.length-64);}this.stats.last={key:entry.key,status:'sent',seq:receipt?.seq??null,acknowledged:false};return'sent';}
+  const track=TRACK_FIELDS[message.type],id=track||message.type==='set_pattern_channel'?commandId():null,outgoing=id?{...message,id}:message;
+  try{const receipt=this.monitor.sendControl(outgoing);entry.lastSentAt=this.now();this.stats.sent++;if(track){this.sent.push({id,peer:entry.scope.peer,projectId:entry.scope.projectId,message:{type:message.type,lane_id:message.lane_id,[TRACK_FIELDS[message.type][1]]:message[TRACK_FIELDS[message.type][1]]}});if(this.sent.length>64)this.sent.splice(0,this.sent.length-64);}this.stats.last={key:entry.key,status:'sent',seq:receipt?.seq??null,acknowledged:false};return'sent';}
   catch(error){this.stats.dropped++;this.stats.last={key:entry.key,status:'failed',error:error.message};this.cancel(entry.key);return'unavailable';}
  }
 }
