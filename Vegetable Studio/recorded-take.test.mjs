@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {RecordedTakes,addTakeWhenPossible,afterRefusal,channelInPattern,hasTake,missingNotes,noteKeys} from './recorded-take.js';
+import {RecordedTakes,addTakeWhenPossible,afterRefusal,channelInPattern,hasTake,missingNotes,noteKeys,takeIn} from './recorded-take.js';
 
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0)),DAY=86_400_000;
 /** One browser: storage and locks shared by its pages. `close(page)` ends the locks a page holds, as the browser does. */
@@ -74,4 +74,14 @@ test('a take in a new pattern whose page was closed before the answer: found by 
  const b=browser(),one=b.page(),item=one.begin(take(b,{taken:{patternId:'local',channelId:'c',patternName:'Pattern 2',notes:[{id:'n1',pitch:60,start:0}]}}));await tick();one.patternsSaved({other:'x'});one.patternsSaved({local:'saved'});assert.equal(item.taken.patternId,'local','this page still shows it under its own id');one.leave();one.close();
  assert.equal((await resume(b.page())).add[0].savedPatternId,'saved');
  const notes=[{id:'n1',pitch:60,start:0},{id:'n2',pitch:62,start:1}];assert.equal(hasTake(notes,{notes:{c:[{id:'n2'}],d:[{id:'n1'}]}}),true);assert.equal(hasTake(notes,{notes:{c:[{id:'n1'}]}}),false);assert.equal(hasTake([{pitch:60,start:0}],{notes:{c:[{pitch:60,start:0}]}}),false,'by id only');
+});
+test('FL Studio linked, two channels with the same keys and places, the first save gets a 503: the take is not taken for saved',()=>{
+ const hat=[{id:'h1',pitch:72,start:0},{id:'h2',pitch:72,start:1}],kick=[{id:'k0',pitch:72,start:3}],taken={patternId:'a',channelId:'kick',notes:[{id:'n1',pitch:72,start:0},{id:'n2',pitch:72,start:1}]},had=noteKeys(kick),pattern=notes=>({id:'a',notes});
+ assert.equal(takeIn(pattern({hat,kick}),taken,had),false,'only the hi-hat has them');assert.equal(takeIn(pattern({hat}),taken,had),false);
+ // Saved after all: under their ids, or in the kick under the ids FL gives.
+ assert.equal(takeIn(pattern({hat,kick:[...kick,...taken.notes]}),taken,had),true);assert.equal(takeIn(pattern({hat,other:taken.notes}),taken,had),true,'an id is unique, whatever the channel is called now');
+ const fl=[{id:'fl:3:8',pitch:72,start:0},{id:'fl:3:9',pitch:72,start:1}];assert.equal(takeIn(pattern({hat,kick:[...kick,...fl]}),taken,had),true);assert.equal(takeIn(pattern({hat,kick:[...kick,fl[0]]}),taken,had),false,'one is missing');
+ assert.equal(takeIn(pattern({hat,kick:[...kick,...fl]}),taken),false,'without FL Studio by id only');
+ // A new pattern got its saved id: its channel has it in its own.
+ const own=id=>`pattern-source:${encodeURIComponent(JSON.stringify([id,'kick']))}`;assert.equal(takeIn({id:'saved',notes:{hat,[own('saved')]:fl}},{...taken,patternId:'new',channelId:own('new')},[]),true);
 });

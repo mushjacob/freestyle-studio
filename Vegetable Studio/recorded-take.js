@@ -48,6 +48,13 @@ export function channelInPattern(channelId,from,to){
  try{const key=JSON.parse(decodeURIComponent(parts[1]));if(!Array.isArray(key)||String(key[0])!==String(from))return channelId;key[0]=String(to);return `pattern-source:${encodeURIComponent(JSON.stringify(key))}${parts[2]||''}`;}catch{return channelId;}
 }
 
+/** All notes of the take are in this saved pattern. An id counts in every channel; key and place (see `missingNotes`) only
+ * in the channel that was recorded: `had` knows no other, and a hi-hat may well have the keys and beats of a kick. */
+export function takeIn(pattern,taken,had=null){
+ const all=Object.values(pattern?.notes||{}).flat(),missing=new Set(missingNotes(taken.notes,all));if(!missing.size)return true;if(!had)return false;
+ return !missingNotes(taken.notes,pattern.notes[channelInPattern(taken.channelId,taken.patternId,pattern.id)]||[],had).some(note=>missing.has(note));
+}
+
 const DAY=86_400_000;
 /** Takes are not added any more after this time: notes must not appear in a project long after they were played. */
 export const TAKE_DAYS=7;

@@ -114,7 +114,7 @@ import {collectPatternPreviewEvents,patternPreviewSvg,patternLengthBeats} from '
 import {setPatternLengthBars,growPatternForNotes} from './pattern-length.js';
 import {BAR,GAP,LINKED_STEPS,MAX_STEPS,PITCH,fitRow,gridColumns,gridView,keepFarSteps,lengthAfter} from './rack-grid.js';
 import {NoteRecorder,pruneScoreLog,scoreLogToNotes} from './note-recorder.js';
-import {RecordedTakes,TAKE_DAYS,addTakeWhenPossible,afterRefusal,channelInPattern,hasTake,missingNotes,noteKeys} from './recorded-take.js';
+import {RecordedTakes,TAKE_DAYS,addTakeWhenPossible,afterRefusal,channelInPattern,hasTake,missingNotes,noteKeys,takeIn} from './recorded-take.js';
 import {computePlaylistGesture} from './playlist-edits.js';
 import {trimPlaylistClipStart,playlistTrimEdge} from './playlist-trim.js';
 import {slipPlaylistClipContents} from './playlist-slip.js';
@@ -4347,7 +4347,7 @@ async function saveWorksAgain(item,waits){
 const unanswered=new Set();
 function takeArrived(item){
  const saved=engine.snapshot,{taken}=item,p=saved?.patterns?.find(x=>x.id===taken.patternId||x.id===(engine.savedPatternIds?.[taken.patternId]??item.savedPatternId));
- if(!recordedTakes.has(item.id)||!p||engine.projectId!==item.projectId||missingNotes(taken.notes,Object.values(p.notes||{}).flat(),item.had).length)return false;
+ if(!recordedTakes.has(item.id)||!p||engine.projectId!==item.projectId||!takeIn(p,taken,item.had))return false;
  unanswered.delete(item);recordedTakes.end(item);toast(`${takeSize(item)} saved in ${p.name}.`);return true;
 }
 /** What makes edit() refuse. Asked before a take is added, so that waiting shows no message. */
