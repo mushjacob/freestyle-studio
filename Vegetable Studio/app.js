@@ -3700,7 +3700,7 @@ function adoptChannelReceipt(data){
  if(next.patterns.some(pattern=>pattern.id===project.selectedPattern))next.selectedPattern=project.selectedPattern;
  s.rawProject=nextRaw;s.rawState=nextState;s.project=next;engine.acceptSaved(next);return true;
 }
-function channelOps(){rackChannelOps||=new PatternChannelOps({getScope:fileImportScope,read:readChannelRack,adopt:adoptChannelReceipt,revision:()=>engine.session.rawProject?.timelineRevision,savedSources:savedPatternSources,history:engine.patternHistory,flush:()=>engine.flush(),hold:()=>engine.holdEdits()});rackChannelOps.history=engine.patternHistory;return rackChannelOps;}
+function channelOps(){rackChannelOps||=new PatternChannelOps({getScope:fileImportScope,read:readChannelRack,adopt:adoptChannelReceipt,revision:()=>engine.session.rawProject?.timelineRevision,savedSources:savedPatternSources,history:engine.patternHistory,flush:()=>engine.flush(),hold:()=>engine.holdEdits(),fence:write=>engine.session.fenceMutation(write)});rackChannelOps.history=engine.patternHistory;return rackChannelOps;}
 const samplerWaveforms=new SampleWaveformCache({buckets:2048});
 channelSettings=new ChannelSettingsView({
  getChannel:id=>project.channels.find(c=>c.id===id)||null,getProjectId:()=>engine.projectId,waveforms:samplerWaveforms,roughWaveform:(projectId,fileId)=>rackWaveforms.peek(projectId,fileId),

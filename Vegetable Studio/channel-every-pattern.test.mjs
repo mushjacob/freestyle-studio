@@ -186,6 +186,9 @@ test('a later save time alone never locks Undo when the project is read again; a
  const history=new CloudPatternHistory({engine:{session:{}}});history.context=()=>({projectId:'p',trackId:'t',contextVersion:1});
  history.observe(project(.8,'2026-01-01T00:00:00Z'));history.entries=[{kind:'external_step'}];history.index=1;
  history.observe(project(.8,'2026-01-01T00:00:05Z'));assert.equal(history.blocked,null);assert.equal(history.entries.length,1);assert.equal(history.drifted(project(.8,'2026-01-01T00:00:09Z')),false);
+ // Opening a new project can switch its link on; a new title or tempo is a change.
+ const shared=(more)=>{const next=project(.8,'2026-01-01T00:00:09Z');return{...next,cloud:{...next.cloud,rawProject:{...next.cloud.rawProject,...more}}};};
+ assert.equal(history.drifted(shared({share:{linkEnabled:true},role:'owner',studioUrl:'https://x'})),false);assert.equal(history.drifted(shared({title:'Renamed'})),true);assert.equal(history.drifted(shared({timingMap:{revision:2}})),true);
  assert.equal(history.drifted(project(.3,'2026-01-01T00:00:09Z')),true);history.observe(project(.3,'2026-01-01T00:00:09Z'));assert.match(String(history.blocked),/changed outside/);
 });
 
@@ -207,4 +210,8 @@ test('recorded notes wait until an edit is possible and are added once; only lea
  assert.deepEqual(run(),{added:1,asked:1,gone:0,looks:1,left:0},'at once when nothing is in the way');
  const held=run({busy:80});assert.equal(held.added,1);assert.equal(held.asked,1,'no refused edit, so nothing is shown while a knob is held');
  assert.equal(run({refuse:3}).added,1);const left=run({busy:80,leaveAt:20});assert.equal(left.added,0);assert.equal(left.gone,1);assert.equal(left.left,0);
+});
+test('a channel save is fenced: a project read under way when it starts is not adopted over it',async()=>{
+ const s=studio(),seen=[];s.ops.fence=async write=>{seen.push(['start',s.volumes()[0]]);const result=await write();seen.push(['end',s.calls.length]);return result;};
+ await s.ops.update('a','kick-a',{volume:.8});assert.deepEqual(seen,[['start',1],['end',1]]);await s.steps[0].undo();assert.equal(seen.length,4,'Undo too');
 });
