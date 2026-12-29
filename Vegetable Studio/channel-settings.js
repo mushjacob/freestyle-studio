@@ -4,7 +4,8 @@
  * the channel PATCH already accepts (name, color, volume, outputLaneId).
  * Settings the engine does not play yet are in ENGINE_CONTROLS. */
 import {flNoteName} from './fl-note-name.js';
-import {CHORD_TYPES} from './piano-note-tools.js';
+import {ARP_CHORDS,ARP_SCALES} from './arp-chords.js';
+import {FL_STRETCH_MODES,flStretchBeatsText} from './fl-time-stretch.js';
 
 export const NEEDS_ENGINE='Freestyle’s sampler does not play this setting yet';
 export const MIN_RANGE_SEC=.01;
@@ -124,9 +125,10 @@ export const ENGINE_CONTROLS=Object.freeze({
  startOffset:part('Start offset'),'loop.start':part('Loop start'),'loop.end':part('Loop end',1),'loop.enabled':flag('Use loop points'),'loop.pingPong':flag('Ping pong loop'),
  declick:{label:'Declicking mode',rest:'out',options:[['out','Out only (no bleeding)'],['transient','Transient (no bleeding)'],['transient_bleed','Transient (bleeding)'],['generic_bleed','Generic (bleeding)'],['smooth_bleed','Smooth (bleeding)'],['crossfade_bleed','Crossfade (bleeding)'],['none','No declicking']]},
  'stretch.pitchCents':{label:'Pitch',min:-1200,max:1200,rest:0,step:1,text:cents},
- 'stretch.multiplier':{label:'Time multiplier',min:.25,max:4,rest:1,step:.01,log:true,centered:true,text:value=>`${Math.round(value*100)}%`},
- 'stretch.timeSec':{label:'Time',min:0,max:60,rest:0,step:.01,curve:3,text:time},
- 'stretch.mode':{label:'Stretching mode',rest:'resample',options:[['auto','Auto'],['resample','Resample'],['stretch','Stretch'],['stretch_pro','Stretch pro'],['generic','Generic'],['mono','Mono'],['slice_stretch','Slice stretch'],['slice_map','Slice map']]},
+ 'stretch.multiplier':{label:'Time multiplier',min:.25,max:4,rest:1,step:.001,log:true,centered:true,text:value=>`${Math.round(value*100)}%`},
+ 'stretch.timeBeats':{label:'Time',min:0,max:192,rest:0,step:1/192,text:value=>value>0?flStretchBeatsText(Number(value.toFixed(2))):'(none)'},
+ 'stretch.mode':{label:'Stretching mode',rest:'resample',options:FL_STRETCH_MODES.map(({id,label})=>[id,label.replace(/^E/,'e').replace('pro','Pro')]),
+  menu:[{heading:'Realtime'},'resample','stretch','stretch_pro',{heading:'Offline'},'e3_generic','e3_mono',{heading:'Special'},'slice_stretch','slice_map',null,'auto',{heading:'Legacy'},'e2_generic','e2_transient','e2_mono','e2_speech']},
  removeDc:flag('Remove DC offset'),normalize:flag('Normalize'),reverse:flag('Reverse'),reversePolarity:flag('Reverse polarity'),fadeStereo:flag('Fade stereo'),swapStereo:flag('Swap stereo'),
  fadeIn:depth('Fade in'),fadeOut:depth('Fade out'),crossfade:part('Crossfade'),trim:part('Trim threshold'),
  ...under('fx',{boost:part('Boost',0,.01),clip:flag('Clip'),eq:signed('EQ'),ringMix:part('Ring modulation mix',0,.01),ringFreq:part('Ring modulation frequency',0,.01),cut:part('Filter cutoff',1,.01),res:part('Filter resonance',0,.01),reverb:part('Reverb',0,.01),reverbType:{label:'Reverb type',rest:'a',options:[['a','A'],['b','B']]},stereoDelay:signed('Stereo delay'),pogo:signed('Pogo')}),
@@ -137,7 +139,8 @@ export const ENGINE_CONTROLS=Object.freeze({
  ...under('time',{gateBeats:beats('Gate',1,{min:1/32,grow:25.2,text:value=>value>=1?'off':beatText(value)}),shift:{...part('Shift'),grow:27.2},swing:part('Swing',1,.01),fullPorta:flag('Full porta',true)}),
  ...tracking('velocity','Velocity',part('Velocity middle',.78,.01)),...tracking('key','Key',{label:'Middle key',min:0,max:127,rest:60,step:1,text:value=>rootNoteName(value)}),
  cut:count('Cut',0,64,0,'---'),cutBy:count('Cut by',0,64,0,'---'),
- ...under('arp',{direction:{label:'Arpeggiator',rest:'off',options:[['off','Off'],['up','Up'],['down','Down'],['up_down','Up-down'],['up_down_twice','Up-down, ends twice'],['random','Random']]},timeBeats:beats('Arpeggiator time',.25,{min:1/32,grow:25.2}),gate:part('Arpeggiator gate',1,.01),range:count('Range in octaves',1,8,1),repeat:count('Repeat',1,8,1,'---'),slide:flag('Slide'),chord:{label:'Chord',rest:'auto_sustain',options:[['none','(none)'],['auto','Auto'],['auto_sustain','Auto (sustain)'],...['major','minor','7','maj7','m7','sus2','sus4','dim','aug','add9'].map(key=>[key,CHORD_TYPES[key].label])]}}),
+ ...under('arp',{direction:{label:'Arpeggiator',rest:'off',options:[['off','Off'],['up','Up'],['down','Down'],['up_down','Up-down'],['up_down_twice','Up-down, ends twice'],['random','Random']]},timeBeats:beats('Arpeggiator time',.25,{min:1/32,grow:25.2}),gate:part('Arpeggiator gate',1,.01),range:count('Range in octaves',1,8,1),repeat:count('Repeat',1,8,1,'---'),slide:flag('Slide'),chord:{label:'Chord',rest:'auto_sustain',options:[['none','(none)'],['auto','Auto'],['auto_sustain','Auto (sustain)'],...[...ARP_CHORDS,...ARP_SCALES].filter(Boolean).map(([key,label])=>[key,label])],
+  menu:[{heading:'Automatic'},'auto','auto_sustain','none',{heading:'Chords'},...ARP_CHORDS.map(row=>row&&row[0]),{heading:'Scales'},...ARP_SCALES.map(row=>row[0])]}}),
  ...under('echo',{feed:{label:'Echo feedback',min:0,max:2,rest:0,step:.01,text:value=>value?pct(value):'off'},pan:signed('Echo panning',2),modX:signed('Echo Mod X'),modY:signed('Echo Mod Y'),pitchCents:{label:'Echo pitch',min:-1200,max:1200,rest:0,step:1,text:cents},timeBeats:beats('Echo time',.75,{max:2}),count:count('Echoes',1,10,4),pingPong:flag('Ping pong'),fat:flag('Fat mode')}),
  ...under('key',{fineCents:{label:'Fine tune',min:-100,max:100,rest:0,step:1,text:cents},mainPitch:flag('Enable main pitch',true),addToKey:flag('Add to key'),low:count('Lowest key',0,127,0),high:count('Highest key',0,127,127)})
 });
@@ -212,6 +215,11 @@ export function completeSampler(sampler,changed,plays){
  return out;
 }
 /** Note lengths for the "Set" menu, in beats. With the tempo switch on, stored times are seconds at 120 BPM. */
+/** The Time knob's own menu: the sample lasts that many beats. `project` is its present length at the present tempo. */
+export function stretchTimeSteps({bpm,partSec,beatsPerBar=4}={}){
+ const project=bpm>0&&partSec>0?clamp(Math.round(partSec*bpm/60*192)/192,1/192,192):null;
+ return[['(none)',0],['Project tempo',project],null,['1 beat',1],['2 beats',2],...[1,2,3,4].map(bars=>[`${bars} bar${bars>1?'s':''}`,bars*beatsPerBar])];
+}
 export const BEAT_STEPS=Object.freeze([[1/16,'1/64 note'],[1/8,'1/32 note'],[1/4,'1/16 note (step)'],[1/2,'1/8 note'],[1,'1/4 note (beat)'],[2,'1/2 note'],[4,'Bar']]);
 export const beatSeconds=beat=>beat*.5;
 export const secondsText=(value,synced)=>synced?beatText(value*2):time(value);

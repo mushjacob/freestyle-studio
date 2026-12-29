@@ -5,7 +5,7 @@
  * at a time, the newest value of a control replacing an unsent older one. Until it is saved a change is laid over the saved
  * channel (`pending`). A cancelled or refused change sends the saved value back to the engine. `sync()` repaints from the
  * project, so edits made elsewhere (rack, menu, undo, another editor) show up here. */
-import {BEAT_STEPS,ENGINE_CONTROLS,NEEDS_ENGINE,MAX_RELEASE_SEC,STEP_LABELS,VOLUME,beatSeconds,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,knobArc,knobPoint,lfoPath,pitchText,playableOptions,playbackModeItems,rangeFromTurns,rangeTurns,releaseApplies,rootNoteName,sampleFile,samplerFieldsOf,samplerValue,savedFields,secondsText,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
+import {stretchTimeSteps,BEAT_STEPS,ENGINE_CONTROLS,NEEDS_ENGINE,MAX_RELEASE_SEC,STEP_LABELS,VOLUME,beatSeconds,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,knobArc,knobPoint,lfoPath,pitchText,playableOptions,playbackModeItems,rangeFromTurns,rangeTurns,releaseApplies,rootNoteName,sampleFile,samplerFieldsOf,samplerValue,savedFields,secondsText,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
 import {GRAPH,KEYS,WAVE,esc,icon,keyAt,keyLeft,keyboardSvg,keyboardWidth,windowHtml} from './channel-settings-pages.js';
 
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
@@ -82,7 +82,7 @@ export class ChannelSettingsView{
   // Presets of the "Set" menu; choosing one of an envelope or LFO switches its Tempo on.
   const set=control.beats?BEAT_STEPS.filter(([beat])=>beat>=control.min&&beat<=control.max).map(([beat,label])=>({label,pairs:[[name,beat]]})):timed?BEAT_STEPS.map(([beat,label])=>({label,pairs:[[name,beatSeconds(beat)],[`${branch}.tempoSync`,true]]})):null;
   return{turn:turnOf(control,value),origin:control.min<0||control.centered?.5:name==='loop.end'&&value===1&&!this.value('loop.enabled')?1:0,rest:turnOf(control,control.rest),label:control.owner?`${control.owner}: ${control.label.toLowerCase()}`:control.label,text:timed?secondsText(value,this.value(`${branch}.tempoSync`)):control.text(value),
-   ready:editable&&engine.has(name)&&!idle,why:!engine.has(name)?NEEDS_ENGINE:idle?'Switch Porta or Mono on to use the slide time':'',set,change:(turn,both)=>this.loopSafe(name,valueAt(control,turn),both),reset:()=>[[name,control.rest]],step:control.integer?1/(control.max-control.min):.01};
+   ready:editable&&engine.has(name)&&!idle,why:!engine.has(name)?NEEDS_ENGINE:idle?'Switch Porta or Mono on to use the slide time':'',set,own:name==='stretch.timeBeats'?stretchTimeSteps({...this.deps.tempo?.(),partSec:model.range?model.range.endSec-model.range.startSec:null}).map(step=>step&&{label:step[0],disabled:step[1]===null,title:step[1]===null?'The sample is still being read.':'',pairs:[[name,step[1]]]}):null,change:(turn,both)=>this.loopSafe(name,valueAt(control,turn),both),reset:()=>[[name,control.rest]],step:control.integer?1/(control.max-control.min):.01};
  }
  /** The loop's end stays behind its start; Shift moves both. */
  loopSafe(name,value,both){
@@ -99,7 +99,7 @@ export class ChannelSettingsView{
  }
  selectState(name){
   if(!this.model())return null;const control=ENGINE_CONTROLS[name],value=this.value(name),engine=this.engine().has(name),plays=playableOptions(this.deps.capability?.(),name);
-  return{value,plays,text:control.options.find(([key])=>key===value)?.[1]??'',ready:this.editable()&&engine,why:engine?'':NEEDS_ENGINE,items:control.options.map(([key,label])=>({label,checked:key===value,disabled:!plays.has(key),title:plays.has(key)?'':NEEDS_ENGINE,run:()=>this.save([[name,key]])}))};
+  return{value,plays,text:control.options.find(([key])=>key===value)?.[1]??'',ready:this.editable()&&engine,why:engine?'':NEEDS_ENGINE,items:(control.menu??control.options.map(([key])=>key)).map(key=>typeof key!=='string'?key:{label:control.options.find(([known])=>known===key)[1],checked:key===value,disabled:!plays.has(key),title:plays.has(key)?'':NEEDS_ENGINE,run:()=>this.save([[name,key]])})};
  }
  numberState(name){
   const model=this.model(),editable=this.editable();if(!model)return null;
@@ -227,7 +227,7 @@ export class ChannelSettingsView{
   node.addEventListener('dblclick',event=>{event.preventDefault();reset();});
   node.addEventListener('wheel',event=>{event.preventDefault();const state=get();if(!event.deltaY||!state)return;nudge(state.turn-Math.sign(event.deltaY)*state.step,event.shiftKey);},{passive:false});
   node.addEventListener('keydown',event=>{const state=get(),turn={ArrowUp:state?.turn+state?.step,ArrowRight:state?.turn+state?.step,ArrowDown:state?.turn-state?.step,ArrowLeft:state?.turn-state?.step,Home:0,End:1}[event.key];if(event.key==='Escape'&&this.gesture){event.preventDefault();event.stopPropagation();this.cancelGesture();return;}if(turn===undefined||event.metaKey)return;event.preventDefault();event.stopPropagation();nudge(turn,event.shiftKey);});
-  node.addEventListener('contextmenu',event=>{event.preventDefault();event.stopPropagation();const state=get();if(!state)return;this.deps.menu(event,[{label:'Reset',disabled:!state.ready,title:state.why||'',run:reset},...state.set?[{label:'Set',disabled:!state.ready,submenu:state.set.map(item=>({label:item.label,run:()=>this.save(item.pairs)}))}]:[]]);});
+  node.addEventListener('contextmenu',event=>{event.preventDefault();event.stopPropagation();const state=get();if(!state)return;const own=state.own?.map(item=>item&&{label:item.label,disabled:!state.ready||item.disabled,title:state.why||item.title,run:()=>this.save(item.pairs)});this.deps.menu(event,[...own?[...own,null]:[],{label:'Reset',disabled:!state.ready,title:state.why||'',run:reset},...state.set?[{label:'Set',disabled:!state.ready,submenu:state.set.map(item=>({label:item.label,run:()=>this.save(item.pairs)}))}]:[]]);});
  }
  bindNumber(node){
   const name=node.dataset.number;let drag=null;const apply=delta=>{const state=this.numberState(name);if(!state?.ready){this.refuse(state);return;}const change=state.step(delta);if(change)this.save(change);else this.paint();this.deps.hint?.(this.numberState(name).label);};
