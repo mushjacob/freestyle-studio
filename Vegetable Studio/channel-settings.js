@@ -110,11 +110,12 @@ const panning={label:'Panning',min:-1,max:1,rest:0,step:.01,text:value=>Math.abs
 const under=(path,controls,owner='')=>Object.fromEntries(Object.entries(controls).map(([name,control])=>[`${path}.${name}`,owner?{...control,owner}:control]));
 /** What an envelope or LFO can move. Panning has an LFO only. */
 export const MOD_TARGETS=Object.freeze([['pan','Panning'],['volume','Volume'],['modX','Mod X'],['modY','Mod Y'],['pitch','Pitch']]);
-// A new envelope or LFO starts with the shape of the original program's.
-const envelope=(target,label)=>under(`env.${target}`,{enabled:flag('Envelope'),delaySec:secs('Delay'),attackSec:secs('Attack',{at:.305}),holdSec:secs('Hold',{at:.305}),decaySec:secs('Decay',{at:.458}),sustain:part('Sustain',.39,.01),releaseSec:secs('Release',{at:.305}),
- attackTension:signed('Attack tension'),decayTension:signed('Decay tension'),releaseTension:{...signed('Release tension'),rest:-.8},tempoSync:flag('Tempo'),...target==='volume'?{}:{amount:signed('Envelope amount')}},label);
-const lfo=(target,label)=>under(`lfo.${target}`,{shape:{label:'LFO shape',rest:'sine',options:[['sine','Sine'],['triangle','Triangle'],['square','Square']]},delaySec:secs('LFO delay'),attackSec:secs('LFO attack',{at:.305}),amount:signed('LFO amount'),
- speedHz:{label:'LFO speed',min:.05,max:50,rest:1.58,step:.01,log:true,text:value=>`${value.toFixed(2)} Hz`},tempoSync:flag('Tempo'),global:flag('Global')},label);
+// A new envelope or LFO starts where the original's knobs do; its files keep times as 1/65536 of a turn and levels as 1/128.
+const amount=(target,label)=>target==='pitch'?{...signed(label),text:value=>cents(value*2400)}:signed(label);
+const envelope=(target,label)=>under(`env.${target}`,{enabled:flag('Envelope'),delaySec:secs('Delay'),attackSec:secs('Attack',{at:20000/65536}),holdSec:secs('Hold',{at:20000/65536}),decaySec:secs('Decay',{at:30000/65536}),sustain:part('Sustain',.39,.01),releaseSec:secs('Release',{at:20000/65536}),
+ attackTension:signed('Attack tension'),decayTension:signed('Decay tension'),releaseTension:{...signed('Release tension'),rest:target==='volume'?-.79:0},tempoSync:flag('Tempo'),...target==='volume'?{}:{amount:amount(target,'Envelope amount')}},label);
+const lfo=(target,label)=>under(`lfo.${target}`,{shape:{label:'LFO shape',rest:'sine',options:[['sine','Sine'],['triangle','Triangle'],['square','Square']]},delaySec:secs('LFO delay'),attackSec:secs('LFO attack',{at:20000/65536}),amount:amount(target,'LFO amount'),
+ speedHz:{label:'LFO speed',min:.05,max:50,rest:1.61,step:.01,log:true,text:value=>`${value.toFixed(2)} Hz`},tempoSync:flag('Tempo'),global:flag('Global')},label);
 const tracking=(source,label,mid)=>under(`track.${source}`,{pan:signed(`${label} to panning`),modX:signed(`${label} to Mod X`),modY:signed(`${label} to Mod Y`),mid});
 export const ENGINE_CONTROLS=Object.freeze({
  pan:panning,pitch:{label:'Channel pitch',min:-48,max:48,rest:0,step:.01,text:value=>pitchText(value)},
@@ -130,12 +131,12 @@ export const ENGINE_CONTROLS=Object.freeze({
  ...Object.assign({},...MOD_TARGETS.filter(([target])=>target!=='pan').map(([target,label])=>envelope(target,label)),...MOD_TARGETS.map(([target,label])=>lfo(target,label))),
  'filter.type':{label:'Filter type',rest:'fast_lp',options:[['fast_lp','Fast LP'],['lp','LP'],['bp','BP'],['hp','HP'],['bs','BS'],['lpx2','LPx2'],['svf_lp','SVF LP'],['svf_lpx2','SVF LPx2']]},'filter.modX':part('Filter Mod X (cutoff)',1),'filter.modY':part('Filter Mod Y (resonance)'),
  ...under('levels',{pan:panning,volume:{label:'Volume',min:0,max:2,rest:1,step:.01,centered:true,text:pct},modX:signed('Mod X'),modY:signed('Mod Y')}),
- ...under('poly',{max:count('Maximum polyphony',0,64,0,'---'),mono:flag('Mono'),porta:flag('Porta'),slideSec:secs('Slide time',{max:2,at:.25})}),
+ ...under('poly',{max:count('Maximum polyphony',0,64,0,'---'),mono:flag('Mono'),porta:flag('Porta'),slideSec:secs('Slide time',{max:2,at:.3})}),
  ...under('time',{gate:part('Gate',1),shift:part('Shift'),swing:part('Swing',1,.01),fullPorta:flag('Full porta',true)}),
- ...tracking('velocity','Velocity',part('Velocity middle',.5,.01)),...tracking('key','Key',{label:'Middle key',min:0,max:127,rest:60,step:1,text:value=>rootNoteName(value)}),
+ ...tracking('velocity','Velocity',part('Velocity middle',.78,.01)),...tracking('key','Key',{label:'Middle key',min:0,max:127,rest:60,step:1,text:value=>rootNoteName(value)}),
  cut:count('Cut',0,64,0,'---'),cutBy:count('Cut by',0,64,0,'---'),
  ...under('arp',{direction:{label:'Arpeggiator',rest:'off',options:[['off','Off'],['up','Up'],['down','Down'],['up_down','Up-down'],['up_down_twice','Up-down, ends twice'],['random','Random']]},timeBeats:beats('Arpeggiator time',.25),gate:part('Arpeggiator gate',1,.01),range:count('Range in octaves',1,8,1),repeat:count('Repeat',1,8,1,'---'),slide:flag('Slide'),chord:{label:'Chord',rest:'auto_sustain',options:[['none','(none)'],['auto','Auto'],['auto_sustain','Auto (sustain)'],...['major','minor','7','maj7','m7','sus2','sus4','dim','aug','add9'].map(key=>[key,CHORD_TYPES[key].label])]}}),
- ...under('echo',{feed:{label:'Echo feedback',min:0,max:2,rest:0,step:.01,text:value=>value?pct(value):'off'},pan:signed('Echo panning'),modX:signed('Echo Mod X'),modY:signed('Echo Mod Y'),pitchCents:{label:'Echo pitch',min:-1200,max:1200,rest:0,step:1,text:cents},timeBeats:beats('Echo time',.5),count:count('Echoes',1,10,4),pingPong:flag('Ping pong'),fat:flag('Fat mode')}),
+ ...under('echo',{feed:{label:'Echo feedback',min:0,max:2,rest:0,step:.01,text:value=>value?pct(value):'off'},pan:signed('Echo panning'),modX:signed('Echo Mod X'),modY:signed('Echo Mod Y'),pitchCents:{label:'Echo pitch',min:-1200,max:1200,rest:0,step:1,text:cents},timeBeats:{label:'Echo time',min:0,max:4,rest:1.5,step:1/96,beats:true,text:beatText},count:count('Echoes',1,10,4),pingPong:flag('Ping pong'),fat:flag('Fat mode')}),
  ...under('key',{fineCents:{label:'Fine tune',min:-100,max:100,rest:0,step:1,text:cents},mainPitch:flag('Enable main pitch',true),addToKey:flag('Add to key'),low:count('Lowest key',0,127,0),high:count('Highest key',0,127,127)})
 });
 /** Names the running engine plays. */
