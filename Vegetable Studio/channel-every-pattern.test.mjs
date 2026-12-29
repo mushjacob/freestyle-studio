@@ -76,6 +76,11 @@ test('an instrument saved with an empty instrument type is one row, not a second
  const piano={id:'lane',kind:'plugin',name:'Piano',laneId:'lane',instrumentType:''},patterns=[{id:'a',pattern:{events:[],sources:[piano]}},{id:'b',pattern:{events:[],sources:[]}}];
  const {rows}=projectRackView({id:'project',selectedPattern:'b',patterns,lanes:[{id:'lane',kind:'instrument',name:'Piano'}]});assert.equal(rows.length,1);assert.equal(rows[0].memberships.length,1);assert.equal(rows[0].lane.id,'lane');
 });
+test('an instrument lane is one row, whether a pattern names its type or not, and with different keys; two types stay two rows',()=>{
+ const piano=(instrumentType,channelKey)=>({id:`p-${channelKey}`,kind:'plugin',name:'LABS',laneId:'lane',instrumentType,channelKey}),view=(...types)=>projectRackView({id:'project',selectedPattern:'a',patterns:types.map((type,index)=>({id:'abc'[index],pattern:{events:[],sources:[piano(type,`ck-${index}`)]}})),lanes:[{id:'lane',kind:'instrument',name:'LABS'}]}).rows;
+ for(const types of[['labs',''],['','labs'],['labs',null,'labs']]){const rows=view(...types);assert.equal(rows.length,1,types.join());assert.equal(rows[0].memberships.length,types.length);}
+ assert.equal(view('labs','other').length,2);assert.deepEqual(view('','labs','other').map(row=>row.memberships.length).sort(),[1,2]);
+});
 
 /** The project as the page holds it, with the kick's settings in both patterns. */
 function pageProject(settings={},more=[],{steps=[0],placements=[]}={}){
