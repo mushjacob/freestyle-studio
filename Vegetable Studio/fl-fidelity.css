@@ -197,6 +197,7 @@ select,input:not([type=range]),textarea {border-radius:2px}
 .context-menu .context-submenu.menu-left{left:auto;right:100%}
 /* The reference menus carry leading, trailing and doubled separators (empty groups); they are kept in the lists and not drawn. */
 .context-menu hr:first-child,.context-menu hr:last-child,.context-menu hr+hr{display:none}
+.context-menu .menu-heading{padding:3px 8px;font-size:11px;color:#a0b0b9;background:#53616a;break-after:avoid}
 .context-menu .menu-sub.open>.context-submenu{display:block}
 .context-menu button{position:relative;padding-left:22px}
 .context-menu .menu-check{position:absolute;left:6px;color:#c9e5a2}

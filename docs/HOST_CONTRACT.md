@@ -253,8 +253,9 @@ rendering again, and saves nothing. Letting go sends the final value once more a
 | `startOffset`, `loop.start`, `loop.end` | part of the trimmed sample, 0…1 (0, 0, 1) |
 | `loop.enabled`, `loop.pingPong` | true / false (false) |
 | `declick` | `out` (default), `transient`, `transient_bleed`, `generic_bleed`, `smooth_bleed`, `crossfade_bleed`, `none` |
-| `stretch.mode` | `resample` (default), `auto`, `stretch`, `stretch_pro`, `generic`, `mono`, `slice_stretch`, `slice_map` |
-| `stretch.pitchCents`, `.multiplier`, `.timeSec` | −1200…1200 (0), 0.25…4 (1), 0…60, where 0 means off (0) |
+| `stretch.mode` | `resample` (default), `stretch`, `stretch_pro`, `e3_generic`, `e3_mono`, `slice_stretch`, `slice_map`, `auto`, `e2_generic`, `e2_transient`, `e2_mono`, `e2_speech` |
+| `stretch.pitchCents`, `.multiplier` | −1200…1200 (0), without a change of length, not in `resample`; 0.25…4 (1) times the length |
+| `stretch.timeBeats` | 0…192 (0, off): the length of the trimmed sample in beats, following the tempo; `multiplier` comes on top. `resample` reaches the length by speed, so the pitch changes with it |
 | `removeDc`, `normalize`, `reverse`, `reversePolarity`, `fadeStereo`, `swapStereo` | true / false (false) |
 | `fadeIn`, `fadeOut` | 0…4 (0), depth `d` of a straight fade over the whole sample: gain `max(0, 1 − d × (1 − t))` with `t` 0…1 from the start (in) or from the end (out), so 1 is a fade from silence and 2 is silent for the first half |
 | `crossfade` | 0…1 (0): the last `value / 2` of the sample is mixed into its first `value / 2` |
@@ -279,10 +280,43 @@ rendering again, and saves nothing. Letting go sends the final value once more a
 | `track.<velocity\|key>.pan`, `.modX`, `.modY`, `.mid` | −1…1 (0); `mid` 0…1 (0.78) for velocity, 0…127 (60) for key |
 | `cut`, `cutBy` | 0…64, 0 means none (0). Until both are listed, both show and set `cutGroup` |
 | `arp.direction` | `off` (default), `up`, `down`, `up_down`, `up_down_twice`, `random` |
-| `arp.timeBeats`, `.gate`, `.range`, `.repeat`, `.slide`, `.chord` | 0.031…1 (0.25), 0…1 (1), 1…8 octaves (1), 1…8 (1), false, `none`, `auto`, `auto_sustain` (default) or a chord name |
+| `arp.timeBeats`, `.gate`, `.range`, `.repeat`, `.slide`, `.chord` | 0.031…1 (0.25), 0…1 (1), 1…8 octaves (1), 1…8 (1), false, `none`, `auto`, `auto_sustain` (default) or a name of the list below |
 | `echo.feed` | volume of each echo against the one before, 0…2 (0, off) |
 | `echo.pan`, `.modX`, `.modY`, `.pitchCents`, `.timeBeats`, `.count`, `.pingPong`, `.fat` | −2…2 (0), added with every echo; −1…1 (0) twice, −1200…1200 (0), 0…2 (0.75), 1…10 (4), false, false |
 | `key.fineCents`, `.mainPitch`, `.addToKey`, `.low`, `.high` | −100…100 (0), true, false, 0…127 (0, 127) |
+
+**What some of them do exactly**
+
+- `fadeStereo`: left × cos(π/2 × t), right × sin(π/2 × t), `t` 0…1 over the sample; the sides are not mixed. `removeDc`: each side
+  minus its own mean over the sample. `fx.clip`: a hard limit to −1…1 after the boost.
+- `loop` with `crossfade`: `L = crossfade / 2 × loop length`; the last `L` before the loop's end mixes in a straight line into the
+  first `L` after its start, and the next round begins at the loop's start + `L`.
+- `lfo.….global`: the phase follows the song time, whatever the note's start; delay and attack still count from each note.
+- Arpeggiator: the chord's notes from low to high, that list `repeat` times, then the same an octave higher, `range` times. `up`
+  plays this list, `down` plays it backwards, `up_down` up and then down with each turning step once, `up_down_twice` with the turning steps
+  twice, `random` any step. `none`: every held note runs by itself in octaves. `auto`: the held notes are the chord.
+  `auto_sustain`: the same, but a single note with `range` 1 is simply held. Any other name: each held note plays that chord.
+
+`arp.chord` names and their semitones: `major` 0-4-7, `sus2` 0-2-7, `sus4` 0-5-7, `majb5` 0-4-6, `minor` 0-3-7, `mb5` 0-3-6,
+`aug` 0-4-8, `augsus4` 0-5-8, `tri` 0-3-6-9, `6` 0-4-7-9, `6sus4` 0-5-7-9, `6add9` 0-4-7-9-14, `m6` 0-3-7-9, `m6add9`
+0-3-7-9-14, `7` 0-4-7-10, `7sus4` 0-5-7-10, `7#5` 0-4-8-10, `7b5` 0-4-6-10, `7#9` 0-4-7-10-15, `7b9` 0-4-7-10-13, `7#5#9`
+0-4-8-10-15, `7#5b9` 0-4-8-10-13, `7b5b9` 0-4-6-10-13, `7add11` 0-4-7-10-17, `7add13` 0-4-7-10-21, `7#11` 0-4-7-10-18, `maj7`
+0-4-7-11, `maj7b5` 0-4-6-11, `maj7#5` 0-4-8-11, `maj7#11` 0-4-7-11-18, `maj7add13` 0-4-7-11-21, `m7` 0-3-7-10, `m7b5`
+0-3-6-10, `m7b9` 0-3-7-10-13, `m7add11` 0-3-7-10-17, `m7add13` 0-3-7-10-21, `m-maj7` 0-3-7-11, `m-maj7add11` 0-3-7-11-17,
+`m-maj7add13` 0-3-7-11-21, `9` 0-4-7-10-14, `9sus4` 0-5-7-10-14, `add9` 0-4-7-14, `9#5` 0-4-8-10-14, `9b5` 0-4-6-10-14,
+`9#11` 0-4-7-10-14-18, `9b13` 0-4-7-10-14-20, `maj9` 0-4-7-11-14, `maj9sus4` 0-5-7-11-14, `maj9#5` 0-4-8-11-14, `maj9#11`
+0-4-7-11-14-18, `m9` 0-3-7-10-14, `madd9` 0-3-7-14, `m9b5` 0-3-6-10-14, `m9-maj7` 0-3-7-11-14, `11` 0-4-7-10-14-17, `11b9`
+0-4-7-10-13-17, `maj11` 0-4-7-11-14-17, `m11` 0-3-7-10-14-17, `m-maj11` 0-3-7-11-14-17, `13` 0-4-7-10-14-21, `13#9`
+0-4-7-10-15-21, `13b9` 0-4-7-10-13-21, `13b5b9` 0-4-6-10-13-21, `maj13` 0-4-7-11-14-21, `m13` 0-3-7-10-14-21, `m-maj13`
+0-3-7-11-14-21.
+
+Scales: `scale_major` 0-2-4-5-7-9-11, `scale_major_pentatonic` 0-2-4-7-9, `scale_major_bebop` 0-2-4-5-7-8-9-11,
+`scale_minor_harmonic` 0-2-3-5-7-8-11, `scale_minor_melodic` 0-2-3-5-7-9-11, `scale_minor_pentatonic` 0-3-5-7-10,
+`scale_minor_natural` 0-2-3-5-7-8-10, `scale_minor_neapolitan` 0-1-3-5-7-8-11, `scale_minor_hungarian` 0-2-3-6-7-8-11,
+`scale_whole_tone` 0-2-4-6-8-10, `scale_diminished` 0-2-3-5-6-8-9-11, `scale_dominant_bebop` 0-2-4-5-7-9-10-11,
+`scale_in_sen` 0-1-5-7-10, `scale_blues` 0-3-5-6-7-10, `scale_arabic` 0-1-4-5-7-8-11, `scale_enigmatic` 0-1-4-6-8-10-11,
+`scale_neapolitan` 0-1-3-5-7-9-11, `scale_dorian` 0-2-3-5-7-9-10, `scale_phrygian` 0-1-3-5-7-8-10, `scale_lydian`
+0-2-4-6-7-9-11, `scale_mixolydian` 0-2-4-5-7-9-10, `scale_locrian` 0-1-3-5-6-8-10.
 
 ## Standalone mapping onto the public API
 

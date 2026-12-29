@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ENGINE_CONTROLS,VOLUME,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,lfoPath,liveFields,playableOptions,playbackModeItems,savedFields,knobArc,knobPoint,rangeFromTurns,rangeTurns,sampleFile,samplerField,tensionLevel,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
+import {ENGINE_CONTROLS,VOLUME,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,lfoPath,liveFields,playableOptions,playbackModeItems,savedFields,knobArc,knobPoint,rangeFromTurns,rangeTurns,sampleFile,samplerField,tensionLevel,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,wavePaths,withFields,stretchTimeSteps} from './channel-settings.js';
+import {ARP_CHORDS,ARP_SCALES} from './arp-chords.js';
 
 test('volume: 100% sits where the window draws it, and every knob value survives a turn there and back',()=>{
  assert.ok(Math.abs(VOLUME.turn(1)-.78125)<1e-9);assert.equal(VOLUME.at(VOLUME.turn(1)),1);assert.equal(VOLUME.at(1),1.815);assert.equal(VOLUME.turn(2),1);assert.equal(VOLUME.at(0),0);assert.match(VOLUME.text(0),/−∞/);
@@ -61,7 +62,18 @@ test('knob scales match what the original program rendered',()=>{
  for(const [part,tension,level]of[[.5,-1,.0382],[.5,-.5,.2514],[.25,-.25,.1982],[.5,.5,.7486],[.1,1,.4764]])near(tensionLevel(part,tension),level,.005,'tension');
 });
 test('a menu offers only what the engine plays',()=>{
- assert.equal(playableOptions({fields:['stretch.mode']},'stretch.mode').size,8);assert.deepEqual([...playableOptions({options:{'stretch.mode':['resample']}},'stretch.mode')],['resample']);
+ assert.equal(playableOptions({fields:['stretch.mode']},'stretch.mode').size,12);assert.deepEqual([...playableOptions({options:{'stretch.mode':['resample']}},'stretch.mode')],['resample']);
+});
+test('the stretch and chord menus hold every option once, in the original order',()=>{
+ for(const [name,size,first]of[['stretch.mode',12,['resample','stretch','stretch_pro','e3_generic']],['arp.chord',91,['auto','auto_sustain','none','major','sus2']]]){
+  const {options,menu,rest}=ENGINE_CONTROLS[name],keys=menu.filter(item=>typeof item==='string');assert.equal(options.length,size);assert.deepEqual([...keys].sort(),options.map(([key])=>key).sort());assert.equal(new Set(keys).size,size);assert.deepEqual(keys.slice(0,first.length),first);assert.ok(keys.includes(rest));
+ }
+ const chord=name=>[...ARP_CHORDS,...ARP_SCALES].find(row=>row?.[0]===name)[2];assert.deepEqual(chord('m7b5'),[0,3,6,10]);assert.deepEqual(chord('13b5b9'),[0,4,6,10,13,21]);assert.deepEqual(chord('scale_minor_harmonic'),[0,2,3,5,7,8,11]);
+});
+test('the Time knob counts beats: straight to 48 bars, its menu follows tempo and bar length',()=>{
+ const time=ENGINE_CONTROLS['stretch.timeBeats'];assert.equal(valueAt(time,1/3),64);assert.equal(valueAt(time,0),0);assert.equal(time.text(0),'(none)');assert.equal(time.text(8),'8 beats (2 bars)');
+ const steps=Object.fromEntries(stretchTimeSteps({bpm:90,partSec:2,beatsPerBar:3}).filter(Boolean));assert.equal(steps['Project tempo'],3);assert.equal(steps['4 bars'],12);assert.equal(steps['(none)'],0);assert.equal(stretchTimeSteps({bpm:90,partSec:null})[1][1],null);
+ assert.equal(samplerField('stretch.timeBeats',193),null);assert.deepEqual(samplerField('stretch.timeBeats',2),{sampler:{stretch:{timeBeats:2}}});
 });
 test('every playback mode can be chosen, and the present one is ticked however it is spelled',()=>{
  let chosen=null;const items=playbackModeItems('one_shot',mode=>chosen=mode);assert.deepEqual(items.map(item=>item.checked),[true,false,false,false,false]);items[2].run();assert.equal(chosen,'gate');
