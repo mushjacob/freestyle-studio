@@ -90,6 +90,8 @@ export class CloudLiveControl{
   const key=liveControlKey(message);if(!key)return'invalid';
   for(const observer of this.observers)try{observer(message);}catch{}
   if(!scope||!this.current(scope)){this.cancel(key);return'unavailable';}
+  // The same setting can wait under another key (one marker, then both): an older value must not follow this one.
+  if(message.type==='set_pattern_channel')for(const other of[...this.entries.values()]){const old=other.message;if(other.key===key||old?.type!==message.type||old.pattern_id!==message.pattern_id||old.channel_id!==message.channel_id)continue;const fields=Object.fromEntries(Object.entries(old.fields).filter(([name])=>!(name in message.fields)));if(Object.keys(fields).length)old.fields=fields;else this.cancel(other.key);}
   const entry=this.entries.get(key)||{key,lastSentAt:-Infinity,timer:null};entry.message={...message,key};entry.scope=scope;entry.valid=valid;this.entries.set(key,entry);
   const wait=entry.lastSentAt+this.intervalMs-this.now();
   if(wait<=0)return this.send(entry);

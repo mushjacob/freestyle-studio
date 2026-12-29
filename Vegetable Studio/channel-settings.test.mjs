@@ -52,6 +52,15 @@ test('the key of a live message stays within 256 characters and still tells cont
  const envelope=target=>Object.fromEntries(Object.keys(ENGINE_CONTROLS).filter(name=>name.startsWith(`env.${target}.`)).map(name=>[`sampler.${name}`,0])),keyOf=fields=>liveControlKey(livePatternChannelMessage({patternId:'p'.repeat(128),channelId:'c'.repeat(128),fields}));
  const keys=[envelope('volume'),envelope('pitch'),{volume:1},{'sampler.pan':0}].map(keyOf);assert.ok(keys.every(key=>key.length<=256));assert.equal(new Set(keys).size,4);assert.equal(keyOf(envelope('volume')),keys[0]);
 });
+test('one turn saves and takes back every setting it moved, also the loop marker Shift moved with it',()=>{
+ const sent=[],view=Object.assign(Object.create(ChannelSettingsView.prototype),{channelId:'kick',gesture:{channelId:'kick'},fields:pairs=>({sampler:{loop:Object.fromEntries(pairs.map(([name,value])=>[name.slice(5),value]))}}),paint(){},deps:{getChannel:id=>({id}),live:(channel,fields)=>{sent.push(fields);return true;}}});
+ view.preview([['loop.start',.1],['loop.end',.9]]);view.preview([['loop.start',.2]]);assert.deepEqual(view.gesture.pairs,[['loop.start',.2],['loop.end',.9]]);assert.deepEqual(sent.at(-1),{'sampler.loop.start':.2,'sampler.loop.end':.9});
+ view.takeBack(view.gesture,[]);assert.deepEqual(sent.at(-1),{'sampler.loop.start':null,'sampler.loop.end':null});
+});
+test('a value that waits under another key never follows a newer one',()=>{
+ const sent=[],timers=[],peer={connectionState:'connected'},control={readyState:'open'},live=new CloudLiveControl({monitor:{projectId:'p',generation:1,peer,control,sendControl:message=>{sent.push(message.fields);return{};}},now:()=>0,setTimer:fn=>timers.push(fn),clearTimer(){}}),set=fields=>live.set(livePatternChannelMessage({patternId:'a',channelId:'kick',fields}));
+ set({start:1});set({start:2});set({start:3,end:9});for(const run of timers)run();assert.deepEqual(sent,[{start:1},{start:3,end:9}]);
+});
 test('a cancelled change is taken back with null, so that every pattern plays its own saved value again',()=>{
  const sent=[],view={deps:{getChannel:id=>({id}),live:(channel,fields,options)=>sent.push([channel.id,fields,options])}},back=(change,others=[])=>{sent.length=0;ChannelSettingsView.prototype.takeBack.call(view,{channelId:'kick',heard:true,...change},others);return sent;};
  assert.deepEqual(back({fields:{volume:.5,rootPitch:64,name:'x',sampler:{pan:.3}}}),[['kick',{volume:null,rootPitch:null,'sampler.pan':null},{last:true}]]);

@@ -7,7 +7,8 @@ import {emptyRackSource,emptyRackSourceTemplate} from './rack-empty-score.js';
 import {planChannelClone} from './rack-clone.js';
 import {CloudEngine} from './cloud-engine.js';
 import {normalizeCloudProject,serializeCloudPattern} from './cloud-session.js';
-import {editTargetsUnchanged,rebaseLocalEdits} from './cloud-edit-rebase.js';
+import {editTargetsUnchanged,rebaseLocalEdits,rebaseQueuedEdits} from './cloud-edit-rebase.js';
+import {RackLevels} from './rack-levels.js';
 
 const {[EVERY_PATTERN]:route,...withoutRoute}=STUDIO_API_OPERATIONS;
 /** Two patterns with the same kick at different volumes, and a server that knows the route. */
@@ -77,9 +78,9 @@ test('an instrument saved with an empty instrument type is one row, not a second
 });
 
 /** The project as the page holds it, with the kick's settings in both patterns. */
-function pageProject(settings={},more=[]){
+function pageProject(settings={},more=[],{steps=[0],placements=[]}={}){
  const row=(id,steps)=>({id,name:id,ppq:96,bars:1,lengthTicks:384,pattern:{version:1,sources:[{id:'kick',kind:'sample',name:'Kick',audioFileId:'kick',rackId:'r',channelKey:'ck-1',volume:1,order:0,...settings},...more],events:steps.map(step=>({id:`${id}-${step}`,type:'sample',sourceId:'kick',tick:step*24,velocity:.8}))}});
- const raw={id:'project',name:'P',bpm:120,timelineRevision:'r1',lanes:[],placements:[],patterns:[row('a',[0]),row('b',[4])]};return normalizeCloudProject(raw,{},{projectId:'project',trackId:null});
+ const raw={id:'project',name:'P',bpm:120,timelineRevision:'r1',lanes:[],placements:placements.map(item=>({id:'clip',patternId:'a',startMs:0,durationMs:2000,pattern:row('a',steps).pattern,...item})),patterns:[row('a',steps),row('b',[4])]};return normalizeCloudProject(raw,{},{projectId:'project',trackId:null});
 }
 const click=(project,step)=>{const next=structuredClone(project),pattern=next.patterns[0],id=Object.keys(pattern.cloudSources)[0];pattern.steps[id][step]=true;return next;};
 const written=project=>{const {pattern}=serializeCloudPattern(project.patterns[0],project);return{volume:pattern.sources[0].volume,pan:pattern.sources[0].sampler?.pan,ticks:pattern.events.map(event=>event.tick).sort((a,b)=>a-b)};};
@@ -91,9 +92,29 @@ test('a step clicked while a channel setting is being saved stays, and is writte
 test('a step refused because only channel settings changed meanwhile is put onto the new ones',()=>{
  const before=pageProject(),next=click(before,3),fresh=pageProject({volume:.5});assert.equal(editTargetsUnchanged(before,next,fresh).ok,true);assert.deepEqual(written(rebaseLocalEdits(next,before,fresh)),{volume:.5,pan:undefined,ticks:[0,72]});
 });
-test('a step clicked while a channel is being added is reported, never written over the new channel',()=>{
- const before=pageProject(),saved=pageProject({},[{id:'hat',kind:'sample',name:'Hat',audioFileId:'hat',volume:1,order:1}]),{engine,seen,rejected}=behind(before,saved,3);
- assert.equal(engine.pending,null);assert.equal(seen[0],saved);assert.match(rejected[0].message,/repeat it/);
+const draw=project=>{const next=structuredClone(project),pattern=next.patterns[0],id=Object.keys(pattern.cloudSources)[0];(pattern.notes[id]??=[]).push({id:'mine',start:1,duration:1,pitch:64,velocity:.8});return next;};
+test('a step someone else added meanwhile stays beside the one clicked here, in every way the two can meet',()=>{
+ const before=pageProject(),saved=pageProject({volume:.5},[],{steps:[0,8]}),{engine,seen}=behind(before,saved,3);
+ assert.deepEqual(written(engine.pending),{volume:.5,pan:undefined,ticks:[0,72,192]});assert.deepEqual(written(seen[0]).ticks,[0,72,192],'both are shown');
+ assert.deepEqual(written(rebaseQueuedEdits(click(click(before,3),5),click(before,3),pageProject({},[],{steps:[0,3,8]}))).ticks,[0,72,120,192],'a second click behind a save');
+});
+test('a note drawn over a pattern someone else changed is reported, never written over it; with only new settings it is kept',()=>{
+ const before=pageProject(),run=saved=>{const seen=[],rejected=[],engine={pending:draw(before),snapshot:before,localBase:null,accept(project,shown=project){seen.push(shown);},settleSaveWaiters(){},onEditSettled(){},onEditRejected:error=>rejected.push(error)};CloudEngine.prototype.acceptSaved.call(engine,saved);return{engine,seen,rejected};};
+ const saved=pageProject({},[],{steps:[0,8]}),lost=run(saved);assert.equal(lost.engine.pending,null);assert.equal(lost.seen[0],saved);assert.match(lost.rejected[0].message,/Repeat the edit/);
+ const kept=run(pageProject({volume:.5}));assert.equal(kept.rejected.length,0);assert.equal(Object.values(kept.engine.pending.patterns[0].notes).flat().filter(note=>note.id==='mine').length,1);assert.equal(written(kept.engine.pending).volume,.5);
+});
+test('a step clicked while a channel is being added is put beside the new channel',()=>{
+ const {engine,rejected}=behind(pageProject(),pageProject({},[{id:'hat',kind:'sample',name:'Hat',audioFileId:'hat',volume:1,order:1}]),3);
+ assert.equal(rejected.length,0);assert.deepEqual(written(engine.pending).ticks,[0,72]);assert.equal(serializeCloudPattern(engine.pending.patterns[0],engine.pending).pattern.sources.length,2);
+});
+test('another person\u2019s step in the pattern does not refuse a clip move; it does refuse \u201cMake unique\u201d',()=>{
+ const base=pageProject({},[],{placements:[{}]}),fresh=pageProject({},[],{steps:[0,8],placements:[{}]}),moved=structuredClone(base),unique=structuredClone(base);moved.clips[0].start=4;unique.clips[0].patternId='b';
+ assert.equal(editTargetsUnchanged(base,moved,fresh).ok,true);assert.equal(editTargetsUnchanged(base,unique,fresh).ok,false);assert.equal(editTargetsUnchanged(base,moved,pageProject({},[],{placements:[{startMs:500}]})).ok,false,'the clip itself was moved');
+});
+test('a second quick turn starts from the first one and only a change that is not saved is taken back',()=>{
+ const levels=new RackLevels(),first=levels.add('kick',{volume:.7});assert.equal(levels.value('kick','volume',.5),.7);const second=levels.add('kick',{volume:.6});first();
+ assert.deepEqual(levels.instead('kick',['volume','muted']),{volume:.6,muted:null},'the first is refused while the second is being saved');second();assert.deepEqual(levels.instead('kick',['volume']),{volume:null});assert.equal(levels.value('kick','volume',.5),.5);
+ levels.add('kick',{muted:false});assert.equal(levels.value('kick','muted',true),false);assert.equal(levels.value('hat','muted',true),true);
 });
 test('an edit made during a channel save waits for it, also when that save fails',async()=>{
  const log=[],engine=Object.assign(Object.create(CloudEngine.prototype),{ready:true,_interacting:false,editSeq:0,inFlight:null,localBase:null,pending:null,async flushBatch(){log.push('edit saved');this.pending=null;}});

@@ -143,9 +143,10 @@ export class ChannelSettingsView{
    this.sending=null;if(saved===false)this.takeBack(change,[...this.pending.values(),this.gesture]);this.paint();
   }
  }
- /** A moving control: shown and heard now, saved by `finishGesture`. */
- preview(pairs){
-  const gesture=this.gesture;if(!gesture)return;const fields=this.fields(pairs);if(!fields)return;Object.assign(gesture,{pairs,fields});gesture.heard=this.send(fields)||gesture.heard;this.paint();
+ /** A moving control: shown and heard now, saved by `finishGesture`, with every setting turned on the way (Shift moves both
+  * loop markers until it is released). */
+ preview(moved){
+  const gesture=this.gesture;if(!gesture)return;const pairs=[...new Map([...gesture.pairs??[],...moved])],fields=this.fields(pairs);if(!fields)return;Object.assign(gesture,{pairs,fields});gesture.heard=this.send(fields)||gesture.heard;this.paint();
  }
  finishGesture(){const gesture=this.gesture;this.gesture=null;if(gesture?.pairs)this.save(gesture.pairs,gesture.label);else this.paint();}
  cancelGesture(){const gesture=this.gesture;this.gesture=null;if(gesture?.fields)this.takeBack(gesture,[this.sending,...this.pending.values()]);this.paint();}

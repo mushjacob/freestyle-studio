@@ -23,7 +23,7 @@ const object=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const stable=value=>Array.isArray(value)?value.map(stable):object(value)?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])):value;
 const same=(a,b)=>JSON.stringify(stable(a))===JSON.stringify(stable(b));
 const KEYED=['patterns','clips','channels','audioClips'];
-export const conflict=(message='A queued edit targets an item Freestyle replaced while saving. It was not sent; repeat it on the current project.')=>Object.assign(new Error(message),{code:'edit_rebase_conflict'});
+const conflict=(message='A queued edit targets an item Freestyle replaced while saving. It was not sent; repeat it on the current project.')=>Object.assign(new Error(message),{code:'edit_rebase_conflict'});
 
 function fieldMerge(local,base,confirmed){
  const out=clone(confirmed);
@@ -42,11 +42,6 @@ function mergePattern(row,before,confirmed){
  const byId=list=>new Map(list.map(source=>[String(source?.id),source])),was=byId(old),now=byId(saved);
  mine.forEach((source,index)=>{const a=was.get(String(source?.id)),b=now.get(String(source?.id));if(a&&b&&!same(a,b))mine[index]=same(source,a)?clone(b):{...fieldMerge(source,a,b),id:source.id};});
  return out;
-}
-/** The patterns changed here still hold the channels they held (their settings may differ). */
-export function samePatternChannelIds(local,base,confirmed){
- const ids=pattern=>(savedSources(pattern)||[]).map(source=>String(source?.id)).sort(),find=(project,id)=>project.patterns?.find(row=>row.id===id);
- return(local.patterns||[]).every(row=>{const before=find(base,row.id),saved=find(confirmed,row.id);return!before||!saved||same(row,before)||same(ids(before),ids(saved));});
 }
 
 function mergeRows(kind,local=[],base=[],confirmed=[],map={}){
@@ -95,6 +90,9 @@ export function rebaseLocalEdits(local,base,confirmed,ids={}){
  * differs means someone changed the target: no retry, a clear refusal.
  * Returns {ok:true} or {ok:false, ids, label}. */
 const VOLATILE=new Set(['updatedAt','updated_at','timelineRevision']);
+// A saved clip row repeats its pattern's content (`pattern`, `notes`). A step
+// someone else put in that pattern does not change the clip itself, so it must not refuse a clip move.
+const ownFields=(key,row)=>key==='clips'&&object(row?.cloudRaw)?{...row,cloudRaw:(({pattern,notes,...own})=>own)(row.cloudRaw)}:row;
 const stripVolatile=value=>Array.isArray(value)?value.map(stripVolatile):object(value)?Object.fromEntries(Object.entries(value).filter(([key])=>!VOLATILE.has(key)).map(([key,item])=>[key,stripVolatile(item)])):value;
 // A pattern whose channels only have other settings now is the same target: the merge above takes those settings over.
 const target=(kind,row)=>{const out=stripVolatile(row),sources=kind==='patterns'?savedSources(out):null;sources?.forEach((source,index)=>{sources[index]={id:source?.id??null};});return out;};
@@ -106,7 +104,9 @@ export function editTargetsUnchanged(base,next,fresh){
   for(const [id,row]of before){
    if(after.has(id)&&same(stripVolatile(after.get(id)),stripVolatile(row)))continue;
    // A row this edit changes or removes must still be exactly the one it started from.
-   if(!saved.has(id)||!same(target(key,saved.get(id)),target(key,row))){changedIds.push(id);label??=row?.name?`“${row.name}”`:'An edited clip';}
+   // (Not for a clip put on another pattern, as "Make unique" does: its copy was made from the old content.)
+   const own=after.has(id)&&after.get(id)?.patternId!==row?.patternId?value=>value:value=>ownFields(key,value);
+   if(!saved.has(id)||!same(target(key,own(saved.get(id))),target(key,own(row)))){changedIds.push(id);label??=row?.name?`“${row.name}”`:'An edited clip';}
   }
  }
  for(const key of Object.keys(next)){if(KEYED.includes(key)||['cloud','selectedPattern','loop'].includes(key))continue;if(!same(next[key],base[key])&&!same(fresh[key],base[key])){changedIds.push(key);label??='The project';}}
@@ -210,4 +210,19 @@ export function rebaseRackStepEdit(base,next,fresh){
   row[cell.step]=clone(cell.value);
  }
  return rebased;
+}
+
+/** Edits queued behind a batch, on top of what that batch saved. Step cells are put onto the saved patterns one by one, so
+ * a step someone else added meanwhile stays; any other edit writes its whole pattern (see `rebaseLocalEdits`). */
+export function rebaseQueuedEdits(local,base,saved,ids={}){
+ const steps=rebaseRackStepEdit(base,local,saved);if(!steps)return rebaseLocalEdits(local,base,saved,ids);
+ if(!same(local.selectedPattern,base.selectedPattern))steps.selectedPattern=clone(local.selectedPattern);return steps;
+}
+/** Edits made while the project changed in Freestyle (`base` and `saved` are both saved projects). What they touch must be
+ * unchanged there, apart from channel settings; step cells and a single sampler note go onto the new project one by one.
+ * Anything else would write an old pattern over somebody's newer one: it throws. */
+export function rebaseOntoSaved(local,base,saved){
+ const targets=editTargetsUnchanged(base,local,saved);if(targets.ok)return rebaseLocalEdits(local,base,saved);
+ const next=rebaseProjectedSamplerEdit(base,local,saved)||rebaseRackStepEdit(base,local,saved);
+ if(!next)throw conflict(`Not saved: ${targets.label} changed in Freestyle after this edit started, so it was not overwritten. Repeat the edit.`);return next;
 }
