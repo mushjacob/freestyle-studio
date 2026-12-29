@@ -174,3 +174,12 @@ test('another sample: Undo and Redo work although the answers leave out its leng
  s.ops.read=async()=>{for(const row of s.patterns)Object.assign(row.pattern.sources[0],s.calls.at(-1).body.copies?.find(copy=>copy.patternId===row.id).channel??s.calls.at(-1).body.channel);};
  await s.ops.update('a','kick-a',{audioFileId:'two',durationSec:1,audioUrl:'/two'});assert.deepEqual(samples(),['two','two']);await s.steps[0].undo();assert.deepEqual(samples(),['one','one']);await s.steps[0].redo();assert.deepEqual(samples(),['two','two']);
 });
+
+test('a later save time alone never locks Undo when the project is read again; another person\u2019s change still does',async()=>{
+ const {CloudPatternHistory}=await import('./cloud-pattern-history.js');
+ const project=(volume,updatedAt)=>normalizeCloudProject({id:'p',title:'P',bpm:120,timelineRevision:updatedAt,lanes:[],placements:[],clips:[],patterns:['a','b'].map(id=>({id,name:id,bars:1,ppq:96,updatedAt,pattern:{sources:[{id:`kick-${id}`,kind:'sample',name:'Kick',audioFileId:'f',volume}],events:[]}}))});
+ const history=new CloudPatternHistory({engine:{session:{}}});history.context=()=>({projectId:'p',trackId:'t',contextVersion:1});
+ history.observe(project(.8,'2026-01-01T00:00:00Z'));history.entries=[{kind:'external_step'}];history.index=1;
+ history.observe(project(.8,'2026-01-01T00:00:05Z'));assert.equal(history.blocked,null);assert.equal(history.entries.length,1);assert.equal(history.drifted(project(.8,'2026-01-01T00:00:09Z')),false);
+ assert.equal(history.drifted(project(.3,'2026-01-01T00:00:09Z')),true);history.observe(project(.3,'2026-01-01T00:00:09Z'));assert.match(String(history.blocked),/changed outside/);
+});
