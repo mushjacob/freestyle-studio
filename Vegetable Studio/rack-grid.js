@@ -2,7 +2,7 @@
  * pattern's length are dimmed, and switching one on lengthens the pattern to the end of that bar. Only the bars in
  * sight are drawn; the scroll range always reaches two bars further, up to the longest pattern Freestyle saves.
  * Pure: no DOM, no I/O. */
-export const BAR=16,PITCH=16,GAP=4,SPARE=2*BAR,MAX_STEPS=64*BAR;
+export const BAR=16,PITCH=16,GAP=4,SPARE=2*BAR,MAX_STEPS=64*BAR,LINKED_STEPS=64;
 const bars=steps=>Math.ceil(steps/BAR-1e-9)*BAR,clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
 
 /** Whole steps that fit in `width` pixels; never less than one bar. */

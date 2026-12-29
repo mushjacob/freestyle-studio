@@ -110,7 +110,7 @@ import {pianoGhostMarkup,pianoGhostNotes,isPianoGhostToggle,ghostChannelAt} from
 import {PIANO_DEFAULT_BAR_WIDTH,PIANO_ROW_HEIGHT,PIANO_KEY_WIDTH,PIANO_RULER_HEIGHT,PIANO_PITCH_COUNT,PIANO_VELOCITY_RANGE,pianoNoteTop,applyPianoGeometry} from './piano-geometry.js';
 import {collectPatternPreviewEvents,patternPreviewSvg,patternLengthBeats} from './pattern-preview.js';
 import {setPatternLengthBars,growPatternForNotes} from './pattern-length.js';
-import {BAR,GAP,PITCH,fitRow,gridColumns,gridView,lengthAfter} from './rack-grid.js';
+import {BAR,GAP,LINKED_STEPS,PITCH,fitRow,gridColumns,gridView,lengthAfter} from './rack-grid.js';
 import {NoteRecorder,pruneScoreLog,scoreLogToNotes} from './note-recorder.js';
 import {computePlaylistGesture} from './playlist-edits.js';
 import {trimPlaylistClipStart,playlistTrimEdge} from './playlist-trim.js';
@@ -1023,7 +1023,13 @@ function rackFit(changes){
   for(const event of collectPatternPreviewEvents({...p,notes,cloudMappedEventIds:seen,steps:{...p.steps,...Object.fromEntries(changed)}}).events)contentEnd=Math.max(contentEnd,(event.kind==='sample'?event.start+.25:event.start+event.duration)*4);
  }
  const next=lengthAfter({length,lit,removed,contentEnd,auto});
- return{length,next,rows:[...changed].map(([id,steps])=>[id,fitRow(steps,next)])};
+ return{length,next,lit,rows:[...changed].map(([id,steps])=>[id,fitRow(steps,next)])};
+}
+/** FL Studio gets the first 64 steps of a pattern from a linked project: said once per pattern when a later one is set. */
+const rackFarNoted=new Set();
+function noteFarSteps({lit}){
+ const key=rackGrownKey(pattern());if(lit<LINKED_STEPS||rackFarNoted.has(key)||!isFlShapedProject())return;
+ rackFarNoted.add(key);toast(`Step ${lit+1} is saved in Freestyle, but FL Studio gets only the first ${LINKED_STEPS} steps of a pattern for now.`);
 }
 /** Inside an edit: saves the new length and remembers what the rack added. */
 function applyRackLength({length,next}){
@@ -1035,7 +1041,7 @@ function applyRackLength({length,next}){
 function editRackRows(changes){
  const prior={...pattern().steps},fit=rackFit(changes);
  return rackEdit(()=>{pattern().steps||={};for(const [id,steps]of fit.rows)pattern().steps[id]=steps;applyRackLength(fit);},
-  ()=>publishRackSteps(fit.rows,prior));
+  ()=>{publishRackSteps(fit.rows,prior);noteFarSteps(fit);});
 }
 async function commitRackSteps(result){
  if(rackMembershipBusy)return queueRackSteps(result,'source-registration');
@@ -1058,7 +1064,7 @@ async function commitRackSteps(result){
   const existing=new Set(project.channels.map(channel=>channel.id));let applied;
   // A channel-menu Fill names its step (one Undo step with the registrations).
   if(result.label)engine.patternHistory?.hintLabel?.(result.label,{kind:'pattern'});
-  try{rackMembershipLocalCommit=true;applied=rackEdit(()=>{project.channels.push(...prepared.channels.filter(channel=>!existing.has(channel.id)));Object.assign(pattern(),{cloudSources:target.cloudSources,steps:target.steps,notes:target.notes});applyRackLength(fit);},()=>publishRackSteps(changed,before.steps,sourceForRow));}finally{rackMembershipLocalCommit=false;}
+  try{rackMembershipLocalCommit=true;applied=rackEdit(()=>{project.channels.push(...prepared.channels.filter(channel=>!existing.has(channel.id)));Object.assign(pattern(),{cloudSources:target.cloudSources,steps:target.steps,notes:target.notes});applyRackLength(fit);},()=>{publishRackSteps(changed,before.steps,sourceForRow);noteFarSteps(fit);});}finally{rackMembershipLocalCommit=false;}
   if(!applied){if(result.label)engine.patternHistory?.hintLabel?.(null);return false;}
   for(const attempt of attempts){attempt.status='sending';rackMembershipAttempts.set(attempt.key,attempt);}
   await engine.flush();
