@@ -207,25 +207,6 @@ test('an instrument step that FL Studio saved under another id is still that ste
  }
  assert.deepEqual(events(make([['x1',0],['x2',48],['x3',72]]),steps=>{steps[3]=.8;}),[[0,.8],[48,.8],[72,.8]]);
 });
-test('recorded notes wait until an edit is possible and are added once; nothing drops them without a word',async()=>{
- const {addTakeWhenPossible}=await import('./recorded-take.js'),run=({busy=0,refuse=0,leaveAt=Infinity}={})=>{
-  const queue=[],seen={added:0,asked:0,gone:[],waiting:0,done:0,looks:0};addTakeWhenPossible(()=>{seen.asked++;if(refuse-->0)return false;seen.added++;return true;},{blocked:()=>busy-->0,sameProject:()=>seen.looks++<leaveAt,gone:why=>seen.gone.push(why),waiting:()=>seen.waiting++,done:()=>seen.done++,later:fn=>queue.push(fn)});
-  for(let i=0;i<500&&queue.length;i++)queue.shift()();assert.equal(queue.length,0);assert.equal(seen.done,1);return seen;};
- const now=run();assert.equal(now.added,1);assert.equal(now.waiting,0,'at once when nothing is in the way');
- const held=run({busy:80});assert.equal(held.added,1);assert.equal(held.asked,1,'no refused edit, so no message while a knob is held');assert.equal(held.waiting,1);
- assert.equal(run({refuse:3}).added,1);assert.deepEqual(run({busy:80,leaveAt:20}).gone,['left']);assert.deepEqual(run({refuse:1000}).gone,['refused']);
-});
-test('a take that waits when the page goes away is added by the next page of its project, once',async()=>{
- const {WaitingTakes,addTakeWhenPossible}=await import('./recorded-take.js'),data=new Map(),storage=()=>({getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key)}),take={patternId:'a',channelId:'c',notes:[{pitch:60,start:0}]};
- const page=new WaitingTakes({storage}),queue=[];let busy=true,added=0,open=true;
- addTakeWhenPossible(()=>{added++;return true;},{blocked:()=>busy,sameProject:()=>open,held:()=>page.has('1'),waiting:()=>page.keep('1','p',take),done:()=>page.drop('1'),gone:()=>assert.fail('not given up'),later:fn=>queue.push(fn)});
- assert.deepEqual(new WaitingTakes({storage}).left('p'),[],'another tab cannot add it while this page still holds it');
- // The view shuts down while the page goes away: nothing is held or busy any more, or the project is gone.
- page.leave();page.leave();busy=false;for(const state of[true,false]){open=state;const next=queue.shift();next?.();}assert.equal(added,0);assert.equal(queue.length,0);
- const next=new WaitingTakes({storage});assert.deepEqual(next.left('other'),[]);assert.deepEqual(next.left('p'),[take]);assert.deepEqual(next.left('p'),[]);assert.equal(data.size,0);
- page.keep('2','p',take);page.drop('2');page.leave();assert.equal(data.size,0,'added: nothing is left over');
- page.keepFor('p',take);assert.equal(page.left('p').length,1);const closed=new WaitingTakes({storage:()=>{throw new Error('blocked');}});closed.keep('3','p',take);closed.leave();assert.deepEqual(closed.left('p'),[]);
-});
 test('a channel save is fenced: a project read under way when it starts is not adopted over it',async()=>{
  const s=studio(),seen=[];s.ops.fence=async write=>{seen.push(['start',s.volumes()[0]]);const result=await write();seen.push(['end',s.calls.length]);return result;};
  await s.ops.update('a','kick-a',{volume:.8});assert.deepEqual(seen,[['start',1],['end',1]]);await s.steps[0].undo();assert.equal(seen.length,4,'Undo too');

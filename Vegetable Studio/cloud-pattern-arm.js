@@ -33,6 +33,9 @@ const finite=value=>typeof value==='number'&&Number.isFinite(value);
 /** Mozart's refusal of a command it did not apply (control channel bound elsewhere, no arm, stale id). */
 export function patternAckUnusable(ack){return !ack||ack.ok===false||ack.applied===false||ack.code==='project_control_forbidden'||ack.code==='not_armed'||ack.code==='stale_preview_request';}
 
+const LOADING_WAIT_MS=6000,LOADING_GAP_MS=250;
+/** The engine refused a start only because it still loads the project. */
+export function sessionLoading(status,data,text=''){return status===409&&(data?.code==='session_loading'||data?.error?.code==='session_loading'||/loading a project/i.test(text));}
 export class PatternPreviewArm{
  constructor({engine,debounceMs=ARM_DEBOUNCE_MS,ackTimeoutMs=START_ACK_TIMEOUT_MS}={}){
   Object.assign(this,{engine,debounceMs,ackTimeoutMs});
@@ -115,7 +118,7 @@ export class PatternPreviewArm{
   * no request id: freestyle-standalone-host.js re-sends the stop when a start
   * that was in flight during Stop lands, and reports it stale.) Resolves the receipt, {stopped:true} when
   * a Stop already covered this request, or null (no saved pattern to send). */
- async start({patternLoop=true,preview={}}={}){
+ async start({patternLoop=true,preview={},cancelled=()=>false}={}){
   const engine=this.engine,monitor=engine.monitor,armed=this.armed;
   const description=this.describe({patternLoop,preview});
   if(!description)return this.fallback('no-pattern');
@@ -139,11 +142,19 @@ export class PatternPreviewArm{
    this.fallback(ack?String(ack.code||'refused'):'ack-timeout');
   }else this.fallback(!armed?'not-armed':armed.signature!==description.signature?'signature-changed':'channel-closed');
   // Same request id over HTTP, direct to the project's engine (Default's httpFallback).
-  const response=await freestyleHost().dawFetch('/patterns/preview',{method:'POST',body:JSON.stringify(startBody)},{projectId:engine.projectId,timeoutMs:15000});
-  const text=await response.text().catch(()=>'');let data=null;try{data=JSON.parse(text);}catch{}
+  const projectId=engine.projectId,waitUntil=performance.now()+LOADING_WAIT_MS;let response,text,data;
+  for(;;){
+   response=await freestyleHost().dawFetch('/patterns/preview',{method:'POST',body:JSON.stringify(startBody)},{projectId,timeoutMs:15000});
+   text=await response.text().catch(()=>'');data=null;try{data=JSON.parse(text);}catch{}
+   // Play right after the project was opened: the engine is still loading it. The same request passes a moment later.
+   if(response.ok||!sessionLoading(response.status,data,text)||performance.now()>=waitUntil)break;
+   await new Promise(resolve=>setTimeout(resolve,LOADING_GAP_MS));
+   // Stopped, another Play, or the project is being changed (its id changes only when the next one is loaded).
+   if(this.stoppedId>=requestId||engine.projectId!==projectId||cancelled())return {stopped:true,code:'stale_preview_request'};
+  }
   if(!response.ok){
    if(data?.code==='stale_preview_request'){const floor=Number(data.stopped_through_preview_request_id)||0;if(floor>this.requestId)this.requestId=floor;return {stopped:true,code:'stale_preview_request'};}
-   throw Object.assign(new Error(`patterns/preview ${response.status}: ${String(data?.error||data?.message||text).slice(0,160)}`),{status:response.status,code:data?.code});
+   throw Object.assign(new Error(`patterns/preview ${response.status}: ${String(data?.error?.message||data?.message||(typeof data?.error==='string'?data.error:text)).slice(0,160)}`),{status:response.status,code:data?.code??data?.error?.code});
   }
   this.stats.lastStartMs=Math.round(performance.now()-started);
   return {...data,preview_request_id:data?.preview_request_id??requestId};
@@ -154,6 +165,7 @@ export class PatternPreviewArm{
   * one, so a Play still in flight can never resurrect after Stop. */
  async stop(){
   const engine=this.engine,monitor=engine.monitor,requestId=Math.max(this.activeRequestId||0,this.requestId||0);
+  this.stoppedId=requestId;
   const body={...(requestId>=1?{preview_request_id:requestId}:{}),...engine.previewPeer?.()};
   if(monitor.projectId===engine.projectId&&monitor.peer?.connectionState==='connected'&&monitor.control?.readyState==='open'){
    try{const sent=monitor.sendControl({type:'pattern_preview_stop',key:'pattern',client_sent_ms:Date.now(),preview_request_id:requestId});const ack=await this.waitForAck(sent.seq);if(ack&&ack.ok!==false)return ack;}catch{}
