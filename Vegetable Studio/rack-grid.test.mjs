@@ -1,7 +1,7 @@
 /** The Channel rack's step grid: how many steps show, how far it scrolls and when the pattern gets longer. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {MAX_STEPS,fitRow,gridColumns,gridView,lengthAfter} from './rack-grid.js';
+import {MAX_STEPS,fitRow,gridColumns,gridView,keepFarSteps,lengthAfter} from './rack-grid.js';
 
 test('the steps fill the window, never less than one bar',()=>{
  assert.equal(gridColumns(252),16);assert.equal(gridColumns(267),16);assert.equal(gridColumns(268),17);assert.equal(gridColumns(1020),64);
@@ -30,4 +30,9 @@ test('a row is complete, keeps its velocities and never loses a lit step',()=>{
  const steps=[];steps[2]=.4;steps[17]=true;const row=fitRow(steps,16);
  assert.equal(row.length,18);assert.equal(row[2],.4);assert.equal(row[17],true);assert.ok(Object.keys(row).length===18&&row[5]===false);
  assert.equal(fitRow(Array(64).fill(false),16).length,16);assert.equal(fitRow(undefined,32).length,32);
+});
+test('steps past the limit of a linked project stay exactly as they were saved',()=>{
+ const saved=Array(80).fill(false);saved[70]=.5;const asked=saved.slice();asked[3]=true;asked[66]=true;asked[70]=false;
+ const kept=keepFarSteps(asked,saved,64);assert.equal(kept[3],true);assert.equal(kept[66],false);assert.equal(kept[70],.5);assert.equal(kept.length,80);
+ assert.equal(keepFarSteps(asked.slice(0,16),saved,64)[70],.5,'a short row does not drop them');assert.equal(keepFarSteps(asked,saved,MAX_STEPS),asked);assert.equal(keepFarSteps(Array(80).fill(true),undefined,64).filter(Boolean).length,64);
 });

@@ -110,7 +110,7 @@ import {pianoGhostMarkup,pianoGhostNotes,isPianoGhostToggle,ghostChannelAt} from
 import {PIANO_DEFAULT_BAR_WIDTH,PIANO_ROW_HEIGHT,PIANO_KEY_WIDTH,PIANO_RULER_HEIGHT,PIANO_PITCH_COUNT,PIANO_VELOCITY_RANGE,pianoNoteTop,applyPianoGeometry} from './piano-geometry.js';
 import {collectPatternPreviewEvents,patternPreviewSvg,patternLengthBeats} from './pattern-preview.js';
 import {setPatternLengthBars,growPatternForNotes} from './pattern-length.js';
-import {BAR,GAP,LINKED_STEPS,PITCH,fitRow,gridColumns,gridView,lengthAfter} from './rack-grid.js';
+import {BAR,GAP,LINKED_STEPS,MAX_STEPS,PITCH,fitRow,gridColumns,gridView,keepFarSteps,lengthAfter} from './rack-grid.js';
 import {NoteRecorder,pruneScoreLog,scoreLogToNotes} from './note-recorder.js';
 import {computePlaylistGesture} from './playlist-edits.js';
 import {trimPlaylistClipStart,playlistTrimEdge} from './playlist-trim.js';
@@ -1012,9 +1012,11 @@ function publishRackSteps(changed,before,registered=new Map()){
 }
 /** Patterns the rack lengthened in this session: `${project}|${pattern}` → {base, grown: every length it made}, in steps. */
 const rackGrown=new Map(),rackGrownKey=p=>`${engine.projectId}|${p.cloudId||p.id}`;
+/** A linked FL Studio sends its rows back with 64 steps, which would remove later ones: they can be seen there, not edited. */
+const rackStepLimit=()=>isFlShapedProject()||flRoomActive()?LINKED_STEPS:MAX_STEPS;
 /** Complete rows for an edit, and the pattern length it leads to (rack-grid.js `lengthAfter`). */
 function rackFit(changes){
- const p=pattern(),length=patternStepCount(patternLengthBeats(p)),changed=new Map(changes),auto=rackGrown.get(rackGrownKey(p));let lit=-1,removed=false;
+ const p=pattern(),length=patternStepCount(patternLengthBeats(p)),changed=new Map([...changes].map(([id,steps])=>[id,keepFarSteps(steps,p.steps?.[id],rackStepLimit())])),auto=rackGrown.get(rackGrownKey(p));let lit=-1,removed=false;
  for(const [id,steps]of changed){const before=p.steps?.[id]||[];for(let index=0;index<Math.max(steps.length,before.length);index++)if(!!steps[index]!==!!before[index]){if(steps[index])lit=Math.max(lit,index);else removed=true;}}
  let contentEnd=0;
  if(removed&&auto){
@@ -1023,13 +1025,7 @@ function rackFit(changes){
   for(const event of collectPatternPreviewEvents({...p,notes,cloudMappedEventIds:seen,steps:{...p.steps,...Object.fromEntries(changed)}}).events)contentEnd=Math.max(contentEnd,(event.kind==='sample'?event.start+.25:event.start+event.duration)*4);
  }
  const next=lengthAfter({length,lit,removed,contentEnd,auto});
- return{length,next,lit,rows:[...changed].map(([id,steps])=>[id,fitRow(steps,next)])};
-}
-/** FL Studio gets the first 64 steps of a pattern from a linked project: said once per pattern when a later one is set. */
-const rackFarNoted=new Set();
-function noteFarSteps({lit}){
- const key=rackGrownKey(pattern());if(lit<LINKED_STEPS||rackFarNoted.has(key)||!isFlShapedProject())return;
- rackFarNoted.add(key);toast(`Step ${lit+1} is saved in Freestyle, but FL Studio gets only the first ${LINKED_STEPS} steps of a pattern for now.`);
+ return{length,next,rows:[...changed].map(([id,steps])=>[id,fitRow(steps,next)])};
 }
 /** Inside an edit: saves the new length and remembers what the rack added. */
 function applyRackLength({length,next}){
@@ -1041,7 +1037,7 @@ function applyRackLength({length,next}){
 function editRackRows(changes){
  const prior={...pattern().steps},fit=rackFit(changes);
  return rackEdit(()=>{pattern().steps||={};for(const [id,steps]of fit.rows)pattern().steps[id]=steps;applyRackLength(fit);},
-  ()=>{publishRackSteps(fit.rows,prior);noteFarSteps(fit);});
+  ()=>publishRackSteps(fit.rows,prior));
 }
 async function commitRackSteps(result){
  if(rackMembershipBusy)return queueRackSteps(result,'source-registration');
@@ -1064,7 +1060,7 @@ async function commitRackSteps(result){
   const existing=new Set(project.channels.map(channel=>channel.id));let applied;
   // A channel-menu Fill names its step (one Undo step with the registrations).
   if(result.label)engine.patternHistory?.hintLabel?.(result.label,{kind:'pattern'});
-  try{rackMembershipLocalCommit=true;applied=rackEdit(()=>{project.channels.push(...prepared.channels.filter(channel=>!existing.has(channel.id)));Object.assign(pattern(),{cloudSources:target.cloudSources,steps:target.steps,notes:target.notes});applyRackLength(fit);},()=>{publishRackSteps(changed,before.steps,sourceForRow);noteFarSteps(fit);});}finally{rackMembershipLocalCommit=false;}
+  try{rackMembershipLocalCommit=true;applied=rackEdit(()=>{project.channels.push(...prepared.channels.filter(channel=>!existing.has(channel.id)));Object.assign(pattern(),{cloudSources:target.cloudSources,steps:target.steps,notes:target.notes});applyRackLength(fit);},()=>publishRackSteps(changed,before.steps,sourceForRow));}finally{rackMembershipLocalCommit=false;}
   if(!applied){if(result.label)engine.patternHistory?.hintLabel?.(null);return false;}
   for(const attempt of attempts){attempt.status='sending';rackMembershipAttempts.set(attempt.key,attempt);}
   await engine.flush();
@@ -1195,7 +1191,7 @@ rackGraph=new RackGraphEditor({element:$('#rack-graph'),getContext:rackGraphCont
  commit:async({context,before,steps})=>{
   if(JSON.stringify(context)!==JSON.stringify(rackGraphContext())||JSON.stringify(before)!==JSON.stringify(rackGraphSteps()))throw new Error('The graph channel or step data changed.');
   if(engine.interacting||engine.loading||engine.applying||rangeBusy()||sliceBusy()||cloudLibrary?.writeBusy)throw new Error('Finish the current cloud operation before applying step velocity.');
-  let applied;try{rackGraphLocalCommit=true;applied=edit(()=>{pattern().steps[context.channelId]=steps;});}finally{rackGraphLocalCommit=false;}if(!applied)return false;
+  let applied;try{rackGraphLocalCommit=true;applied=edit(()=>{const rows=pattern().steps;rows[context.channelId]=keepFarSteps(steps,rows[context.channelId],rackStepLimit());});}finally{rackGraphLocalCommit=false;}if(!applied)return false;
   await engine.flush();if(JSON.stringify(context)!==JSON.stringify(rackGraphContext()))throw new Error('The cloud project changed while the graph was saved.');
   const actual=engine.session.project?.patterns?.find(item=>item.id===context.patternId)?.steps?.[context.channelId];
   if(!Array.isArray(actual)||actual.length!==steps.length||steps.some((value,index)=>(value===true?100/128:value)!==(actual[index]===true?100/128:actual[index])))throw new Error('Freestyle has not confirmed the requested step velocities.');
@@ -1263,8 +1259,8 @@ function selectUnusedRackRows(){const rows=rackDisplayRows().filter(row=>!row.ch
 /** Steps of the rows on screen by row id; a scroll or a resize redraws them from here without a full rack render. */
 const rackGridRows=new Map();
 function rackStepButtons({name,disabled=false,reason='',steps=()=>null}){
- const values=steps()||[],label=esc(name);let html='';
- for(let index=rackGrid.from;index<rackGrid.to;index++){const on=!!values[index];html+=`<button class="step${on?' on':''}${index>=rackGrid.steps?' past':''}" data-step="${index}" ${disabled?'disabled ':''}title="${reason?esc(reason):`${label} · step ${index+1}`}" aria-label="${label} step ${index+1}" aria-pressed="${on}"></button>`;}
+ const values=steps()||[],label=esc(name),limit=rackStepLimit();let html='';
+ for(let index=rackGrid.from;index<rackGrid.to;index++){const on=!!values[index];html+=`<button class="step${on?' on':''}${index>=rackGrid.steps?' past':''}" data-step="${index}" ${disabled||index>=limit?'disabled ':''}title="${reason?esc(reason):`${label} · step ${index+1}${index>=limit?`: a project linked to FL Studio takes ${limit} steps for now`:''}`}" aria-label="${label} step ${index+1}" aria-pressed="${on}"></button>`;}
  return html;
 }
 function rackStepsHtml(rowId,spec){rackGridRows.set(rowId,spec);return `<div class="steps" data-grid-row="${esc(rowId)}"><div class="step-track">${rackStepButtons(spec)}</div></div>`;}
@@ -5522,8 +5518,9 @@ function flDrawRoomSteps(ops){
   const index=Number(match[1]),c=project.channels.find(item=>item.patternSource&&String(item.patternId)===String(selected.id)&&flChannelNumber(item)===index);
   if(!c||c.cloudSource?.kind!=='sample'||liveRackWrites.has(key))continue;
   const prior=selected.steps[c.id]||[],length=Math.max(prior.length,16,value?value.length:0);
-  const next=Array.from({length},(_,i)=>(value||'')[i]==='1');
-  if(next.length===prior.length&&next.every((on,i)=>on===!!prior[i]))continue;
+  // FL's row says on or off for the first 64 steps: velocities and later steps are ours.
+  const next=Array.from({length},(_,i)=>i>=LINKED_STEPS||(value||'')[i]==='1'&&prior[i]?prior[i]||false:(value||'')[i]==='1');
+  if(next.length===prior.length&&next.every((on,i)=>!!on===!!prior[i]))continue;
   selected.steps[c.id]=next;drawn++;
  }
  if(drawn){try{renderRack();}catch(error){clientLog('fl-room-steps-draw-failed',{error:String(error?.message||error).slice(0,160)});}clientLog('fl-room-steps-drawn',{rows:drawn,number});}

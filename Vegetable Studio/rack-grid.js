@@ -22,3 +22,5 @@ export function lengthAfter({length,lit=-1,removed=false,contentEnd=0,auto=null}
  if(lit>=length)return Math.min(MAX_STEPS,bars(lit+1));
  return removed&&auto?.grown.includes(length)?Math.min(length,Math.max(bars(auto.base),bars(contentEnd))):length;
 }
+/** `steps` with everything from `limit` on as it was `before`. */
+export function keepFarSteps(steps,before,limit){if(steps.length<=limit&&!(before?.length>limit))return steps;const next=steps.slice(0,limit);for(let index=limit;index<Math.max(steps.length,before?.length??0);index++)next[index]=before?.[index]||false;return next;}
