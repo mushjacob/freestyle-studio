@@ -26,13 +26,11 @@ test('declined, view-only and the states that need no banner',()=>{
  }
  assert.deepEqual(sessionNotices({mirror:{...waiting,viewer:true},room:{active:true,role:'viewer'}}).map(item=>item.key),['viewer','consent-waiting:mac-1']);
 });
-test('the live room away: reconnecting with kept edits, offline, waiting for the DAW host, refused',()=>{
- const of=room=>sessionNotices({room:{active:true,role:'editor',...room}})[0];
- assert.match(of({reconnecting:true,queued:2}).text,/2 edits are kept/);assert.match(of({reconnecting:true,queued:1}).text,/1 edit is kept/);
- assert.equal(of({waiting:'lost'}).title,'The live session is offline');
- assert.equal(of({waiting:'unavailable'}).title,'Waiting for the DAW host');assert.match(of({waiting:'unavailable'}).text,/asks again every 15 seconds/);
- assert.match(of({waiting:'refused'}).title,/could not join/);
- assert.deepEqual(sessionNotices({room:{active:false,waiting:'lost'}}),[],'not an FL-shaped project: no room is expected');
+test('a live room that is away shows nothing; only a refusal does',()=>{
+ for(const room of [{waiting:'unavailable'},{waiting:'lost'},{waiting:'retrying'},{reconnecting:true,queued:2}])
+  assert.deepEqual(sessionNotices({room:{active:true,role:'editor',...room}}),[],JSON.stringify(room));
+ assert.match(sessionNotices({room:{active:true,role:'editor',waiting:'refused'}})[0].title,/could not join/);
+ assert.deepEqual(sessionNotices({room:{active:false,waiting:'refused'}}),[],'not an FL-shaped project: no room is expected');
 });
 test('a dropped or refused edit is named',()=>{
  assert.equal(roomNoticeText({kind:'dropped',keys:['ch/3/g/2'],reason:'timeout'}),'Not sent: the live session did not come back in time, so the steps of channel 4 in pattern 2 was not applied in the DAW. Make it again when it is back.');

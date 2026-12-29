@@ -162,3 +162,28 @@
 
 /* FL Channel rack: Alt+M / "Show mixer track selectors" hides the mixer track boxes. */
 #rack.hide-mixer-selectors .rack-channel > .channel-number {display:none;}
+
+/* The step grid (rack-grid.js), measured on FL Studio 2025: a step every 16px as far as the window reaches, the ones past
+   the pattern's length at 37.5%, bar blocks in two shades under the steps and a thin scroller below them. */
+#rack {--rack-columns:16;--rack-grid:calc(var(--rack-columns) * 16px - 4px);}
+#rack .steps {display:block;flex:0 0 var(--rack-grid);width:var(--rack-grid);min-width:var(--rack-grid);overflow-x:clip;}
+#rack .step-track {display:grid;grid-auto-flow:column;grid-auto-columns:12px;gap:4px;width:max-content;transform:translateX(var(--rack-shift,0px));}
+#rack .rack-channel .steps .step.past {opacity:.375;}
+#rack .rack-channel .steps .step.past:hover:not(:disabled) {opacity:.6;}
+#rack .rack-waveform {right:auto;width:252px;}
+#rack .rack-channel > .note-preview,#rack .rack-use-score {flex:0 0 var(--rack-grid);width:var(--rack-grid);}
+#rack .rack-channel > .note-preview {background:repeating-linear-gradient(90deg,#0000 0 var(--rack-preview-bar,256px),#00000017 var(--rack-preview-bar,256px) calc(2 * var(--rack-preview-bar,256px))) var(--rack-preview-shift,0px) 0,linear-gradient(#3a4247,#444d52);}
+#rack .rack-channel > .note-preview svg {width:var(--rack-preview,100%);margin-left:var(--rack-preview-shift,0px);}
+#rack .rack-kbd {width:var(--rack-grid);grid-template-columns:repeat(var(--rack-columns),12px);gap:4px;}
+#rack .rack-graph-columns {width:calc(var(--graph-columns,16) * 16px);margin-left:calc(var(--rack-grid-left,212px) - 2px);}
+#rack .rack-bottom {position:relative;}
+#rack #rack-scroll {position:absolute;left:calc(var(--rack-grid-left,212px) - 3px);top:0;width:calc(var(--rack-columns) * 16px);height:100%;}
+#rack .rs-bars {height:7px;background:repeating-linear-gradient(90deg,#323b40 0 256px,#2b3439 256px 512px) var(--rack-bars,0px) 0;}
+#rack .rs-rail {position:absolute;left:0;right:0;top:12px;height:14px;touch-action:none;outline:0;}
+#rack .rs-rail i {position:absolute;top:6px;height:2px;min-width:12px;border-radius:1px;background:#1d262b;}
+#rack .rs-rail:hover i,#rack .rs-rail:focus-visible i {background:#a9b3b8;}
+#rack #rack-scroll button {position:absolute;top:12px;width:10px;height:14px;min-height:0;padding:0;border:0;background:none;box-shadow:none;color:#8d989d;font-size:12px;line-height:13px;}
+#rack #rack-scroll button:hover {color:#dbe3e6;}
+#rack .rs-left {left:-11px;}
+#rack .rs-right {right:-11px;}
+#rack .rack-bottom > #add-channel {margin-left:62px;}
