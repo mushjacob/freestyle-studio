@@ -3647,7 +3647,7 @@ function adoptChannelReceipt(data){
  if(next.patterns.some(pattern=>pattern.id===project.selectedPattern))next.selectedPattern=project.selectedPattern;
  s.rawProject=nextRaw;s.rawState=nextState;s.project=next;engine.accept(next);return true;
 }
-function channelOps(){rackChannelOps||=new PatternChannelOps({getScope:fileImportScope,read:readChannelRack,adopt:adoptChannelReceipt,revision:()=>engine.session.rawProject?.timelineRevision,savedSources:savedPatternSources,history:engine.patternHistory,flush:()=>engine.flush()});rackChannelOps.history=engine.patternHistory;return rackChannelOps;}
+function channelOps(){rackChannelOps||=new PatternChannelOps({getScope:fileImportScope,read:readChannelRack,adopt:adoptChannelReceipt,revision:()=>engine.session.rawProject?.timelineRevision,savedSources:savedPatternSources,history:engine.patternHistory,flush:()=>engine.flush(),fence:write=>engine.session.fenceMutation(write,{limitMs:30_000})});rackChannelOps.history=engine.patternHistory;return rackChannelOps;}
 function rackChannelEdit(c,run){
  if(!channelOpsReady(c)){toast(CHANNEL_MENU_UNSUPPORTED.channelOps);return false;}
  const scope=JSON.stringify(fileImportScope());

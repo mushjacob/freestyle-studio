@@ -129,9 +129,10 @@ export class PatternChannelOps{
   * @param savedSources (patternId) => saved sources[] of that pattern, or null
   * @param history engine.patternHistory (beginExternalStep/finishExternalStep/failExternalStep)
   * @param flush async () => void: queued local edits saved before this step
+  * @param fence (write) => its result: a project read that overlaps the write is not adopted, it is read again
   */
- constructor({client=new StudioApiClient(),getScope,read,adopt=null,revision,savedSources,history,flush=async()=>{},onChange=()=>{}}={}){
-  Object.assign(this,{client,getScope,read,adopt,revision,savedSources,history,flush,onChange});this.busy=false;this.last=null;this.receipts=[];
+ constructor({client=new StudioApiClient(),getScope,read,adopt=null,revision,savedSources,history,flush=async()=>{},fence=write=>write(),onChange=()=>{}}={}){
+  Object.assign(this,{client,getScope,read,adopt,revision,savedSources,history,flush,fence,onChange});this.busy=false;this.last=null;this.receipts=[];
  }
  assertScope(scope){if(JSON.stringify(scope)!==JSON.stringify(this.getScope()))throw Object.assign(new Error('The project changed during this Channel Rack edit.'),{name:'AbortError',code:'pattern_channel_scope_changed'});}
  channel(patternId,channelId){const sources=this.savedSources(patternId);if(!Array.isArray(sources))throw notApplied('Reload the saved pattern before editing its channels.');return sources.find(source=>source?.id===channelId)??null;}
@@ -140,7 +141,7 @@ export class PatternChannelOps{
  async send(operationId,path,body,scope,{revision:known}={}){
   const revision=known??this.revision();if(typeof revision!=='string'||!revision)throw notApplied('Read a fresh saved timeline revision before editing this channel.');
   try{
-   const result=await this.client.call(operationId,{path:{project_id:scope.projectId,...path},body},{idempotencyKey:uid(),ifMatch:JSON.stringify(revision)});
+   const result=await this.fence(()=>this.client.call(operationId,{path:{project_id:scope.projectId,...path},body},{idempotencyKey:uid(),ifMatch:JSON.stringify(revision)}));
    let data=result?.data;if(record(data?.response)&&data.tool!==undefined)data={...data.response,timelineRevision:data.timelineRevision??data.response.timelineRevision};
    if(!record(data)||data.ok===false)throw fail('Freestyle did not acknowledge this channel change.',{operationUncertain:true});
    this.receipts.push({operationId,data});

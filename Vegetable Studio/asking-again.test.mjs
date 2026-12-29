@@ -24,10 +24,10 @@ for(const view of VIEWS){
   const busy=await follow(view,seeded(n=>refuse(429,n===1?{retryAfter:'90'}:{})));await busy.time.run(60_000);await busy.page.show(true);assert.equal(busy.waits().length,1,'looking at the tab does not shorten it');await busy.time.run(31_000);assert.equal(busy.waits()[1],90_000);
   for(const run of[down,busy])run.tracker.stop();
  });
- test(`${view}: without a sign-in the mix wait stops, and tries once more when the tab is shown`,async()=>{
-  let signedIn=false;const run=await follow(view,seeded(()=>signedIn?new Promise(()=>{}):refuse(401)));await run.time.run(600_000);assert.equal(run.waits().length,1);assert.equal(run.tracker.running,false);
-  await run.page.show(false);await run.page.show(true);await run.time.run(600_000);assert.equal(run.waits().length,2,'still refused: one more, not a loop');
-  signedIn=true;await run.page.show(true);assert.equal(run.waits().length,3);assert.equal(run.tracker.running,true);assert.equal(run.tracker.revision,5,'the mix it knew stays');run.tracker.stop();
+ test(`${view}: without a sign-in the mix is asked for once a minute, and at once when the tab is shown`,async()=>{
+  let signedIn=false;const run=await follow(view,seeded(()=>signedIn?new Promise(()=>{}):refuse(401)));await run.time.run(185_000);assert.deepEqual(run.waits(),[0,60_000,120_000,180_000]);
+  await run.page.show(false);await run.time.run(600_000);assert.equal(run.waits().length,4,'not from a hidden tab');await run.page.show(true);assert.equal(run.waits().length,5);
+  signedIn=true;await run.time.run(61_000);assert.equal(run.waits().length,6,'noticed in a tab that stays open');assert.equal(run.tracker.running,true);assert.equal(run.tracker.revision,5,'the mix it knew stays');run.tracker.stop();
  });
  test(`${view}: a hidden tab does not wait for the mix; shown again it goes on at once`,async()=>{
   let go;const run=await follow(view,seeded(()=>new Promise(resolve=>{go=()=>resolve({status:304,etag:'"mix-5"'});})));assert.equal(run.waits().length,1);

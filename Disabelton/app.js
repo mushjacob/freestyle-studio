@@ -2233,7 +2233,7 @@ async function ablAddPadNewInstrument(ref,patternId,anchor,slot=null){
  if(!lane||!laneId)throw new Error(`${name}’s track is saved, but its history is unconfirmed. Inspect tracks before adding the pad again.`);
  await engine.refresh();
  const channelHistory={beginExternalStep:()=>({}),finishExternalStep:(token,step)=>{channel=step;},failExternalStep:()=>{}};
- const ops=new PatternChannelOps({getScope:fileImportScope,read:readChannelRack,adopt:adoptChannelReceipt,revision:()=>engine.session.rawProject?.timelineRevision,savedSources:savedPatternSources,history:channelHistory,flush:()=>engine.flush()});
+ const ops=new PatternChannelOps({getScope:fileImportScope,read:readChannelRack,adopt:adoptChannelReceipt,revision:()=>engine.session.rawProject?.timelineRevision,savedSources:savedPatternSources,history:channelHistory,flush:()=>engine.flush(),fence:write=>engine.session.fenceMutation(write,{limitMs:30_000})});
  const sources=savedPatternSources(patternId)||[],position=Number.isInteger(slot)&&slot<sources.length?slot:undefined;
  const laneStep=async direction=>{const before=await lane.fresh();lane.freshBefore=before;await lane[direction]();await engine.refresh();};
  try{await ops.add(patternId,{kind:'plugin',name,laneId},{position,label});}
@@ -3309,7 +3309,7 @@ function adoptChannelReceipt(data){
  if(next.patterns.some(pattern=>pattern.id===project.selectedPattern))next.selectedPattern=project.selectedPattern;
  s.rawProject=nextRaw;s.rawState=nextState;s.project=next;engine.accept(next);return true;
 }
-function channelOps(){rackChannelOps||=new PatternChannelOps({getScope:fileImportScope,read:readChannelRack,adopt:adoptChannelReceipt,revision:()=>engine.session.rawProject?.timelineRevision,savedSources:savedPatternSources,history:engine.patternHistory,flush:()=>engine.flush()});rackChannelOps.history=engine.patternHistory;return rackChannelOps;}
+function channelOps(){rackChannelOps||=new PatternChannelOps({getScope:fileImportScope,read:readChannelRack,adopt:adoptChannelReceipt,revision:()=>engine.session.rawProject?.timelineRevision,savedSources:savedPatternSources,history:engine.patternHistory,flush:()=>engine.flush(),fence:write=>engine.session.fenceMutation(write,{limitMs:30_000})});rackChannelOps.history=engine.patternHistory;return rackChannelOps;}
 function rackChannelEdit(c,run){
  if(!channelOpsReady(c)){toast(CHANNEL_MENU_UNSUPPORTED.channelOps);return false;}
  const scope=JSON.stringify(fileImportScope());

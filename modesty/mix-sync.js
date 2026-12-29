@@ -276,9 +276,8 @@ export class MixSync extends EventTarget{
         if(mix.values.size)this.adopt(mix,{source:'wait'});else await this.read();
       }catch(error){
         release?.();if(error?.name==='AbortError'||signal.aborted)return;
-        // Asking again does not bring a sign-in back: rest until the view is shown again.
-        if([401,403].includes(Number(error?.status))){this.pause();return;}
-        failures++;const retry=Number(error?.details?.retryAfterSec)*1000,wait=Math.min(60000,1000*2**Math.min(failures-1,6)*(1+Math.random()*.5));try{await this.sleep(Math.max(wait,Number.isFinite(retry)?retry:0),signal);}catch{return;}
+        // Asking again does not bring a sign-in back: once a minute is enough to notice that it is.
+        failures=[401,403].includes(Number(error?.status))?7:failures+1;const retry=Number(error?.details?.retryAfterSec)*1000,wait=Math.min(60000,1000*2**Math.min(failures-1,6)*(1+Math.random()*.5));try{await this.sleep(Math.max(wait,Number.isFinite(retry)?retry:0),signal);}catch{return;}
       }
     }
   }

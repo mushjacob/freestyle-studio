@@ -76,6 +76,16 @@ function sameScore(before,confirmed){
  try{return same(content(resolvedStepPianoPattern(before),matched),content(resolvedStepPianoPattern(confirmed)));}catch{return false;}
 }
 
+/** Set one step cell of the saved pattern `out`. A step that got another id when it was saved is read back as a note of the
+ * same place, length and key: it is still that step, so it is replaced or removed, never doubled. */
+function setStep(out,at,step,value,{before,channel,was}){
+ const steps=out.steps[at]??=[],ppq=ppqOf(out);
+ if(!steps[step]){
+  const drawn=new Set(drawnNotes(before,channel).map(note=>flNoteKeyId(note.id))),asNote=cell=>{const like=noteValue({start:step/4,velocity:typeof cell==='number'?cell:100/128},ppq);return drawnNotes(out,at).find(note=>!drawn.has(flNoteKeyId(note.id))&&noteValue(note,ppq)===like);};
+  const old=was?asNote(was):null;if(old)out.notes[at].splice(out.notes[at].indexOf(old),1);else if(value&&asNote(value))return;
+ }
+ while(steps.length<step)steps.push(false);steps[step]=clone(value);
+}
 /** The notes and steps changed here (`before` -> `row`), put one by one onto the saved pattern somebody else changed too.
  * A note is found again by its id, by the id FL gives it, or by what it was. The same note changed on both sides, or a
  * channel the saved pattern no longer has, throws: neither version is written over the other. */
@@ -90,7 +100,9 @@ function mergeScore(row,before,confirmed){
  for(const channel of new Set([...channelsOf(before),...channelsOf(row)])){
   const was=before.steps?.[channel]||[],now=row.steps?.[channel]||[],cells=[];
   for(let step=0;step<Math.max(was.length,now.length);step++)if(!same(was[step]||false,now[step]||false))cells.push([step,now[step]||false]);
-  if(cells.length){const steps=out.steps[place(channel)]??=[];for(const [step,value]of cells){while(steps.length<step)steps.push(false);steps[step]=clone(value);}}
+  if(cells.length){
+   const at=place(channel);for(const [step,value]of cells)setStep(out,at,step,value,{before,channel,was:was[step]});
+  }
   const old=drawnNotes(before,channel),mine=drawnNotes(row,channel),oldById=new Map(old.map(note=>[String(note.id),note])),mineById=new Map(mine.map(note=>[String(note.id),note]));
   const changed=mine.filter(note=>oldById.has(String(note.id))&&!same(note,oldById.get(String(note.id)))),removed=old.filter(note=>!mineById.has(String(note.id))),added=mine.filter(note=>!oldById.has(String(note.id)));
   if(!changed.length&&!removed.length&&!added.length)continue;
@@ -273,7 +285,7 @@ export function rebaseRackStepEdit(base,next,fresh){
    const a=Array.isArray(from[channel])?from[channel]:[],b=Array.isArray(to[channel])?to[channel]:[];
    for(let step=0;step<Math.max(a.length,b.length);step++){
     const was=a[step]??false,now=b[step]??false;
-    if(!same(was,now))cells.push({pattern:before.id,cloudId:before.cloudId,channel,step,value:now});
+    if(!same(was,now))cells.push({pattern:before.id,cloudId:before.cloudId,before,channel,step,was,value:now});
    }
   }
  }
@@ -282,9 +294,7 @@ export function rebaseRackStepEdit(base,next,fresh){
  for(const cell of cells){
   const saved=rebased.patterns.find(row=>row.id===cell.pattern);
   if(!saved||saved.cloudId!==cell.cloudId||!object(saved.steps)||!Array.isArray(saved.steps[cell.channel]))return null;
-  const row=saved.steps[cell.channel];
-  while(row.length<cell.step)row.push(false);
-  row[cell.step]=clone(cell.value);
+  setStep(saved,cell.channel,cell.step,cell.value,cell);
  }
  return rebased;
 }
