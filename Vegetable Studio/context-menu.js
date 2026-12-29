@@ -64,9 +64,9 @@ function fitSubmenu(menu){
 }
 
 /** Wire a rendered menu: actions run through `run(item)`; submenus open on
- * hover or click (click/Enter also keeps them open for keyboard and touch). */
+ * hover or click. A click never closes one: the pointer that clicks has opened it already. */
 export function bindMenu(element,items,{run,close}){
  const open=(sub,state)=>{for(const other of sub.parentElement.querySelectorAll(':scope > .menu-sub.open'))if(other!==sub){other.classList.remove('open');other.firstElementChild.setAttribute('aria-expanded','false');}sub.classList.toggle('open',state);sub.firstElementChild.setAttribute('aria-expanded',String(state));if(state)fitSubmenu(sub.querySelector(':scope > .context-submenu'));};
- for(const button of element.querySelectorAll('button[data-submenu]')){const sub=button.parentElement;button.onclick=event=>{event.stopPropagation();if(!button.disabled)open(sub,!sub.classList.contains('open'));};sub.onpointerenter=()=>{if(!button.disabled)open(sub,true);};sub.onpointerleave=()=>open(sub,false);}
+ for(const button of element.querySelectorAll('button[data-submenu]')){const sub=button.parentElement;button.onclick=event=>{event.stopPropagation();if(!button.disabled)open(sub,true);};sub.onpointerenter=()=>{if(!button.disabled)open(sub,true);};sub.onpointerleave=()=>open(sub,false);}
  for(const button of element.querySelectorAll('button[data-action]'))button.onclick=()=>{const item=menuItemAt(items,button.dataset.action);close();if(item&&!item.disabled&&typeof item.run==='function')run(item);};
 }
