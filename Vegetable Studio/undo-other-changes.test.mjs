@@ -16,7 +16,9 @@ for(const view of VIEWS){
  });
  test(`${view}: a channel save is fenced, so that a project read already under way does not bring the old value back`,async()=>{
   const [ops,app]=await Promise.all(['pattern-channel-ops.js','app.js'].map(name=>readFile(at(name),'utf8'))),made=app.split('\n').filter(line=>line.includes('new PatternChannelOps('));
-  assert.ok(made.length);for(const line of made)assert.match(line,/fence:write=>engine\.session\.fenceMutation\(write\)/);assert.equal(ops.split('this.client.call(operationId').length,2);assert.match(ops,/await this\.fence\(\(\)=>this\.client\.call\(operationId/);
+  assert.ok(made.length);for(const line of made)assert.match(line,/fence:write=>engine\.session\.fenceMutation\(write,\{limitMs:30_000\}\)/);assert.equal(ops.split('this.client.call(operationId').length,2);assert.match(ops,/await this\.fence\(\(\)=>this\.client\.call\(operationId/);
   const {CloudSession}=await import(at('cloud-session.js')),session=Object.create(CloudSession.prototype),before=session.mutationEpoch||0,run=session.fenceMutation(async()=>'saved');assert.equal(session.mutationsInFlight,1);assert.equal(await run,'saved');assert.equal(session.mutationsInFlight,0);assert.ok(session.mutationEpoch>before);
+  let settle;const slow=session.fenceMutation(()=>new Promise(resolve=>{settle=resolve;}),{limitMs:20}),idle=session.mutationsIdle(2000);assert.equal(await idle,true,'a write that never settles does not hold reads back for good');assert.equal(session.mutationsInFlight,0);
+  const epoch=session.mutationEpoch;settle('late');assert.equal(await slow,'late');assert.equal(session.mutationsInFlight,0);assert.ok(session.mutationEpoch>epoch,'a read that overlapped its end is still repeated');
  });
 }

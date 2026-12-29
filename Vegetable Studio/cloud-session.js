@@ -643,7 +643,14 @@ export class CloudSession extends EventTarget {
   // Every assigned transport is wrapped so project mutations are counted.
   get call(){return this._fencedCall;}
   set call(fn){this._rawCall=fn;this._fencedCall=typeof fn!=='function'?fn:(name,args,options)=>projectMutationCall(name,args)?this.fenceMutation(()=>fn.call(this,name,args,options)):fn.call(this,name,args,options);}
-  fenceMutation(run){this.mutationEpoch=(this.mutationEpoch||0)+1;this.mutationsInFlight=(this.mutationsInFlight||0)+1;let result;try{result=Promise.resolve(run());}catch(error){result=Promise.reject(error);}return result.finally(()=>{this.mutationEpoch++;this.mutationsInFlight=Math.max(0,this.mutationsInFlight-1);if(!this.mutationsInFlight){const waiters=this.mutationIdleWaiters||[];this.mutationIdleWaiters=[];for(const resolve of waiters)resolve();}});}
+  /** `limitMs`: a write that never settles stops holding reads back after that long. When it does settle later, a read
+   * that overlapped it is still repeated. */
+  fenceMutation(run,{limitMs=0}={}){
+    this.mutationEpoch=(this.mutationEpoch||0)+1;this.mutationsInFlight=(this.mutationsInFlight||0)+1;let result,open=true,timer=null;
+    const release=()=>{this.mutationEpoch++;if(!open)return;open=false;if(timer!==null)clearTimeout(timer);this.mutationsInFlight=Math.max(0,this.mutationsInFlight-1);if(!this.mutationsInFlight){const waiters=this.mutationIdleWaiters||[];this.mutationIdleWaiters=[];for(const resolve of waiters)resolve();}};
+    if(limitMs>0)timer=setTimeout(release,limitMs);
+    try{result=Promise.resolve(run());}catch(error){result=Promise.reject(error);}return result.finally(release);
+  }
   mutationsIdle(timeoutMs=READ_FENCE_WAIT_MS){if(!this.mutationsInFlight)return Promise.resolve(true);return new Promise(resolve=>{const timer=setTimeout(()=>resolve(false),timeoutMs);(this.mutationIdleWaiters||=[]).push(()=>{clearTimeout(timer);resolve(true);});});}
   constructor({call=defaultCall,pollInterval=3500,now=()=>performance.now(),toUnixTime=performanceUnixMs}={}) {
     super();this.call=clipBatchNotifyingCall(this,call);this.now=now;this.toUnixTime=toUnixTime;this.clockDelivery=createClockDeliveryEstimator();this.clockSource='none';this.liveClock=null;this.loopIterations=0;this.loopEnabled=false;this.loopStartSec=0;this.loopEndSec=0;this.producerLagSec=null;this.polling=false;this.transportVersion=0;this.lastTransportAppliedAt=-Infinity;this.transportGuard=null;this.pollInterval=Math.max(2500,pollInterval);this.projectId='';this.trackId='';this.project=null;this.rawProject=null;this.rawState=null;this.playing=false;this.positionSeconds=0;this.positionObserved=this.now();this.queue=Promise.resolve();this.pollTimer=null;this.tickTimer=null;this.closed=false;this.streamAudio=null;this.streamInfo=null;

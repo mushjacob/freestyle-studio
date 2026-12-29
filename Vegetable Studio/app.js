@@ -114,7 +114,7 @@ import {collectPatternPreviewEvents,patternPreviewSvg,patternLengthBeats} from '
 import {setPatternLengthBars,growPatternForNotes} from './pattern-length.js';
 import {BAR,GAP,LINKED_STEPS,MAX_STEPS,PITCH,fitRow,gridColumns,gridView,keepFarSteps,lengthAfter} from './rack-grid.js';
 import {NoteRecorder,pruneScoreLog,scoreLogToNotes} from './note-recorder.js';
-import {addTakeWhenPossible} from './recorded-take.js';
+import {WaitingTakes,addTakeWhenPossible} from './recorded-take.js';
 import {computePlaylistGesture} from './playlist-edits.js';
 import {trimPlaylistClipStart,playlistTrimEdge} from './playlist-trim.js';
 import {slipPlaylistClipContents} from './playlist-slip.js';
@@ -3700,7 +3700,7 @@ function adoptChannelReceipt(data){
  if(next.patterns.some(pattern=>pattern.id===project.selectedPattern))next.selectedPattern=project.selectedPattern;
  s.rawProject=nextRaw;s.rawState=nextState;s.project=next;engine.acceptSaved(next);return true;
 }
-function channelOps(){rackChannelOps||=new PatternChannelOps({getScope:fileImportScope,read:readChannelRack,adopt:adoptChannelReceipt,revision:()=>engine.session.rawProject?.timelineRevision,savedSources:savedPatternSources,history:engine.patternHistory,flush:()=>engine.flush(),hold:()=>engine.holdEdits(),fence:write=>engine.session.fenceMutation(write)});rackChannelOps.history=engine.patternHistory;return rackChannelOps;}
+function channelOps(){rackChannelOps||=new PatternChannelOps({getScope:fileImportScope,read:readChannelRack,adopt:adoptChannelReceipt,revision:()=>engine.session.rawProject?.timelineRevision,savedSources:savedPatternSources,history:engine.patternHistory,flush:()=>engine.flush(),hold:()=>engine.holdEdits(),fence:write=>engine.session.fenceMutation(write,{limitMs:30_000})});rackChannelOps.history=engine.patternHistory;return rackChannelOps;}
 const samplerWaveforms=new SampleWaveformCache({buckets:2048});
 channelSettings=new ChannelSettingsView({
  getChannel:id=>project.channels.find(c=>c.id===id)||null,getProjectId:()=>engine.projectId,waveforms:samplerWaveforms,roughWaveform:(projectId,fileId)=>rackWaveforms.peek(projectId,fileId),
@@ -4323,19 +4323,28 @@ function keepRecordedNotes(taken,attempt){
   clientLog('note-take-again',{attempt:attempt+1,notes:taken.notes.length});if(!commitRecordedNotes({...taken,patternId:p?.id||taken.patternId},attempt+1))toast('The recorded notes could not be saved. Please record them again.');
  }).catch(error=>{clientLog('note-take-again-failed',{message:String(error?.message||error).slice(0,160)});toast('The recorded notes could not be saved. Please record them again.');});
 }
-/** What makes edit() refuse. Asked before a take is added, so that waiting shows nothing. */
-function editsBlocked(){return workspaceBusy()||rackClipboardBusy||!!rackGraph?.writing&&!rackGraphLocalCommit||rangeBusy()||sliceBusy()||!!cloudLibrary?.writeBusy||!!engine.editBlocked||!engine.ready||staleProject()&&!!queuedProject;}
+/** What makes edit() refuse. Asked before a take is added, so that waiting shows no message. */
+function editsBlocked(){return workspaceBusy()||rackClipboardBusy||!!rackGraph?.writing&&!rackGraphLocalCommit||rangeBusy()||sliceBusy()||!!cloudLibrary?.writeBusy||!!engine.editBlocked||!engine.ready||rackHistorySaving()||(project?.cloud?.projectId||project?.id)!==engine.projectId||staleProject()&&!!queuedProject;}
+const waitingTakes=new WaitingTakes();
+// Before the view shuts itself down (below); an embedded view that is taken out only gets `pagehide`.
+for(const type of['beforeunload','pagehide'])window.addEventListener(type,()=>waitingTakes.leave());
 /** False when there is nothing to add or no place for it; true when the take is added or waits for edits to be possible. */
 function commitRecordedNotes(taken,attempt=0){
- if(!taken?.notes.length)return false;const projectId=engine.projectId,named=project.patterns.find(x=>x.id===taken.patternId)?.name;let added;
- addTakeWhenPossible(()=>{const same=project.patterns.filter(x=>x.name===named),p=project.patterns.find(x=>x.id===taken.patternId)||(same.length===1?same[0]:null);return added=addRecordedNotes({...taken,patternId:p?.id||taken.patternId},attempt);},{blocked:editsBlocked,sameProject:()=>engine.projectId===projectId,gone:()=>toast('The recorded notes could not be saved: their project was closed first.')});
+ if(!taken?.notes.length)return false;const projectId=engine.projectId,id=uid(),patternName=taken.patternName??project.patterns.find(x=>x.id===taken.patternId)?.name;let added;taken={...taken,patternName};
+ addTakeWhenPossible(()=>{const same=project.patterns.filter(x=>x.name===patternName),p=project.patterns.find(x=>x.id===taken.patternId)||(same.length===1?same[0]:null);return added=addRecordedNotes({...taken,patternId:p?.id||taken.patternId},attempt);},
+  {blocked:editsBlocked,sameProject:()=>engine.projectId===projectId,held:()=>waitingTakes.has(id),waiting:()=>{waitingTakes.keep(id,projectId,taken);$('#hint').textContent=`${countLabel(taken.notes.length,'recorded note')} will be added to ${patternName||'the pattern'} in a moment`;},done:()=>waitingTakes.drop(id),
+   gone:why=>{if(why==='left'){waitingTakes.keepFor(projectId,taken);toast(`${countLabel(taken.notes.length,'recorded note')} not saved yet: they are added when you open that project again.`);}else toast('The recorded notes could not be saved. Please record them again.');}});
  return added!==null;
 }
-/** True: added. False: the edit was refused. Null: the pattern or channel is gone. */
+/** Takes that were still waiting when the page, this view or their project was left. */
+function addLeftTakes(){for(const taken of waitingTakes.left(engine.projectId))commitRecordedNotes(taken);}
+/** True: added. False: the edit was refused and nothing is changed. Null: the pattern or channel is gone. */
 function addRecordedNotes(taken,attempt){
  const p=project.patterns.find(x=>x.id===taken.patternId),id=taken.channelId;
  if(!p||!project.channels.some(c=>c.id===id)){toast('The recorded notes could not be placed: their pattern or channel no longer exists.');return null;}
- const existing=p.notes[id]||[],added=taken.notes.map(n=>({id:uid(),...n})),ok=edit(()=>{p.notes[id]=[...existing,...added];growPatternForNotes(p,p.notes[id]);});
+ const before=structuredClone(p),added=taken.notes.map(n=>({id:uid(),...n}));let ok;
+ try{ok=edit(()=>{p.notes[id]=[...p.notes[id]||[],...added];growPatternForNotes(p,p.notes[id]);});}
+ catch(error){for(const key of Object.keys(p))if(!Object.hasOwn(before,key))delete p[key];Object.assign(p,before);clientLog('note-take-refused',{message:String(error?.message||error).slice(0,160)});ok=false;}
  if(ok!==false){keepRecordedNotes({...taken,patternName:p.name},attempt);toast(`Recorded ${countLabel(added.length,'note')} into ${p.name}.`);}return ok!==false;
 }
 function noteRecordTap(startVoice){return(current,pitch,velocity)=>{const voice=startVoice(current,pitch,velocity),session=noteRec;if(!session||current?.id!==session.channelId)return voice;if(session.mirror&&(!voice?.mirror||!session.mirror.positionAt()?.playing))return voice;const beat=noteRecordBeat();if(beat===null||!session.recorder.noteOn(pitch,velocity,beat))return voice;let released=false;return{...voice,ready:voice.ready,release(){if(!released){released=true;if(noteRec===session)session.recorder.noteOff(pitch,noteRecordBeat());}return voice.release();}};};}
@@ -5163,7 +5172,7 @@ engine.onProject=next=>{const same=(next.cloud?.projectId||next.id)===(project?.
 engine.onProjectPreview=(next,areas=['playlist'])=>{if(windows.dragging){queuedProject=next;return;}if((next.cloud?.projectId||next.id)!==(project?.cloud?.projectId||project?.id)){applyProjectUi(next);return;}activePlaylistCancel?.();if(areas.includes('rack'))activeRackCancel?.();if(areas.includes('piano'))activePianoCancel?.();const selection=[...playlistSelection.ids];project=next;if(!project.channels.length)project.channels=[{id:'empty',name:'Add a cloud channel',type:'cloud',volume:1,pan:0,effects:{}}];if(!project.patterns.length)project.patterns=[{id:'empty',name:'New pattern',bars:1,steps:{},notes:{}}];if(!project.channels.find(c=>c.id===selectedChannel))selectedChannel=project.channels[0].id;playlistSelection.sync(project);playlistSelection.select(selection);if(areas.includes('patterns'))renderPatterns();if(areas.includes('rack'))renderRack();if(areas.includes('piano'))renderPiano();if(areas.includes('mixer'))renderMixer();renderPlaylist();};
 // A transport command this page sent the engine itself: the host tells the live room at once (optional host API).
 engine.onTransportCommand=command=>{try{freestyleHost()?.dawRoom?.nudgeEngine?.();}catch{}clientLog('engine-transport-sent',{command});};
-engine.onProjectLoaded=()=>{try{traceRoomReceive(freestyleHost()?.dawRoom);}catch{}try{bindRoomTransport();roomTransport.reset();}catch{}try{flScoreFollow.reset();}catch{}try{sessionBanner?.clearAlerts();paintSessionBanner();}catch{}syncMixRevision();mirrorUi?.syncProject();flLive?.sync();mirrorUi?.repaint();flSelectionRoomChanged({reset:true});};
+engine.onProjectLoaded=()=>{try{traceRoomReceive(freestyleHost()?.dawRoom);}catch{}try{bindRoomTransport();roomTransport.reset();}catch{}try{flScoreFollow.reset();}catch{}try{sessionBanner?.clearAlerts();paintSessionBanner();}catch{}syncMixRevision();mirrorUi?.syncProject();flLive?.sync();mirrorUi?.repaint();flSelectionRoomChanged({reset:true});addLeftTakes();};
 // Issue #4: finalize answered "placed": the take shows at its engine start and length now; the project read that follows draws the saved row.
 engine.onTakePlaced=info=>{if(info.projectId!==engine.projectId)return;if(liveRecordingClip.place({startSec:info.startSec,durationSec:info.durationSec,clipId:info.clipId}))clientLog('recording-placed',{takeId:info.takeId,clipId:info.clipId,durationSec:info.durationSec});};
 // Issue #4: the background half of a placed take. A refusal means Freestyle removed the placed clip.

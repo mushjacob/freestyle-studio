@@ -107,10 +107,12 @@ export function projectRackView(project){
   const rowId=boundedId('project-rack',[projectId,groupKey]);if(rowKeys.has(rowId)&&rowKeys.get(rowId)!==groupKey)throw error('Rack row identity collision; no bindings were merged.','rack_row_id_collision');rowKeys.set(rowId,groupKey);
   row={id:rowId,projectId,kind,binding:clone(binding),memberships:[],diagnostics:[],lane:null,fl:null,channelKey:null};groups.set(groupKey,row);return row;
  }
+ // A pattern that holds one instrument lane twice keeps two rows for it.
+ const usedTwice=new Set(patterns.flatMap(({dto})=>{const lanes=dto.pattern.sources.filter(source=>source.kind==='plugin').map(source=>source.laneId);return lanes.filter((lane,index)=>lanes.indexOf(lane)!==index);}));
  /** The row of an instrument lane that another pattern saved with, or without, the optional instrumentType: one lane is one
   * instrument. Two different types, another plug-in identity or two possible rows are never merged. */
  function sameInstrument(binding,patternId){
-  if(binding?.kind!=='plugin')return null;const {instrumentType,...plain}=binding,type=instrumentType||null;
+  if(binding?.kind!=='plugin'||usedTwice.has(binding.laneId))return null;const {instrumentType,...plain}=binding,type=instrumentType||null;
   const found=[...groups.values()].filter(row=>{if(row.binding?.kind!=='plugin'||row.memberships.some(member=>member.patternId===patternId))return false;const {instrumentType:_,...other}=row.binding;return key(other)===key(plain)&&row.memberships.every(member=>!type||!member.source.instrumentType||member.source.instrumentType===type);});
   return found.length===1?found[0]:null;
  }
