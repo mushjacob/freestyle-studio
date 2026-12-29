@@ -4329,15 +4329,26 @@ function keepRecordedNotes(item,attempt,waits){
   if(next==='final'){recordedTakes.end(item);return;}
   if(next==='again'&&attempt<3)for(let i=0;i<300&&(engine.applying||engine.inFlight||workspaceBusy());i++)await new Promise(resolve=>setTimeout(resolve,100));
   else{await saveWorksAgain(item,waits);attempt=-1;waits++;}
+  if(!recordedTakes.has(item.id))return;
   clientLog('note-take-again',{attempt:attempt+1,waits,notes:item.taken.notes.length});placeTake(item,attempt+1,waits);
  }).catch(error=>{clientLog('note-take-again-failed',{message:String(error?.message||error).slice(0,160)});dropTake(item);});
 }
 /** Waits a while (longer each time, three times at most) or until another edit was saved. The notes have ids: if the save
  * without an answer did arrive, they are not added twice. */
 async function saveWorksAgain(item,waits){
+ if(takeArrived(item))return;
  if(!waits)toast(`${takeSize(item)} not saved yet: they are kept and added as soon as Freestyle saves again.`);
- const saves=engine.savedSeq||0;let left=[5,20,60][waits]??Infinity;
+ unanswered.add(item);const saves=engine.savedSeq||0;let left=[5,20,60][waits]??Infinity;
  while(left>0&&(engine.savedSeq||0)===saves&&engine.projectId===item.projectId&&recordedTakes.has(item.id)){await new Promise(resolve=>setTimeout(resolve,500));if(navigator.onLine!==false)left-=.5;}
+ unanswered.delete(item);
+}
+/** The save had no answer, but the project read since then has the notes: the take is done. Looked at with every read, before
+ * the person can change them: a note deleted here must not come back. */
+const unanswered=new Set();
+function takeArrived(item){
+ const saved=engine.snapshot,{taken}=item,p=saved?.patterns?.find(x=>x.id===taken.patternId||x.id===(engine.savedPatternIds?.[taken.patternId]??item.savedPatternId));
+ if(!recordedTakes.has(item.id)||!p||engine.projectId!==item.projectId||missingNotes(taken.notes,Object.values(p.notes||{}).flat(),item.had).length)return false;
+ unanswered.delete(item);recordedTakes.end(item);toast(`${takeSize(item)} saved in ${p.name}.`);return true;
 }
 /** What makes edit() refuse. Asked before a take is added, so that waiting shows no message. */
 function editsBlocked(){return workspaceBusy()||rackClipboardBusy||!!rackGraph?.writing&&!rackGraphLocalCommit||rangeBusy()||sliceBusy()||!!cloudLibrary?.writeBusy||!!engine.editBlocked||!engine.ready||rackHistorySaving()||(project?.cloud?.projectId||project?.id)!==engine.projectId||staleProject()&&!!queuedProject;}
@@ -5193,7 +5204,7 @@ const scopeContext=$('#scope').getContext('2d');scopeContext.strokeStyle='#9daf9
 $('#browser-wave').innerHTML='<path d="M0 26H180" stroke="currentColor" opacity=".25"/><text x="0" y="17" fill="currentColor" font-size="8" letter-spacing="2">FREESTYLE LIBRARY</text>';
 function applyProjectUi(next){if(activeRackCancel)rackCancelWhy='project-update';activeRackCancel?.();activePlaylistCancel?.();activePianoCancel?.();const id=next.cloud?.projectId||next.id||'',previousId=project?.cloud?.projectId||project?.id||'',sameProject=!!id&&id===previousId,remappedSelection=sameProject?[...playlistSelection.ids].map(id=>pendingPlacementIds.get(id)||id):[];if(sameProject&&pendingPlacementIds.has(selectedClip))selectedClip=pendingPlacementIds.get(selectedClip);if(!sameProject){cancelFlSelection();flSelectionIntent.clear();pendingPlacementIds.clear();selectedClip=null;playlistZoomPrevious=null;pianoZoomPrevious=null;}if(id!==cursorProjectId){cursorProjectId=id;editCursorBeat=Math.max(0,Number(engine.session.positionAt?.().beat)||0);}project=next;if(mixRevision?.projectId&&mixRevision.projectId!==(engine.ready?engine.projectId:null))mixRevision.stop();timingDialog?.syncScope();playlistSelection.sync(project);playlistSelection.select(remappedSelection);for(const [localId,savedId]of pendingPlacementIds)if(project.clips.some(clip=>clip.id===savedId))pendingPlacementIds.delete(localId);if(!project.channels.length)project.channels=[{id:'empty',name:'Add a cloud channel',type:'cloud',volume:1,pan:0,effects:{}}];if(!project.patterns.length)project.patterns=[{id:'empty',name:'New pattern',bars:1,steps:{},notes:{}}];const sourceIds=Object.keys(pattern().cloudSources||{});selectedChannel=sourceIds.includes(selectedChannel)?selectedChannel:sourceIds[0]||project.channels[0].id;syncRackFocus();renderAll();animate();if(pendingFlSelection&&flSelectionTimer===null)flSelectionTimer=setTimeout(applyFlSelection,0);publishNumberedFlSelection();}
 engine.session.addEventListener('placement-created',event=>{const value=event.detail;if(value.projectId===engine.projectId&&value.trackId===engine.session.trackId&&value.contextVersion===(engine.session.contextVersion||0))pendingPlacementIds.set(value.localId,value.placementId);});
-engine.onProject=next=>{const same=(next.cloud?.projectId||next.id)===(project?.cloud?.projectId||project?.id);if(windows.dragging||same&&rackKnobHeld()){queuedProject=next;afterRackKnob(showQueuedProject);return;}queuedProject=null;applyProjectUi(next);};
+engine.onProject=next=>{for(const item of unanswered)takeArrived(item);const same=(next.cloud?.projectId||next.id)===(project?.cloud?.projectId||project?.id);if(windows.dragging||same&&rackKnobHeld()){queuedProject=next;afterRackKnob(showQueuedProject);return;}queuedProject=null;applyProjectUi(next);};
 // Optimistic history previews: same project, only the areas the step changes
 // are repainted (a full renderAll per rapid ⌘Z press cost ~110 ms). The
 // confirmed model renders everything through onProject when the chain settles.

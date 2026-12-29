@@ -520,7 +520,7 @@ export class CloudEngine{
    try{attempt.commandDispatched=true;
     // Default's instant PAT Play: one pattern_preview_start on the open control channel when this
     // exact saved pattern is pre-armed in Mozart (cloud-pattern-arm.js); otherwise the ordinary request.
-    if(!patternContent)receipt=await this.patternArm.start({patternLoop,preview});
+    if(!patternContent)receipt=await this.patternArm.start({patternLoop,preview,cancelled:()=>{try{checkCurrent();return false;}catch{return true;}}});
     // A Stop already covered this request id: Mozart refused it as stale.
     if(receipt?.stopped)throw Object.assign(new Error('Cloud playback was cancelled.'),{name:'AbortError',code:'transport_cancelled'});
     if(!receipt)receipt=await this.session.action('preview_pattern',{project_id:projectId,pattern:patternContent?structuredClone(patternContent):dto.pattern,bpm:current.bpm,bars:chosen.bars,ppq:dto.ppq||96,length_ticks:dto.lengthTicks||chosen.bars*384,...previewOptions,...this.previewPeer()},{refresh:false});}

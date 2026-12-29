@@ -117,7 +117,7 @@ export class PatternPreviewArm{
   * no request id: freestyle-standalone-host.js re-sends the stop when a start
   * that was in flight during Stop lands, and reports it stale.) Resolves the receipt, {stopped:true} when
   * a Stop already covered this request, or null (no saved pattern to send). */
- async start({patternLoop=true,preview={}}={}){
+ async start({patternLoop=true,preview={},cancelled=()=>false}={}){
   const engine=this.engine,monitor=engine.monitor,armed=this.armed;
   const description=this.describe({patternLoop,preview});
   if(!description)return this.fallback('no-pattern');
@@ -147,7 +147,8 @@ export class PatternPreviewArm{
    // Play right after the project was opened: the engine is still loading it. The same request passes a moment later.
    if(response.ok||!sessionLoading(response.status,data,text)||performance.now()>=waitUntil)break;
    await new Promise(resolve=>setTimeout(resolve,LOADING_GAP_MS));
-   if(this.stoppedId>=requestId||engine.projectId!==projectId)return {stopped:true,code:'stale_preview_request'};
+   // Stopped, another Play, or the project is being changed (its id changes only when the next one is loaded).
+   if(this.stoppedId>=requestId||engine.projectId!==projectId||cancelled())return {stopped:true,code:'stale_preview_request'};
   }
   if(!response.ok){
    if(data?.code==='stale_preview_request'){const floor=Number(data.stopped_through_preview_request_id)||0;if(floor>this.requestId)this.requestId=floor;return {stopped:true,code:'stale_preview_request'};}
