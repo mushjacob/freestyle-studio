@@ -5,6 +5,9 @@ import {STUDIO_API_OPERATIONS} from './studio-api-client.js';
 import {projectRackView} from './project-rack-view.js';
 import {emptyRackSource,emptyRackSourceTemplate} from './rack-empty-score.js';
 import {planChannelClone} from './rack-clone.js';
+import {CloudEngine} from './cloud-engine.js';
+import {normalizeCloudProject,serializeCloudPattern} from './cloud-session.js';
+import {editTargetsUnchanged,rebaseLocalEdits} from './cloud-edit-rebase.js';
 
 const {[EVERY_PATTERN]:route,...withoutRoute}=STUDIO_API_OPERATIONS;
 /** Two patterns with the same kick at different volumes, and a server that knows the route. */
@@ -42,6 +45,12 @@ test('a conflict that leaves the key alone is sent again and saved',async()=>{
 test('without the route, or for a channel without a key, only this pattern changes',async()=>{
  for(const s of[studio({known:withoutRoute}),studio({key:null})]){await s.ops.update('a','kick-a',{volume:.8});assert.equal(s.calls[0].op,'updatePatternChannel');assert.deepEqual(s.volumes(),[.8,.6]);}
 });
+test('a server without the route: the change is saved for this pattern, and the route is not asked again',async()=>{
+ for(const status of[405,404]){const s=studio(),call=s.ops.client.call;let asked=0;s.ops.client.call=async(op,...rest)=>{if(op===EVERY_PATTERN){asked++;throw Object.assign(new Error('unknown'),{status});}return call(op,...rest);};
+  await s.ops.update('a','kick-a',{volume:.8});await s.ops.update('a','kick-a',{volume:.7});assert.deepEqual(s.volumes(),[.7,.6]);assert.equal(asked,1);assert.equal(s.steps.length,2);}
+ const s=studio(),call=s.ops.client.call;s.ops.client.call=async(op,...rest)=>{if(op===EVERY_PATTERN)throw Object.assign(new Error('gone'),{status:404});return call(op,...rest);};s.ops.read=async()=>{for(const row of s.patterns)row.pattern.sources[0].channelKey='ck-2';};
+ await assert.rejects(s.ops.update('a','kick-a',{volume:.8}),/gone/);assert.deepEqual(s.volumes(),[1,.6],'the channel got another key: nothing is guessed');
+});
 test('a receipt that names an unknown channel asks for a fresh read',()=>{
  const patterns=[{id:'a',pattern:{events:[],sources:[{id:'kick'}]}}];assert.equal(rowsWithChannels(patterns,[{patternId:'a',channelId:'gone',channel:{id:'gone'}}]),null);assert.equal(rowsWithChannels(patterns,[]),null);
  assert.equal(rowsWithChannels(patterns,[{patternId:'a',channelId:'kick',channel:{id:'kick',volume:2}}])[0].pattern.sources[0].volume,2);assert.equal(patterns[0].pattern.sources[0].volume,undefined,'the old rows stay as they are');
@@ -65,4 +74,24 @@ test('using a channel in another pattern takes its settings and its key; a clone
 test('an instrument saved with an empty instrument type is one row, not a second one beside its track',()=>{
  const piano={id:'lane',kind:'plugin',name:'Piano',laneId:'lane',instrumentType:''},patterns=[{id:'a',pattern:{events:[],sources:[piano]}},{id:'b',pattern:{events:[],sources:[]}}];
  const {rows}=projectRackView({id:'project',selectedPattern:'b',patterns,lanes:[{id:'lane',kind:'instrument',name:'Piano'}]});assert.equal(rows.length,1);assert.equal(rows[0].memberships.length,1);assert.equal(rows[0].lane.id,'lane');
+});
+
+/** The project as the page holds it, with the kick's settings in both patterns. */
+function pageProject(settings={},more=[]){
+ const row=(id,steps)=>({id,name:id,ppq:96,bars:1,lengthTicks:384,pattern:{version:1,sources:[{id:'kick',kind:'sample',name:'Kick',audioFileId:'kick',rackId:'r',channelKey:'ck-1',volume:1,order:0,...settings},...more],events:steps.map(step=>({id:`${id}-${step}`,type:'sample',sourceId:'kick',tick:step*24,velocity:.8}))}});
+ const raw={id:'project',name:'P',bpm:120,timelineRevision:'r1',lanes:[],placements:[],patterns:[row('a',[0]),row('b',[4])]};return normalizeCloudProject(raw,{},{projectId:'project',trackId:null});
+}
+const click=(project,step)=>{const next=structuredClone(project),pattern=next.patterns[0],id=Object.keys(pattern.cloudSources)[0];pattern.steps[id][step]=true;return next;};
+const written=project=>{const {pattern}=serializeCloudPattern(project.patterns[0],project);return{volume:pattern.sources[0].volume,pan:pattern.sources[0].sampler?.pan,ticks:pattern.events.map(event=>event.tick).sort((a,b)=>a-b)};};
+function behind(before,saved,step){const seen=[],rejected=[],engine={pending:click(before,step),snapshot:before,localBase:null,rebaseIds:null,inFlight:null,accept(project,shown=project){seen.push(shown);},settleSaveWaiters(){},onEditSettled(){},onEditRejected:error=>rejected.push(error)};CloudEngine.prototype.acceptSaved.call(engine,saved);return{engine,seen,rejected};}
+test('a step clicked while a channel setting is being saved stays, and is written with the new setting',()=>{
+ const before=pageProject(),saved=pageProject({volume:.5,sampler:{pan:.4}}),{engine,seen}=behind(before,saved,3);
+ assert.deepEqual(written(engine.pending),{volume:.5,pan:.4,ticks:[0,72]});assert.deepEqual(written(seen[0]),{volume:.5,pan:.4,ticks:[0,72]},'it stays on screen');assert.deepEqual(engine.pending.patterns[1],saved.patterns[1],'the other pattern is not touched');
+});
+test('a step refused because only channel settings changed meanwhile is put onto the new ones',()=>{
+ const before=pageProject(),next=click(before,3),fresh=pageProject({volume:.5});assert.equal(editTargetsUnchanged(before,next,fresh).ok,true);assert.deepEqual(written(rebaseLocalEdits(next,before,fresh)),{volume:.5,pan:undefined,ticks:[0,72]});
+});
+test('a step clicked while a channel is being added is reported, never written over the new channel',()=>{
+ const before=pageProject(),saved=pageProject({},[{id:'hat',kind:'sample',name:'Hat',audioFileId:'hat',volume:1,order:1}]),{engine,seen,rejected}=behind(before,saved,3);
+ assert.equal(engine.pending,null);assert.equal(seen[0],saved);assert.match(rejected[0].message,/repeat it/);
 });

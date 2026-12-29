@@ -232,7 +232,12 @@ export class PatternChannelOps{
  /** Merge fields into one channel (and/or move it). Undo PATCHes the before-values back. */
  update(patternId,channelId,fields,{label='Channel settings',position}={}){
   if(!id(patternId)||!id(channelId)||!record(fields))throw fail('Choose one saved channel to edit.');
-  const channelKey=position===undefined&&this.operations?.[EVERY_PATTERN]?this.savedSources(patternId)?.find(source=>source?.id===channelId)?.channelKey:null;if(id(channelKey))return this.updateEverywhere(patternId,channelId,channelKey,fields,label);
+  const channelKey=position===undefined&&!this.routeMissing&&this.operations?.[EVERY_PATTERN]?this.savedSources(patternId)?.find(source=>source?.id===channelId)?.channelKey:null;
+  if(id(channelKey))return this.updateEverywhere(patternId,channelId,channelKey,fields,label).catch(error=>{
+   // An older server does not know the route: 405, or 404 although the project (read again by now) still has this channel.
+   const status=Number(error?.status);if(status!==405&&(status!==404||this.savedSources(patternId)?.find(source=>source?.id===channelId)?.channelKey!==channelKey))throw error;
+   this.routeMissing=true;return this.update(patternId,channelId,fields,{label});
+  });
   const body={channel:clone(fields),...Number.isSafeInteger(position)?{position}:{}},keys=Object.keys(fields),target={operationId:'updatePatternChannel',path:{pattern_id:patternId,channel_id:channelId}};
   const values=source=>Object.fromEntries(keys.map(key=>[key,source?.[key]??null]));
   return this.step({label,detail:state=>({patternId,channelId,fields:keys}),

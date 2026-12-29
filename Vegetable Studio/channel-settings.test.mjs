@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CloudMonitor} from './cloud-monitor.js';
+import {ChannelSettingsView} from './channel-settings-view.js';
 import {CloudLiveControl,liveControlKey,livePatternChannelMessage} from './cloud-live-control.js';
-import {ENGINE_CONTROLS,VOLUME,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,lfoPath,liveFields,playableOptions,playbackModeItems,savedFields,knobArc,knobPoint,rangeFromTurns,rangeTurns,sampleFile,samplerField,tensionLevel,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,wavePaths,withFields,stretchTimeSteps} from './channel-settings.js';
+import {ENGINE_CONTROLS,VOLUME,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,lfoPath,liveFields,playableOptions,playbackModeItems,knobArc,knobPoint,rangeFromTurns,rangeTurns,sampleFile,samplerField,tensionLevel,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,wavePaths,withFields,stretchTimeSteps} from './channel-settings.js';
 import {ARP_CHORDS,ARP_SCALES} from './arp-chords.js';
 
 test('volume: 100% sits where the window draws it, and every knob value survives a turn there and back',()=>{
@@ -51,9 +52,11 @@ test('the key of a live message stays within 256 characters and still tells cont
  const envelope=target=>Object.fromEntries(Object.keys(ENGINE_CONTROLS).filter(name=>name.startsWith(`env.${target}.`)).map(name=>[`sampler.${name}`,0])),keyOf=fields=>liveControlKey(livePatternChannelMessage({patternId:'p'.repeat(128),channelId:'c'.repeat(128),fields}));
  const keys=[envelope('volume'),envelope('pitch'),{volume:1},{'sampler.pan':0}].map(keyOf);assert.ok(keys.every(key=>key.length<=256));assert.equal(new Set(keys).size,4);assert.equal(keyOf(envelope('volume')),keys[0]);
 });
-test('a cancelled change goes back to what is saved, or to the resting value of a setting nobody saved',()=>{
- const channel={volume:.8,mute:false,cloudSource:{rootPitch:62,sampler:{pan:.3}}};
- assert.deepEqual(savedFields(channel,['volume','muted','rootPitch','sampleRange','sampler.pan','sampler.env.volume.sustain']),{volume:.8,muted:false,rootPitch:62,sampleRange:null,'sampler.pan':.3,'sampler.env.volume.sustain':.39});
+test('a cancelled change is taken back with null, so that every pattern plays its own saved value again',()=>{
+ const sent=[],view={deps:{getChannel:id=>({id}),live:(channel,fields,options)=>sent.push([channel.id,fields,options])}},back=(change,others=[])=>{sent.length=0;ChannelSettingsView.prototype.takeBack.call(view,{channelId:'kick',heard:true,...change},others);return sent;};
+ assert.deepEqual(back({fields:{volume:.5,rootPitch:64,name:'x',sampler:{pan:.3}}}),[['kick',{volume:null,rootPitch:null,'sampler.pan':null},{last:true}]]);
+ assert.deepEqual(back({fields:{volume:.5}},[{channelId:'kick',heard:true,fields:{volume:.7}},{channelId:'hat',heard:true,fields:{volume:.1}},null]),[['kick',{volume:.7},{last:true}]],'a change still on its way stays');
+ assert.deepEqual(back({fields:{volume:.5},heard:false}),[],'never heard, nothing to take back');
 });
 test('an envelope is saved with all its settings, others stay as they are',()=>{
  const plays=new Set(['pan','env.volume.enabled','env.volume.attackSec','env.volume.sustain','env.pitch.sustain','lfo.volume.amount']),changed={env:{volume:{enabled:true}}};

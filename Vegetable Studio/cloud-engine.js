@@ -16,7 +16,7 @@ import {CloudRecordingPersistence} from './cloud-recording-persistence.js';
 import {placeTake,confirmSaved} from './recording-finalize.js';
 import {CloudInteractiveSession} from './cloud-interactive-session.js';
 import {CloudPatternHistory} from './cloud-pattern-history.js';
-import {rebaseLocalEdits,editTargetsUnchanged,rebaseProjectedSamplerEdit,rebaseRackStepEdit} from './cloud-edit-rebase.js';
+import {conflict,rebaseLocalEdits,samePatternChannelIds,editTargetsUnchanged,rebaseProjectedSamplerEdit,rebaseRackStepEdit} from './cloud-edit-rebase.js';
 import {CloudInstrumentAudition} from './cloud-instrument-audition.js';
 import {assertStudioApiFeature} from './studio-api-features.js';
 import {studioCompatibleRequest} from './studio-api-bridge.js';
@@ -180,7 +180,15 @@ export class CloudEngine{
   }
   return read.promise.then(()=>{try{return confirmed();}catch(error){if(error.code==='transport_state_unconfirmed'){read.record.status='failed';read.record.error={code:error.code,message:error.message};}throw error;}});
  }
- accept(p){this._patternArm?.schedule('project-accepted');this._sampleAudition?.prewarmSoon();this.localBase=null;this.rebaseIds=null;this.patternHistory.observe(p);if(this.selectedPattern)this.selectedPattern=flEntryPattern(p,this.selectedPattern,this.snapshot);if(this.selectedPattern&&p.patterns.some(x=>x.id===this.selectedPattern))p.selectedPattern=this.selectedPattern;this.snapshot=clone(p);this.project=p;this.sampleRate=p.cloud?.rawState?.transport?.sample_rate||48000;this.metronome?.syncActual?.();this.onProject(clone(p));}
+ accept(p,shown=p){this._patternArm?.schedule('project-accepted');this._sampleAudition?.prewarmSoon();this.localBase=null;this.rebaseIds=null;this.patternHistory.observe(p);if(this.selectedPattern)this.selectedPattern=flEntryPattern(p,this.selectedPattern,this.snapshot);if(this.selectedPattern&&p.patterns.some(x=>x.id===this.selectedPattern))p.selectedPattern=this.selectedPattern;this.snapshot=clone(p);this.project=p;this.sampleRate=p.cloud?.rawState?.transport?.sample_rate||48000;this.metronome?.syncActual?.();if(shown!==p)shown.selectedPattern=p.selectedPattern;this.onProject(clone(shown));}
+ /** A project Freestyle saved outside the edit queue (a channel's settings). Edits made while it was on its way are put
+  * onto it: they stay on screen, and saving them writes only what they changed. */
+ acceptSaved(p){
+  const local=this.pending,base=this.localBase||this.snapshot;if(!local||this.inFlight)return this.accept(p);
+  let next;try{if(!samePatternChannelIds(local,base,p))throw conflict('The channels of this pattern changed while you edited it. That edit was not saved; repeat it.');next=rebaseLocalEdits(local,base,p,this.rebaseIds||{});}
+  catch(error){this.pending=null;this.failedSeq=Math.max(this.failedSeq||0,this.editSeq||0);this.settleSaveWaiters();this.accept(p);this.onEditSettled();(this.onEditRejected||this.onError)?.(error);return;}
+  this.accept(p,next);this.pending=next;
+ }
  applyPatternSplitReceipt(payload,{projectId=this.projectId,trackId=this.session.trackId,loadVersion=this.loadVersion||0,contextVersion=this.session.contextVersion||0,...scope}={}){
   if(!this.ready||this.loading||this.applying||this.pending||this.projectId!==projectId||this.session.trackId!==trackId||(this.loadVersion||0)!==loadVersion)throw new Error('The cloud project changed or has pending edits; reload its committed pattern receipt.');
   const project=this.session.applyPatternSplitReceipt(payload,{...scope,projectId,trackId,contextVersion});

@@ -13,7 +13,7 @@ import {patternLengthBeats} from './pattern-preview.js';
  *
  * Rows are merged by id. An unchanged local row adopts its confirmed row. A
  * locally changed pattern keeps its complete local score (pattern writes replace
- * the whole score); other rows keep only their locally changed fields. A local
+ * the whole score) with the confirmed channel settings; other rows keep only their locally changed fields. A local
  * change to a row Freestyle no longer has (or renamed without a known mapping)
  * cannot be merged safely and throws `edit_rebase_conflict`: it is never
  * replayed as a new creation.
@@ -34,6 +34,21 @@ function fieldMerge(local,base,confirmed){
  return out;
 }
 
+const savedSources=pattern=>{const dto=pattern?.cloudRaw?.data?.pattern?pattern.cloudRaw.data:pattern?.cloudRaw;return Array.isArray(dto?.pattern?.sources)?dto.pattern.sources:null;};
+/** A pattern changed here keeps its own score. The channels stored with it follow Freestyle, except for the fields changed
+ * here: writing the pattern must not bring back what a channel's settings were before. */
+function mergePattern(row,before,confirmed){
+ const out=clone(row),mine=savedSources(out),old=savedSources(before),saved=savedSources(confirmed);if(!mine||!old||!saved)return out;
+ const byId=list=>new Map(list.map(source=>[String(source?.id),source])),was=byId(old),now=byId(saved);
+ mine.forEach((source,index)=>{const a=was.get(String(source?.id)),b=now.get(String(source?.id));if(a&&b&&!same(a,b))mine[index]=same(source,a)?clone(b):{...fieldMerge(source,a,b),id:source.id};});
+ return out;
+}
+/** The patterns changed here still hold the channels they held (their settings may differ). */
+export function samePatternChannelIds(local,base,confirmed){
+ const ids=pattern=>(savedSources(pattern)||[]).map(source=>String(source?.id)).sort(),find=(project,id)=>project.patterns?.find(row=>row.id===id);
+ return(local.patterns||[]).every(row=>{const before=find(base,row.id),saved=find(confirmed,row.id);return!before||!saved||same(row,before)||same(ids(before),ids(saved));});
+}
+
 function mergeRows(kind,local=[],base=[],confirmed=[],map={}){
  const baseById=new Map(base.map(row=>[row.id,row])),confirmedById=new Map(confirmed.map(row=>[row.id,row])),used=new Set(),out=[];
  for(const row of local){
@@ -44,7 +59,7 @@ function mergeRows(kind,local=[],base=[],confirmed=[],map={}){
   if(!saved){if(unchanged)continue;throw conflict();}
   used.add(saved.id);
   if(unchanged){out.push(clone(saved));continue;}
-  if(kind==='patterns'){if(saved.id!==row.id)throw conflict();out.push(clone(row));continue;}
+  if(kind==='patterns'){if(saved.id!==row.id)throw conflict();out.push(mergePattern(row,before,saved));continue;}
   if(saved.id!==row.id&&kind!=='clips')throw conflict();
   out.push({...fieldMerge(row,before,saved),id:saved.id});
  }
@@ -81,6 +96,8 @@ export function rebaseLocalEdits(local,base,confirmed,ids={}){
  * Returns {ok:true} or {ok:false, ids, label}. */
 const VOLATILE=new Set(['updatedAt','updated_at','timelineRevision']);
 const stripVolatile=value=>Array.isArray(value)?value.map(stripVolatile):object(value)?Object.fromEntries(Object.entries(value).filter(([key])=>!VOLATILE.has(key)).map(([key,item])=>[key,stripVolatile(item)])):value;
+// A pattern whose channels only have other settings now is the same target: the merge above takes those settings over.
+const target=(kind,row)=>{const out=stripVolatile(row),sources=kind==='patterns'?savedSources(out):null;sources?.forEach((source,index)=>{sources[index]={id:source?.id??null};});return out;};
 export function editTargetsUnchanged(base,next,fresh){
  if(!object(base)||!object(next)||!object(fresh))return{ok:false,ids:[],label:'The project'};
  const changedIds=[];let label=null;
@@ -89,7 +106,7 @@ export function editTargetsUnchanged(base,next,fresh){
   for(const [id,row]of before){
    if(after.has(id)&&same(stripVolatile(after.get(id)),stripVolatile(row)))continue;
    // A row this edit changes or removes must still be exactly the one it started from.
-   if(!saved.has(id)||!same(stripVolatile(saved.get(id)),stripVolatile(row))){changedIds.push(id);label??=row?.name?`“${row.name}”`:'An edited clip';}
+   if(!saved.has(id)||!same(target(key,saved.get(id)),target(key,row))){changedIds.push(id);label??=row?.name?`“${row.name}”`:'An edited clip';}
   }
  }
  for(const key of Object.keys(next)){if(KEYED.includes(key)||['cloud','selectedPattern','loop'].includes(key))continue;if(!same(next[key],base[key])&&!same(fresh[key],base[key])){changedIds.push(key);label??='The project';}}
