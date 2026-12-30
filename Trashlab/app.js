@@ -312,7 +312,8 @@ function followEditorSelection(){
  else if(editorPaneKind==='piano')setTimeout(()=>openEditorPane('audio'),0);
 }
 function followEditorTrack(row){
- if(newInstrument&&project.cloud?.timelineLaneIds?.[row]!==newInstrument.laneId)newInstrument=null;// another track was chosen meanwhile
+ // Another track was chosen meanwhile (not the waiting row of the instrument track being added, which can move up).
+ if(newInstrument&&project.cloud?.timelineLaneIds?.[row]!==newInstrument.laneId&&!(newInstrument.laneId===null&&pendingTracks.findLast(entry=>entry.instant&&entry.kind==='instrument')?.row===row))newInstrument=null;
  instrumentPanel?.follow();
  const changedRow=pianoFocus?.patternId||pianoFocus?.row!==row;pianoFocus={row};if(!changedRow||!editorPaneVisible()||editorPaneKind==='step'||pianoDraft?.tl.saving&&pianoDraft.tl.row===row)return;
  const kind=trackEditorKind(row);if(kind===editorPaneKind){if(kind==='piano')renderPiano();}else setTimeout(()=>openEditorPane(kind),0);
@@ -4240,12 +4241,12 @@ function paintPendingTracks(){
 /** The row of a track being added, in the frame of the click (instant-track.js). */
 function showInstantTrack({name,kind}){
  const entry={name,kind:kind==='instrument'?'instrument':'audio',instant:true,landed:()=>false,row:null},before=logicShell?.state?.selectedTrack;pendingTracks.push(entry);/* draws every waiting track in a row of its own */renderPlaylist();
- return{get row(){return entry.row;},select(){if(!Number.isInteger(entry.row))return;try{logicShell?.selectTrack(entry.row);}catch{}$('#track-lanes').children[entry.row]?.scrollIntoView?.({block:'nearest'});},
+ return{get row(){return entry.row;},saved(){entry.saved=true;},select(){if(!Number.isInteger(entry.row))return;try{logicShell?.selectTrack(entry.row);}catch{}$('#track-lanes').children[entry.row]?.scrollIntoView?.({block:'nearest'});},
   /* A selection made while the track was being saved stays. */
   get selected(){const now=logicShell?.state?.selectedTrack;return now===(entry.row??before)||!Number.isInteger(now);},
   remove(){
    const at=pendingTracks.indexOf(entry);if(at<0)return;const now=logicShell?.state?.selectedTrack,chosen=pendingTracks.find(other=>other!==entry&&other.instant&&other.row===now);pendingTracks.splice(at,1);try{renderPlaylist();}catch{}
-   /* A track added before it was refused: the chosen one moved up a row. */if(chosen&&entry.row!==now&&Number.isInteger(chosen.row)&&chosen.row!==now)try{logicShell?.selectTrack(chosen.row);}catch{}}};
+   /* It was refused: a track chosen below it moved up a row. A saved one keeps its place, also when its lane is only drawn after the current edit or drag. */if(!entry.saved&&chosen&&Number.isInteger(chosen.row)&&chosen.row!==now)try{logicShell?.selectTrack(chosen.row);}catch{}}};
 }
 /** Undo of Add Track deletes the lane only while it is still empty; Redo restores the same lane with its chain. */
 function instantTrackUndo(laneId){

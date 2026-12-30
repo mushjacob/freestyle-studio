@@ -36,8 +36,10 @@ function tracks(count){
   ${cut('function showInstantTrack(','/** Undo of Add Track')}
   renderPlaylist();return{showInstantTrack,render:renderPlaylist};`)(shell,lanes);
  // As InstantTracks does it: the lane is drawn, then the waiting row goes, then the new lane is chosen if its row still was.
- const land=(row,id)=>{const asked=row.selected;lanes.push(id);show.render();row.remove();if(asked)shell.selectTrack(lanes.indexOf(id));};
- const add=name=>{const row=show.showInstantTrack({name,kind:'instrument'});row.select();return row;};return{shell,lanes,add,land};
+ const land=(row,id)=>{row.saved();const asked=row.selected;lanes.push(id);show.render();row.remove();if(asked)shell.selectTrack(lanes.indexOf(id));};
+ // While an edit is being saved or something is dragged, the saved lane is drawn only afterwards: finish().
+ const landLater=(row,id)=>{row.saved();row.remove();return()=>{lanes.push(id);show.render();};};
+ const add=name=>{const row=show.showInstantTrack({name,kind:'instrument'});row.select();return row;};return{shell,lanes,add,land,landLater};
 }
 for(const count of [3,10,11,12,15]){
  test(`${count} tracks: one new track has its row and the selection at once, and keeps it when it is saved`,()=>{
@@ -45,6 +47,10 @@ for(const count of [3,10,11,12,15]){
  });
  test(`${count} tracks: two added quickly have a row each, and the last one stays chosen`,()=>{
   const t=tracks(count),a=t.add('A'),b=t.add('B');assert.deepEqual([a.row,b.row],[count,count+1]);assert.equal(t.shell.state.selectedTrack,count+1);t.land(a,'A');assert.equal(t.shell.state.selectedTrack,count+1);assert.equal(b.row,count+1);t.land(b,'B');assert.equal(t.lanes[t.shell.state.selectedTrack],'B');
+ });
+ test(`${count} tracks: the first of two is saved during an edit and drawn after it; the second stays chosen`,()=>{
+  const t=tracks(count),a=t.add('A'),b=t.add('B'),finish=t.landLater(a,'A');finish();assert.equal(b.row,count+1);assert.equal(t.shell.state.selectedTrack,b.row);t.land(b,'B');assert.equal(t.lanes[t.shell.state.selectedTrack],'B');
+  const u=tracks(count),c=u.add('A'),d=u.add('B'),first=u.landLater(c,'A'),second=u.landLater(d,'B');first();second();assert.equal(u.lanes[u.shell.state.selectedTrack],'B','both drawn after the same drag');
  });
  test(`${count} tracks: when the first of two is refused, the second moves up and stays chosen`,()=>{
   const t=tracks(count),a=t.add('A'),b=t.add('B');a.remove();assert.equal(b.row,count);assert.equal(t.shell.state.selectedTrack,count);t.land(b,'B');assert.equal(t.lanes[t.shell.state.selectedTrack],'B');
@@ -60,4 +66,12 @@ test('an Undo that waited is not applied to a project opened meanwhile',async()=
   return queueHistoryStep;`)(applied,log,scope,()=>new Promise(resolve=>{release=()=>{waiting=false;resolve();};}),()=>waiting);
  const first=queue('undo');await new Promise(resolve=>setTimeout(resolve,5));scope.projectId='p2';release();await first;assert.deepEqual(applied,[]);assert.ok(log.includes('cancelled:project_changed'));
  await queue('undo');assert.deepEqual(applied,['p2'],'a new press works there');
+});
+
+test('the keyboard waits for its own new track, also when that track moves up, and leaves when another one is chosen',()=>{
+ const run=(selected,laneId=null)=>new Function('selected','laneId',`let newInstrument={laneId},pianoFocus=null;const project={cloud:{timelineLaneIds:['a','b']}},pendingTracks=[{instant:true,kind:'audio',row:2},{instant:true,kind:'instrument',row:3}],instrumentPanel=null,editorPaneVisible=()=>false,editorPaneKind='',pianoDraft=null;
+  ${cut('function followEditorTrack(row){','\n}\n')}
+  }
+  followEditorTrack(selected);return !!newInstrument;`)(selected,laneId);
+ assert.equal(run(3),true);assert.equal(run(2),false);assert.equal(run(0),false);assert.equal(run(1,'b'),true);assert.equal(run(0,'b'),false);
 });
