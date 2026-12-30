@@ -3820,7 +3820,7 @@ async function switchPlaybackMode(){
  if(active&&!stopRequest)stop();panelPattern=false;selectPlaybackMode(next);return true;
 }
 /** The Drum Machine's own button: this pattern in a loop, or silence. The main Play stays the arrangement's. */
-let panelPattern=false,queuedPlay=null;
+let panelPattern=false,queuedPlay=null,panelPlay=null;
 const patternPlaying=()=>mode==='pattern'&&!!(queuedPlay||!stopRequest&&(engine.previewing||engine.playAttempt));
 function toggleDrumMachinePlay(){
  if(!engine.ready)return openCloudPanel();if(engine.loading){toast('Wait for the project to finish loading.');return false;}
@@ -3828,7 +3828,8 @@ function toggleDrumMachinePlay(){
  if(recordingActive()||midiTake){toast('Stop recording to hear the pattern alone.');return false;}
  if((engine.playing||engine.previewing||engine.playAttempt)&&!stopRequest)stop();
  ++transportUiVersion;mode='pattern';panelPattern=true;$('#mode').classList.remove('song');engine.armPatternPreview?.('pat-mode-entry');
- return togglePlay().then(started=>{if(started===false&&panelPattern&&!queuedPlay&&!engine.previewing)endPanelPattern();return started;},error=>{endPanelPattern();throw error;}).finally(paintDrumMachinePlay);
+ const mine=panelPlay={};// only the latest press may hand Play back to the arrangement
+ return togglePlay().then(started=>{if(started===false&&panelPlay===mine&&panelPattern&&!queuedPlay&&!engine.previewing)endPanelPattern();return started;},error=>{if(panelPlay===mine)endPanelPattern();throw error;}).finally(paintDrumMachinePlay);
 }
 /** The pattern is over: Play and Space mean the arrangement again. */
 function endPanelPattern(){if(!panelPattern)return;panelPattern=false;mode='song';$('#mode').classList.add('song');paintDrumMachinePlay();}
@@ -3877,7 +3878,7 @@ async function stopTransportAndTake({wait=ms=>new Promise(resolve=>setTimeout(re
 }
 function stop(){
  if(midiTake){finishMidiRecording({stopTransport:false}).catch(fail);}
- pianoScrubCancel?.();playClockRead=null;++transportUiVersion;if(stopRequest)return stopRequest;const scope=playbackUiScope();$('#status-message').textContent=engine.previewing||engine.playAttempt?.previewPending?'Stopping pattern preview in Freestyle…':'Stopping playback in Freestyle…';
+ pianoScrubCancel?.();playClockRead=null;++transportUiVersion;if(stopRequest){if(queuedPlay){queuedPlay=null;paintTransportBusy();}return stopRequest;}const scope=playbackUiScope();$('#status-message').textContent=engine.previewing||engine.playAttempt?.previewPending?'Stopping pattern preview in Freestyle…':'Stopping playback in Freestyle…';
  const range=rangePlayback;const request=(async()=>{try{await stopTransportAndTake();if(scope!==playbackUiScope()||engine.loading)return false;if(range&&rangePlayback===range){rangePlayback=null;syncCursorFromEngine();}$('#play').classList.remove('playing');$('#play').textContent='▶';if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;updateTick(engine.positionAt?.()||{beat:engine.beat,playing:false,mode});$('#status-message').textContent='Stopped';return true;}catch(error){if(scope===playbackUiScope()&&!engine.loading)fail(error);return false;}})();
  // Studio Pro: Stop takes effect locally on this frame (engine.stop has already
  // faded the receive audio and frozen the clock); the engine ACK only confirms it.
@@ -4084,7 +4085,7 @@ async function finishMidiRecording({stopTransport=true}={}){
  if(stopTransport)try{await engine.stop();$('#play').classList.remove('playing');$('#play').textContent='▶';}catch(error){clientLog('midi-recording',{phase:'stop-error',message:String(error?.message||error).slice(0,160)});}
  try{
   if(!played.length){toast('Nothing was played: no MIDI region was created.');return false;}
-  for(let wait=0;wait<80&&(workspaceBusy()||engine.interacting||engine.applying);wait++)await new Promise(resolve=>setTimeout(resolve,50));
+  for(let wait=0;wait<300&&(workspaceBusy()||engine.interacting||engine.applying||regionCreatePending||engine.patternHistory?.externalPending);wait++)await new Promise(resolve=>setTimeout(resolve,50));
   // The region and its notes are one save and one Undo step.
   const target=pianoLaneInstrument(take.laneId)||take.channel;if(!target)throw new Error('This track has no instrument to record on. The played notes were not saved.');
   const notes=takeToRegionNotes(played,{regionStart:regionStartAt(take.startBeat),uid}),length=takeLengthBeats(notes);let problem=null;
