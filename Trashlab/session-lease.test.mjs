@@ -31,6 +31,11 @@ test('a view out of sight keeps its session for a moment, then gives it back unt
  const f=fixture();f.lease.hidden();f.lease.shown();assert.equal(f.timers[0],null);assert.equal(f.resumed,0);
  f.lease.hidden();f.timers[1]();await settle();assert.deepEqual(f.closed(),['s0']);f.lease.shown();assert.equal(f.resumed,1);f.lease.shown();assert.equal(f.resumed,1);
 });
+test('a session opened while the view is still out of sight is given back too',async()=>{
+ const f=fixture();f.session.state.sessionId=null;f.lease.hidden();f.timers[0]();await settle();assert.deepEqual(f.closed(),[]);
+ f.session.state.sessionId='s9';f.timers[1]();await settle();assert.deepEqual(f.closed(),['s9']);
+ f.lease.shown();assert.equal(f.resumed,1);assert.equal(f.timers.filter(Boolean).length,2,'nothing keeps running once it is shown');
+});
 test('every view gives its session back, and asks the browser to finish that request after the page is gone',async()=>{
  const own=await readFile(new URL('./cloud-interactive-session.js',import.meta.url),'utf8');
  for(const view of VIEWS){

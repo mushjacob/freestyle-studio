@@ -197,8 +197,10 @@ export function releaseSessionOnLeave(session,{resume=()=>{},target=globalThis,s
  try{const left=store?.getItem(LEFT);if(left){store.removeItem(LEFT);session.leftSession=left;}}catch{}
  target.addEventListener?.('pagehide',()=>{const id=session.leave();if(!id)return;away=true;try{store?.setItem(LEFT,id);}catch{}});
  target.addEventListener?.('pageshow',event=>{if(event.persisted&&away&&timer===null){away=false;resume();}});
+ // It keeps looking while out of sight: a project switch or a slow load can open a session behind another view.
+ const watch=()=>{timer=setTimer(()=>{if(session.leave())away=true;watch();},HIDDEN_MS);};
  return{
-  hidden(){if(timer===null)timer=setTimer(()=>{timer=null;if(session.leave())away=true;},HIDDEN_MS);},
+  hidden(){if(timer===null)watch();},
   shown(){if(timer!==null)clearTimer(timer);timer=null;if(away){away=false;resume();}}
  };
 }
