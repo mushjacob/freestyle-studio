@@ -489,10 +489,52 @@
         ],
         "type": "object"
       },
+      "BusEq": {
+        "properties": {
+          "busId": {
+            "type": "string"
+          },
+          "inserts": {
+            "description": "Native EQ plug-ins (native-eq) on the bus's chain.",
+            "items": {
+              "$ref": "#/components/schemas/NativeEqInstance"
+            },
+            "type": "array"
+          },
+          "live": {
+            "description": "Read from the live engine (false = saved state).",
+            "type": "boolean"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "racks": {
+            "description": "The EQ stage of native Effects racks (native-effects) on the chain.",
+            "items": {
+              "$ref": "#/components/schemas/NativeEqInstance"
+            },
+            "type": "array"
+          },
+          "types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "projectId",
+          "busId",
+          "live",
+          "inserts",
+          "racks"
+        ],
+        "type": "object"
+      },
       "BusPluginRestoreState": {
         "properties": {
           "addBusPlugin": {
-            "description": "Ready-to-send addBusPlugin body that undoes the delete (null when the plug-in is not a catalog hosted effect).",
+            "description": "Ready-to-send addBusPlugin body that undoes the delete (null when the plug-in is not a catalog effect).",
             "type": [
               "object",
               "null"
@@ -506,6 +548,12 @@
               "string",
               "null"
             ]
+          },
+          "mix": {
+            "description": "The slot's wet/dry mix (absent on engines that do not report it).",
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
           },
           "name": {
             "type": [
@@ -661,6 +709,13 @@
             "description": "Free to use. Enterprise organization members only see and create free instruments.",
             "type": "boolean"
           },
+          "iconUrl": {
+            "description": "The plug-in's picture (square). A value starting with / is a path on the Freestyle site, public, no sign-in: https://freestyle.audio + path. null: none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "description": "Catalog id (the engine generator type id). Opaque.",
             "type": "string"
@@ -731,6 +786,13 @@
           "hasEditor": {
             "description": "Whether the plug-in has an editor window (openPluginEditor / getPluginEditorFrame). false for native effects: those answer 409 editor_not_available; use their parameters.",
             "type": "boolean"
+          },
+          "iconUrl": {
+            "description": "The plug-in's picture (square). A value starting with / is a path on the Freestyle site, public, no sign-in: https://freestyle.audio + path. null: none.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "id": {
             "description": "Catalog id (the engine type id). Opaque.",
@@ -1555,6 +1617,13 @@
             ],
             "type": "string"
           },
+          "platform": {
+            "description": "In every answer about Windows, else absent.",
+            "enum": [
+              "windows"
+            ],
+            "type": "string"
+          },
           "state": {
             "type": "string"
           },
@@ -1625,6 +1694,13 @@
           "id": {
             "type": "string"
           },
+          "platform": {
+            "description": "In every answer about Windows, else absent.",
+            "enum": [
+              "windows"
+            ],
+            "type": "string"
+          },
           "sdk": {
             "properties": {
               "name": {
@@ -1679,6 +1755,13 @@
             "type": "array"
           },
           "id": {
+            "type": "string"
+          },
+          "platform": {
+            "description": "In every answer about Windows, else absent.",
+            "enum": [
+              "windows"
+            ],
             "type": "string"
           },
           "recorded": {
@@ -2066,6 +2149,154 @@
         ],
         "type": "object"
       },
+      "DawSdkCalibrationWindows": {
+        "properties": {
+          "consent": {
+            "type": "object"
+          },
+          "consentText": {
+            "type": "string"
+          },
+          "daw": {
+            "type": "string"
+          },
+          "engineSha256": {
+            "type": "string"
+          },
+          "estimatedSeconds": {
+            "type": "integer"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "files": {
+            "description": "As in resolveDawSdk: the library of runtimeVersion, its manifest.json and the profile.json to try, each with a 30-minute URL.",
+            "items": {
+              "properties": {
+                "ed25519": {
+                  "description": "Windows, on profile.json and manifest.json: base64 Ed25519 signature over the exact file bytes. Check it with the key pinned in the app.",
+                  "properties": {
+                    "keyId": {
+                      "type": "string"
+                    },
+                    "signature": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "keyId",
+                    "signature"
+                  ],
+                  "type": "object"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "type": "string"
+                },
+                "size": {
+                  "type": "integer"
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "url",
+                "sha256",
+                "size"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "flVersion": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "platform": {
+            "description": "In every answer about Windows, else absent.",
+            "enum": [
+              "windows"
+            ],
+            "type": "string"
+          },
+          "possession": {
+            "properties": {
+              "file": {
+                "type": "string"
+              },
+              "format": {
+                "type": "string"
+              },
+              "nonce": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "nonce",
+              "file"
+            ],
+            "type": "object"
+          },
+          "results": {
+            "type": "string"
+          },
+          "round": {
+            "enum": [
+              "confirm"
+            ],
+            "type": "string"
+          },
+          "runtimeVersion": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "object"
+          },
+          "trials": {
+            "items": {
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "file",
+                "sha256"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "round",
+          "platform",
+          "flVersion",
+          "engineSha256",
+          "runtimeVersion",
+          "files",
+          "possession",
+          "trials"
+        ],
+        "type": "object"
+      },
       "DawSdkRelease": {
         "properties": {
           "builds": {
@@ -2087,6 +2318,13 @@
             "type": "string"
           },
           "name": {
+            "type": "string"
+          },
+          "platform": {
+            "description": "In every answer about Windows, else absent.",
+            "enum": [
+              "windows"
+            ],
             "type": "string"
           },
           "rolloutPercent": {
@@ -2113,6 +2351,13 @@
       "DawSdkReleaseCreated": {
         "properties": {
           "id": {
+            "type": "string"
+          },
+          "platform": {
+            "description": "In every answer about Windows, else absent.",
+            "enum": [
+              "windows"
+            ],
             "type": "string"
           },
           "state": {
@@ -2160,6 +2405,13 @@
       },
       "DawSdkReleaseList": {
         "properties": {
+          "platform": {
+            "description": "In every answer about Windows, else absent.",
+            "enum": [
+              "windows"
+            ],
+            "type": "string"
+          },
           "releases": {
             "items": {
               "$ref": "#/components/schemas/DawSdkRelease"
@@ -2220,6 +2472,22 @@
           "files": {
             "items": {
               "properties": {
+                "ed25519": {
+                  "description": "Windows, on profile.json and manifest.json: base64 Ed25519 signature over the exact file bytes. Check it with the key pinned in the app.",
+                  "properties": {
+                    "keyId": {
+                      "type": "string"
+                    },
+                    "signature": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "keyId",
+                    "signature"
+                  ],
+                  "type": "object"
+                },
                 "name": {
                   "type": "string"
                 },
@@ -2253,6 +2521,13 @@
           "minimumVersion": {
             "type": "string"
           },
+          "platform": {
+            "description": "In every answer about Windows, else absent.",
+            "enum": [
+              "windows"
+            ],
+            "type": "string"
+          },
           "reason": {
             "description": "unsupported only: not_supported, generation_failed, revoked, too_old (FL Studio below minimumVersion: show message), or client_too_old (every SDK for this build needs Freestyle for Mac minClient or later: show message).",
             "type": "string"
@@ -2276,6 +2551,20 @@
           },
           "signature": {
             "properties": {
+              "kind": {
+                "description": "Windows only.",
+                "enum": [
+                  "authenticode"
+                ],
+                "type": "string"
+              },
+              "publisher": {
+                "description": "Windows only; null while Windows SDKs are not Authenticode-signed. Trust the publisher pinned in the app, not this.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "requirement": {
                 "type": "string"
               },
@@ -2681,6 +2970,32 @@
           "channel": {
             "type": "string"
           },
+          "files": {
+            "description": "windows, instead of length and installer.",
+            "items": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "pattern": "^[0-9a-fA-F]{64}$",
+                  "type": "string"
+                },
+                "size": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "name",
+                "sha256",
+                "size"
+              ],
+              "type": "object"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
           "id": {
             "type": "string"
           },
@@ -2707,6 +3022,13 @@
             "type": "integer"
           },
           "minimumVersion": {
+            "type": "string"
+          },
+          "platform": {
+            "description": "In every answer about Windows, else absent.",
+            "enum": [
+              "windows"
+            ],
             "type": "string"
           },
           "publishedAt": {
@@ -2745,6 +3067,7 @@
       "DesktopReleaseCheck": {
         "properties": {
           "appcastURL": {
+            "description": "macos, always.",
             "type": "string"
           },
           "channel": {
@@ -2755,10 +3078,15 @@
             "type": "string"
           },
           "downloadURL": {
+            "description": "The zip; windows: Setup.exe.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "feedURL": {
+            "description": "windows, always: the Velopack feed; the updater's base URL is its folder, and its Ed25519 signature is the same URL with .sig.",
+            "type": "string"
           },
           "latestBuild": {
             "type": [
@@ -2790,6 +3118,13 @@
               "null"
             ]
           },
+          "platform": {
+            "description": "In every answer about Windows, else absent.",
+            "enum": [
+              "windows"
+            ],
+            "type": "string"
+          },
           "publishedAt": {
             "type": [
               "string",
@@ -2806,8 +3141,7 @@
         "required": [
           "channel",
           "updateRequired",
-          "updateAvailable",
-          "appcastURL"
+          "updateAvailable"
         ],
         "type": "object"
       },
@@ -13555,7 +13889,7 @@
     },
     "/daw/builds": {
       "post": {
-        "description": "Body: daw (fl_studio | logic_pro), engineSha256 and the fields of reportFlStudioBuild. fl_studio is the same build row and uploads as /daw/fl-builds. logic_pro asks for Logic Pro (the main executable), Info.plist, Empty.logicx.zip and MachO-manifest.json, as create-only presigned PUTs (about 90 minutes) for the files nobody has uploaded yet. Every report joins the build's one SDK job (jobId, jobStatus); no uploads are asked once the job ended. Then dawBuildUploaded.",
+        "description": "Body: daw (fl_studio | logic_pro), engineSha256 and the fields of reportFlStudioBuild. fl_studio is the same build row and uploads as /daw/fl-builds. logic_pro asks for Logic Pro (the main executable), Info.plist, Empty.logicx.zip and MachO-manifest.json, as create-only presigned PUTs (about 90 minutes) for the files nobody has uploaded yet. Every report joins the build's one SDK job (jobId, jobStatus); no uploads are asked once the job ended. Then dawBuildUploaded. platform windows (fl_studio) asks for FLEngine_x64.dll only, at most 64 MiB, uncompressed.",
         "operationId": "reportDawBuild",
         "parameters": [],
         "requestBody": {
@@ -13606,8 +13940,36 @@
                     "maxLength": 64,
                     "type": "string"
                   },
+                  "fileVersion": {
+                    "description": "Windows: the file version of FL64.exe.",
+                    "maxLength": 64,
+                    "type": "string"
+                  },
+                  "imageSize": {
+                    "description": "Windows: the engine's SizeOfImage.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
                   "macos": {
                     "maxLength": 32,
+                    "type": "string"
+                  },
+                  "os": {
+                    "description": "Windows: its version, e.g. 10.0.26200.",
+                    "maxLength": 32,
+                    "type": "string"
+                  },
+                  "peTimestamp": {
+                    "description": "Windows: from the engine's PE header.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "platform": {
+                    "description": "Missing means macos. windows is for fl_studio only, and its answers always echo platform windows: discard an answer to a windows request that does not.",
+                    "enum": [
+                      "macos",
+                      "windows"
+                    ],
                     "type": "string"
                   },
                   "rosetta": {
@@ -14243,7 +14605,7 @@
     },
     "/daw/sdk-calibrations/{calibration_id}": {
       "get": {
-        "description": "Only after the person agreed to resolveDawSdk's calibration.consentText. One archive (calibration.tar.xz, a 30-minute URL; check sha256 and size) holding signed trial runtimes (trials[].file, each with sha256: check it and the codesign requirement in signature), bin/flpy (runs FL Studio's own Python), bin/flsdk-inspect and kit/calibrate.py. Run each trial with kit/calibrate.py in a NEW, separate FL Studio instance (never the one the person works in; never their projects), then postDawSdkCalibrationResults. possession: hash possession.file of the FL Studio being calibrated with possession.nonce for possessionProof. Only reporters of this build (404 otherwise); 409 calibration_closed once the build no longer needs it, calibration_run_limit when it is not this account's next bundle, calibration_disabled.",
+        "description": "Only after the person agreed to resolveDawSdk's calibration.consentText. One archive (calibration.tar.xz, a 30-minute URL; check sha256 and size) holding signed trial runtimes (trials[].file, each with sha256: check it and the codesign requirement in signature), bin/flpy (runs FL Studio's own Python), bin/flsdk-inspect and kit/calibrate.py. Run each trial with kit/calibrate.py in a NEW, separate FL Studio instance (never the one the person works in; never their projects), then postDawSdkCalibrationResults. possession: hash possession.file of the FL Studio being calibrated with possession.nonce for possessionProof. An FL Studio on Windows: no archive; files are the library and the one signed profile.json to try with the tests the app carries. Only reporters of this build (404 otherwise); 409 calibration_closed once the build no longer needs it, calibration_run_limit when it is not this account's next bundle, calibration_disabled.",
         "operationId": "getDawSdkCalibration",
         "parameters": [
           {
@@ -14262,7 +14624,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DawSdkCalibration"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/DawSdkCalibration"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DawSdkCalibrationWindows"
+                    }
+                  ]
                 }
               }
             },
@@ -14323,7 +14692,7 @@
     },
     "/daw/sdk-calibrations/{calibration_id}/results": {
       "post": {
-        "description": "Body {outcome: completed, engineSha256, flVersion, possessionProof, client?, trials: [{id, sha256, crashed, seconds?, tests: [{name, passed, seconds?}]}]}: every trial of the bundle once, sha256 of the runtime that ran, tests in the order run (a stopOnFailure trial ends at its first failure; a crashed or hung FL Studio is crashed: true and counts as failed). A trial with failedBy timeout is neither: outcome inconclusive, offered again by resolveDawSdk, 3 runs in all, the last one failed. Or {outcome: unavailable, reason} when this Mac cannot run it (no FL Studio Python 3.10+, cancelled, on battery...). The server judges each offset by the runner's own rules. next: none, confirm_round (a second, shorter bundle follows via resolveDawSdk; no new consent needed within 24 h) or more_reporters. possessionProof answers this account's possession.nonce from getDawSdkCalibration with this Mac's own engine file. Any other failed or inconclusive run closes the calibration for a person. 422 results_rejected: another engine, version or runtime; 422 possession_failed; 409 calibration_run_limit: this account already ran this bundle (one run per bundle) or must run the other round first; 409 calibration_disabled.",
+        "description": "Body {outcome: completed, engineSha256, flVersion, possessionProof, client?, trials: [{id, sha256, crashed, seconds?, tests: [{name, passed, seconds?}]}]}: every trial of the bundle once, sha256 of the runtime that ran, tests in the order run (a stopOnFailure trial ends at its first failure; a crashed or hung FL Studio is crashed: true and counts as failed). A trial with failedBy timeout is neither: outcome inconclusive, offered again by resolveDawSdk, 3 runs in all, the last one failed. Or {outcome: unavailable, reason} when this Mac cannot run it (no FL Studio Python 3.10+, cancelled, on battery...). The server judges each offset by the runner's own rules. next: none, confirm_round (a second, shorter bundle follows via resolveDawSdk; no new consent needed within 24 h) or more_reporters. possessionProof answers this account's possession.nonce from getDawSdkCalibration with this Mac's own engine file. Any other failed or inconclusive run closes the calibration for a person. 422 results_rejected: another engine, version or runtime; 422 possession_failed; 409 calibration_run_limit: this account already ran this bundle (one run per bundle) or must run the other round first; 409 calibration_disabled. FL Studio on Windows: sessionId is required and trials holds one trial, {id: final, sha256 of the profile, isolation, passed, coversSession, ok, partial?, failedBy?, tests: [{name, state}]}, the kit's verdict: next confirm_round means another profile follows via resolveDawSdk.",
         "operationId": "postDawSdkCalibrationResults",
         "parameters": [
           {
@@ -14392,6 +14761,11 @@
                           "maxLength": 48,
                           "type": "string"
                         },
+                        "isolation": {
+                          "description": "Windows: held, or how it failed.",
+                          "maxLength": 32,
+                          "type": "string"
+                        },
                         "notAvailable": {
                           "description": "Optional, FL Studio 20 and 21: the calls, or call:field, this library refuses with unsupported, e.g. patterns.create, playlist.set_track:color. The SDK's own names only, nothing of the person's; any other text is counted and not stored. The server stores and shows them and judges nothing by them.",
                           "items": {
@@ -14407,6 +14781,18 @@
                           },
                           "maxItems": 200,
                           "type": "array"
+                        },
+                        "ok": {
+                          "description": "Windows: FL Studio did not crash.",
+                          "type": "boolean"
+                        },
+                        "partial": {
+                          "description": "Windows: not every test was run.",
+                          "type": "boolean"
+                        },
+                        "passed": {
+                          "description": "Windows: the kit's verdict.",
+                          "type": "boolean"
                         },
                         "seconds": {
                           "type": "number"
@@ -14445,8 +14831,7 @@
                               }
                             },
                             "required": [
-                              "name",
-                              "passed"
+                              "name"
                             ],
                             "type": "object"
                           },
@@ -14520,7 +14905,6 @@
                       "required": [
                         "id",
                         "sha256",
-                        "crashed",
                         "tests"
                       ],
                       "type": "object"
@@ -14608,7 +14992,7 @@
     },
     "/daw/sdk-releases": {
       "get": {
-        "description": "Authorization: Bearer <DAW_SDK_RELEASE_TOKEN>. Query daw?, name?: newest first, at most 100, every state (uploading, published, revoked).",
+        "description": "Authorization: Bearer <DAW_SDK_RELEASE_TOKEN>. Query daw?, name?: newest first, at most 100, every state (uploading, published, revoked). One platform per call.",
         "operationId": "listDawSdkReleases",
         "parameters": [
           {
@@ -14629,6 +15013,19 @@
             "required": false,
             "schema": {
               "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Missing means macos. windows is for fl_studio only, and its answers always echo platform windows: discard an answer to a windows request that does not.",
+            "in": "query",
+            "name": "platform",
+            "required": false,
+            "schema": {
+              "enum": [
+                "macos",
+                "windows"
+              ],
               "type": "string"
             }
           }
@@ -14662,7 +15059,7 @@
         "x-freestyle-rate": "interactive"
       },
       "post": {
-        "description": "Authorization: Bearer <DAW_SDK_RELEASE_TOKEN>. Body {daw, name, version, minClient?, files: [{name, sha256, size}], builds: [{engineSha256, status: verified|equivalent, appVersion?, build?, profile: {sha256, size}}]}. Answers create-only PUT URLs for the signed files (names) and each build's profile (profile:<sha>). Repeating the same declaration while uploading re-issues URLs for what is missing; a different declaration for an existing version is 409 version_exists. Then publishDawSdkRelease.",
+        "description": "Authorization: Bearer <DAW_SDK_RELEASE_TOKEN>. Body {daw, name, version, minClient?, files: [{name, sha256, size}], builds: [{engineSha256, status: verified|equivalent, appVersion?, build?, profile: {sha256, size}}]}. Answers create-only PUT URLs for the signed files (names) and each build's profile (profile:<sha>). Repeating the same declaration while uploading re-issues URLs for what is missing; a different declaration for an existing version is 409 version_exists. Then publishDawSdkRelease. platform windows (fl_studio): files must include flsdk.dll, flsdk-launch.exe and manifest.json; manifest.json and each profile (at most 1 MiB) carry ed25519 {keyId, signature}; versions are unique per platform.",
         "operationId": "createDawSdkRelease",
         "parameters": [],
         "requestBody": {
@@ -14699,7 +15096,16 @@
                     "type": "string"
                   },
                   "name": {
-                    "maxLength": 100,
+                    "description": "A short identifier, e.g. flsdk: letters, digits, dots, dashes and underscores.",
+                    "maxLength": 64,
+                    "type": "string"
+                  },
+                  "platform": {
+                    "description": "Missing means macos. windows is for fl_studio only, and its answers always echo platform windows: discard an answer to a windows request that does not.",
+                    "enum": [
+                      "macos",
+                      "windows"
+                    ],
                     "type": "string"
                   },
                   "version": {
@@ -14755,7 +15161,7 @@
     },
     "/daw/sdk-releases/{release_id}/publish": {
       "post": {
-        "description": "Authorization: Bearer <DAW_SDK_RELEASE_TOKEN>. Body {rolloutPercent?: 0..100} (default 0: Freestyle developer accounts only). Every upload must exist with its declared size (409 upload_missing / size_mismatch). Marks the SDK jobs of its engines published.",
+        "description": "Authorization: Bearer <DAW_SDK_RELEASE_TOKEN>. Body {rolloutPercent?: 0..100} (default 0: Freestyle developer accounts only). Every upload must exist with its declared size (409 upload_missing / size_mismatch). Marks the SDK jobs of its engines published. A Windows release takes rolloutPercent 0 only until Windows SDKs are Authenticode-signed (409 windows_rollout_closed).",
         "operationId": "publishDawSdkRelease",
         "parameters": [
           {
@@ -14804,7 +15210,7 @@
             "description": "not_found"
           },
           "409": {
-            "description": "upload_missing / size_mismatch / revoked"
+            "description": "upload_missing / size_mismatch / revoked / windows_rollout_closed"
           },
           "429": {
             "description": "rate_limited: failed tokens."
@@ -14946,7 +15352,7 @@
             "description": "not_found"
           },
           "409": {
-            "description": "not_published"
+            "description": "not_published / windows_rollout_closed"
           },
           "429": {
             "description": "rate_limited: failed tokens."
@@ -14966,7 +15372,7 @@
     },
     "/daw/sdks/resolve": {
       "get": {
-        "description": "Names one DAW build by its engine SHA-256 (FL Studio: FLEngine_x64.dylib; Logic Pro: the main executable). status verified/equivalent: sdk, files (the runtime files plus profile.json, each with a 5-minute URL, sha256 and size: check both and the codesign requirement in signature before use), expiresAt. unknown, and every other answer with a buildReport: report the build (buildReport.endpoint). pending: an SDK is being prepared or rolled out; ask again in 60 s. A pending answer may carry calibration: the server cannot test this FL Studio build itself and asks this reporter's Mac to (show consentText, then getDawSdkCalibration). unsupported: reason; reason too_old means the FL Studio is below minimumVersion (show message: update FL Studio). client: this app's name, version and build (Freestyle Lite 0.4.56 (164)); a release may require a minimum Freestyle version (sdk.minClient): an older or unnamed client gets the newest release it may load, or unsupported client_too_old with minClient when there is none. A build the runner closed as already_supported (an equivalent build: the SDK runtime admits it by fingerprint) gets status equivalent with the files of the newest release driving the build it is equivalent to (equivalentTo: that build's appVersion, build and engine; profile.json is that build's); unsupported already_supported only when no such release is live. disable, in every answer, lists the revoked SDK versions of this DAW and those revoked for this engine: delete them and stop injecting them. Each hand-out is logged.",
+        "description": "Names one DAW build by its engine SHA-256 (FL Studio: FLEngine_x64.dylib; Logic Pro: the main executable). status verified/equivalent: sdk, files (the runtime files plus profile.json, each with a 5-minute URL, sha256 and size: check both and the codesign requirement in signature before use), expiresAt. unknown, and every other answer with a buildReport: report the build (buildReport.endpoint). pending: an SDK is being prepared or rolled out; ask again in 60 s. A pending answer may carry calibration: the server cannot test this FL Studio build itself and asks this reporter's Mac to (show consentText, then getDawSdkCalibration). unsupported: reason; reason too_old means the FL Studio is below minimumVersion (show message: update FL Studio). client: this app's name, version and build (Freestyle Lite 0.4.56 (164)); a release may require a minimum Freestyle version (sdk.minClient): an older or unnamed client gets the newest release it may load, or unsupported client_too_old with minClient when there is none. A build the runner closed as already_supported (an equivalent build: the SDK runtime admits it by fingerprint) gets status equivalent with the files of the newest release driving the build it is equivalent to (equivalentTo: that build's appVersion, build and engine; profile.json is that build's); unsupported already_supported only when no such release is live. disable, in every answer, lists the revoked SDK versions of this DAW and those revoked for this engine: delete them and stop injecting them. Each hand-out is logged. platform windows (engineSha256 of FLEngine_x64.dll) is answered from Windows releases only, never with another build's files: an unknown build is unknown or pending. Its profile.json and manifest.json carry ed25519, its signature is kind authenticode.",
         "operationId": "resolveDawSdk",
         "parameters": [
           {
@@ -15041,6 +15447,39 @@
             "required": false,
             "schema": {
               "maxLength": 200,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Missing means macos. windows is for fl_studio only, and its answers always echo platform windows: discard an answer to a windows request that does not.",
+            "in": "query",
+            "name": "platform",
+            "required": false,
+            "schema": {
+              "enum": [
+                "macos",
+                "windows"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Windows: its version, e.g. 10.0.26200 (instead of macos).",
+            "in": "query",
+            "name": "os",
+            "required": false,
+            "schema": {
+              "maxLength": 32,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Windows: the file version of FL64.exe, e.g. 26.2.3.5893.",
+            "in": "query",
+            "name": "fileVersion",
+            "required": false,
+            "schema": {
+              "maxLength": 64,
               "type": "string"
             }
           }
@@ -15372,7 +15811,7 @@
     },
     "/desktop/releases": {
       "post": {
-        "description": "Authorization: Bearer <DESKTOP_RELEASE_TOKEN>. Body {channel, version, build, length, edSignature (Sparkle sign_update), minimumSystemVersion?, notes?, minimumBuild? (default build: forced), minimumVersion?, installer? {length, sha256}}. Answers a 15-minute create-only PUT URL for the notarized zip, and with installer (a signed disk image for people who install by hand) a second one, installerUpload; send each with its headers, then publishDesktopRelease. Calling it again before publishing starts over with new URLs for both.",
+        "description": "Authorization: Bearer <DESKTOP_RELEASE_TOKEN>. Body {channel, version, build, length, edSignature (Sparkle sign_update), minimumSystemVersion?, notes?, minimumBuild? (default build: forced), minimumVersion?, installer? {length, sha256}}. Answers a 15-minute create-only PUT URL for the notarized zip, and with installer (a signed disk image for people who install by hand) a second one, installerUpload; send each with its headers, then publishDesktopRelease. Calling it again before publishing starts over with new URLs for both. platform windows: files instead of length, edSignature and installer: releases.win.json, releases.win.json.sig, <id>-<version>-full.nupkg, <id>-win-Setup.exe, optionally <id>-<version>-delta.nupkg (packages and Setup.exe at most 400 MiB each); version is three numbers and above the published one; answers uploads, one 60-minute create-only PUT URL per file. channel stable is closed until Windows releases are Authenticode-signed (409 windows_stable_closed).",
         "operationId": "createDesktopRelease",
         "parameters": [],
         "requestBody": {
@@ -15394,6 +15833,32 @@
                   "edSignature": {
                     "maxLength": 128,
                     "type": "string"
+                  },
+                  "files": {
+                    "description": "windows: required. macos: length and edSignature are.",
+                    "items": {
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "sha256": {
+                          "pattern": "^[0-9a-fA-F]{64}$",
+                          "type": "string"
+                        },
+                        "size": {
+                          "minimum": 1,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "sha256",
+                        "size"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 16,
+                    "type": "array"
                   },
                   "installer": {
                     "properties": {
@@ -15432,6 +15897,14 @@
                     "maxLength": 20000,
                     "type": "string"
                   },
+                  "platform": {
+                    "description": "Missing means macos. The answers to a windows request always echo platform windows: discard one that does not. Builds and versions count per platform.",
+                    "enum": [
+                      "macos",
+                      "windows"
+                    ],
+                    "type": "string"
+                  },
                   "version": {
                     "maxLength": 32,
                     "type": "string"
@@ -15440,9 +15913,7 @@
                 "required": [
                   "channel",
                   "version",
-                  "build",
-                  "length",
-                  "edSignature"
+                  "build"
                 ],
                 "type": "object"
               }
@@ -15462,17 +15933,30 @@
                     "installerUpload": {
                       "type": "object"
                     },
+                    "platform": {
+                      "description": "In every answer about Windows, else absent.",
+                      "enum": [
+                        "windows"
+                      ],
+                      "type": "string"
+                    },
                     "state": {
                       "type": "string"
                     },
                     "upload": {
                       "type": "object"
+                    },
+                    "uploads": {
+                      "description": "windows, instead of upload: {name, url, method, headers, expiresAt} per file.",
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": [
                     "id",
-                    "state",
-                    "upload"
+                    "state"
                   ],
                   "type": "object"
                 }
@@ -15484,7 +15968,7 @@
             "description": "unauthorized: missing or wrong release token."
           },
           "409": {
-            "description": "conflict: build not above the published one, or already published."
+            "description": "conflict: build (windows: or version) not above the published one, or already published. windows_stable_closed."
           },
           "429": {
             "description": "rate_limited: too many failed tokens."
@@ -15504,7 +15988,7 @@
     },
     "/desktop/releases/check": {
       "get": {
-        "description": "Public. updateRequired when build < minimumBuild (block until updated), updateAvailable when build < latestBuild (install on next quit). Builds are CFBundleVersion integers. With no release, the latest/minimum fields are null and both flags false.",
+        "description": "Public. updateRequired when build < minimumBuild (block until updated), updateAvailable when build < latestBuild (install on next quit). Builds are CFBundleVersion integers. With no release, the latest/minimum fields are null and both flags false. platform windows asks for the Windows releases.",
         "operationId": "checkDesktopRelease",
         "parameters": [
           {
@@ -15546,6 +16030,19 @@
               "maxLength": 16,
               "type": "string"
             }
+          },
+          {
+            "description": "Missing means macos. The answers to a windows request always echo platform windows: discard one that does not. Builds and versions count per platform.",
+            "in": "query",
+            "name": "platform",
+            "required": false,
+            "schema": {
+              "enum": [
+                "macos",
+                "windows"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -15570,7 +16067,7 @@
     },
     "/desktop/releases/{release_id}/publish": {
       "post": {
-        "description": "Checks that the uploaded zip, and the disk image when one was announced, have their declared length, then serves the zip in the appcast and the check, and the image at /api/desktop/download/<channel>/latest.",
+        "description": "Checks that the uploaded zip, and the disk image when one was announced, have their declared length, then serves the zip in the appcast and the check, and the image at /api/desktop/download/<channel>/latest. Windows: also that releases.win.json is the declared bytes, offers this version's full package and names only packages of this or a published release with their SHA256 and Size (409 invalid_feed). Then the files are at /api/desktop/windows/<channel>/<name>: the feed and its .sig byte for byte, both switched in this moment; packages (names without regard to case) and Setup.exe as a 302 to a 10-minute storage URL. The body may name the platform: 404 when the release is of the other one.",
         "operationId": "publishDesktopRelease",
         "parameters": [
           {
@@ -15602,7 +16099,7 @@
             "description": "not_found"
           },
           "409": {
-            "description": "upload_missing / size_mismatch / conflict"
+            "description": "upload_missing / size_mismatch / conflict; windows: also sha256_mismatch / invalid_feed / windows_stable_closed"
           },
           "429": {
             "description": "rate_limited: too many failed tokens."
@@ -15622,7 +16119,7 @@
     },
     "/desktop/releases/{release_id}/yank": {
       "post": {
-        "description": "The appcast and the check fall back to the newest remaining release.",
+        "description": "The appcast and the check fall back to the newest remaining release. Windows: so do the feed and its .sig, together (404 when none is left), and the release's packages are gone. The body may name the platform: 404 when the release is of the other one.",
         "operationId": "yankDesktopRelease",
         "parameters": [
           {
@@ -16166,7 +16663,7 @@
     },
     "/instruments/catalog": {
       "get": {
-        "description": "Every instrument generator by catalog id, with its engine segment, captured patch catalog (LABS, Omnisphere, Splice INSTRUMENT, Xpand!2) and whether createInstrumentLane accepts it. With project_id (editor), availability is checked on that project's engine host. Enterprise organization members only see free instruments (free=true).",
+        "description": "Every instrument generator by catalog id, with its engine segment, captured patch catalog (LABS, Omnisphere, Splice INSTRUMENT, Xpand!2) and whether createInstrumentLane accepts it. With project_id (editor), availability is checked on that project's engine host: offer only installed=true, anything else answers 409 plugin_not_installed_on_host. Enterprise organization members only see free instruments (free=true).",
         "operationId": "listInstrumentCatalog",
         "parameters": [
           {
@@ -20667,6 +21164,283 @@
         "x-freestyle-scope": "daw:write"
       }
     },
+    "/projects/{project_id}/buses/{bus_id}/eq": {
+      "get": {
+        "description": "Every EQ on the bus's chain as typed bands (band, enabled, type, type_index, frequency_hz, gain_db, q): inserts are its native EQs (add one with addBusPlugin plugin_id native-eq), racks are native Effects racks' EQ stage. bus_id 'master' is the master insert chain. A bus has no EQ of its own, so both are empty on a bus without them. Write with setBusEqBand and the item's pluginIndex / instanceId. Read from the live engine; without a live session from the saved chain (live=false, pluginIndex null). Band types: bell, proportional_q, vintage_bell, band_shelf, low_shelf, resonant_low_shelf, vintage_low_shelf, high_shelf, resonant_high_shelf, vintage_high_shelf, low_pass, resonant_low_pass, high_pass, resonant_high_pass, baxandall_bass, baxandall_treble.",
+        "operationId": "getBusEq",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "bus_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional take/clip/lane that scopes the live engine session (defaults to the project's first take).",
+            "in": "query",
+            "name": "track_id",
+            "required": false,
+            "schema": {
+              "description": "Optional take/clip/lane that scopes the live engine session (defaults to the project's first take).",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusEq"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "428": {
+            "$ref": "#/components/responses/PreconditionRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/EngineError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "oauth2": [
+              "daw:read"
+            ]
+          },
+          {
+            "studioSession": []
+          }
+        ],
+        "summary": "Read the EQ bands on a bus (master included)",
+        "tags": [
+          "native_eq"
+        ],
+        "x-freestyle-mcp-equivalent": "execute_pro_action(get_bus_eq)",
+        "x-freestyle-rate": "interactive",
+        "x-freestyle-role": "viewer",
+        "x-freestyle-scope": "daw:read"
+      }
+    },
+    "/projects/{project_id}/buses/{bus_id}/eq/bands/{band}": {
+      "post": {
+        "description": "Write one band (0-7) of a native EQ (native-eq) or Effects rack (native-effects) on the bus's chain, in the same typed units as setLaneEqBand. plugin_index is its slot (getBusEq / listBusPlugins); expected_plugin_instance_id pins it: when another plug-in is in the slot, 409 plugin_instance_mismatch and nothing is written. persist=false writes the engine only (a drag tick); send the final value with true. The engine saves the curve on every bus. Band types: bell, proportional_q, vintage_bell, band_shelf, low_shelf, resonant_low_shelf, vintage_low_shelf, high_shelf, resonant_high_shelf, vintage_high_shelf, low_pass, resonant_low_pass, high_pass, resonant_high_pass, baxandall_bass, baxandall_treble. Out-of-range values are 400 invalid_argument.",
+        "operationId": "setBusEqBand",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "bus_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "band",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the stored response is replayed for 24 h.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 8,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "expected_plugin_instance_id": {
+                    "maxLength": 128,
+                    "type": "string"
+                  },
+                  "frequency_hz": {
+                    "maximum": 20000.0,
+                    "minimum": 20.0,
+                    "type": "number"
+                  },
+                  "gain_db": {
+                    "maximum": 18.0,
+                    "minimum": -18.0,
+                    "type": "number"
+                  },
+                  "persist": {
+                    "default": true,
+                    "description": "false = engine only (a drag tick); send the final value with true.",
+                    "type": "boolean"
+                  },
+                  "plugin_index": {
+                    "description": "The EQ's slot from getBusEq or listBusPlugins.",
+                    "maximum": 64,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "q": {
+                    "maximum": 18.0,
+                    "minimum": 0.1,
+                    "type": "number"
+                  },
+                  "track_id": {
+                    "description": "Optional take/clip/lane that scopes the live engine session (defaults to the project's first take).",
+                    "maxLength": 64,
+                    "type": "string"
+                  },
+                  "type": {
+                    "default": "bell",
+                    "enum": [
+                      "bell",
+                      "proportional_q",
+                      "vintage_bell",
+                      "band_shelf",
+                      "low_shelf",
+                      "resonant_low_shelf",
+                      "vintage_low_shelf",
+                      "high_shelf",
+                      "resonant_high_shelf",
+                      "vintage_high_shelf",
+                      "low_pass",
+                      "resonant_low_pass",
+                      "high_pass",
+                      "resonant_high_pass",
+                      "baxandall_bass",
+                      "baxandall_treble"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "enabled",
+                  "frequency_hz",
+                  "gain_db",
+                  "q",
+                  "plugin_index"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EngineActionResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "428": {
+            "$ref": "#/components/responses/PreconditionRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/EngineError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "oauth2": [
+              "daw:write"
+            ]
+          },
+          {
+            "studioSession": []
+          }
+        ],
+        "summary": "Set one EQ band on a bus (master included)",
+        "tags": [
+          "native_eq"
+        ],
+        "x-freestyle-confirmation": "none",
+        "x-freestyle-mcp-equivalent": "execute_pro_action(set_bus_plugin_eq_band)",
+        "x-freestyle-rate": "interactive",
+        "x-freestyle-role": "editor",
+        "x-freestyle-scope": "daw:write"
+      }
+    },
     "/projects/{project_id}/buses/{bus_id}/gain": {
       "put": {
         "description": "Linear gain on the live engine bus; saved with the project unless persist=false.",
@@ -21189,7 +21963,7 @@
         "x-freestyle-scope": "daw:read"
       },
       "put": {
-        "description": "Upsert the persisted state of one plugin (plugin_key) on a bus chain. On bus_id 'master' the engine owns the rows (addBusPlugin saves each insert under its instance id): only an existing plugin_key can be refined (its state fields merge); an unknown key is 404 not_found.",
+        "description": "Upsert the persisted state of one plugin (plugin_key) on a bus chain. On bus_id 'master' the engine owns the rows (addBusPlugin saves each insert under its instance id): only an existing plugin_key can be refined (its state fields merge); an unknown key is 404 not_found. The values of a saved native effect (native_params, native_eq, mix) are the engine's on every bus: ones sent here are ignored; use setBusPluginParameter, setBusEqBand and setBusPluginMix.",
         "operationId": "saveBusPluginState",
         "parameters": [
           {
@@ -21320,7 +22094,7 @@
     },
     "/projects/{project_id}/buses/{bus_id}/plugins": {
       "get": {
-        "description": "The plug-ins loaded on one bus of the live session, in chain order: index, name, type_id (catalog id), instance_id, bypassed, format, hasEditor. bus_id 'master' is the master insert chain (processed on the final mix before the master fader, live and in exports); hasEditor is true for its hosted plug-ins (the bus editor routes open them). Other buses have no editor routes (hasEditor false). chainLatencySamples is the chain's reported latency; for master it is output latency the engine reports in /transport/clock producer_latency_seconds and compensates in exports. live is false when the open session has no channel for the bus. The saved chain is getBusPluginState. Host plug-in file paths are never returned.",
+        "description": "The plug-ins loaded on one bus of the live session, in chain order: index, name, type_id (catalog id), instance_id, bypassed, format, hasEditor. Native effects are listed the same way (type_id native-*, format native, hasEditor false). bus_id 'master' is the master insert chain (processed on the final mix before the master fader, live and in exports); hasEditor is true for its hosted plug-ins (the bus editor routes open them). Other buses have no editor routes (hasEditor false). chainLatencySamples is the chain's reported latency; for master it is output latency the engine reports in /transport/clock producer_latency_seconds and compensates in exports. live is false when the open session has no channel for the bus. The saved chain is getBusPluginState. Host plug-in file paths are never returned.",
         "operationId": "listBusPlugins",
         "parameters": [
           {
@@ -21373,6 +22147,10 @@
                     },
                     "masterEffectsSupported": {
                       "description": "The engine host runs the master insert chain.",
+                      "type": "boolean"
+                    },
+                    "nativeEffectsSupported": {
+                      "description": "The engine host runs Freestyle's native effects on this bus (addBusPlugin with a native-* id).",
                       "type": "boolean"
                     },
                     "plugins": {
@@ -21442,7 +22220,7 @@
         "x-freestyle-scope": "daw:read"
       },
       "post": {
-        "description": "Append (or, with position, insert) a hosted (vst3) effect, named by catalog id, to a bus chain through the Pro catalog's load_bus_plugin. bus_id 'master' is the MASTER INSERT CHAIN: it processes the final mix (every lane, bus and the beat), before the master fader / pan and the output limiter, live and in exports (/render/share); the engine saves it itself (persisted, restored on every session load, copied with the project). Native effects and instruments are not bus plug-ins. Host file paths are refused. LIMITATION: the engine has no add-by-catalog-id route for buses (lanes use /plugins/chain/add), so a bus load names the catalog's bundle on the host: the plug-in must be installed at its catalog location on the project's engine host. When the host reports it missing (or the catalog has no bundle for it) the answer is 409 plugin_not_installed_on_host; host paths are never echoed. Undo of a delete: send the delete's removed.restore.addBusPlugin body (state + state_signature, bypassed, position, instance_id). Remove one with deleteBusPlugin; list the live chain with listBusPlugins.",
+        "description": "Append (or, with position, insert) an effect, named by catalog id, to a bus chain: a Freestyle native effect (native-*) or a hosted (vst3) one. bus_id 'master' is the MASTER INSERT CHAIN: it processes the final mix (every lane, bus and the beat), before the master fader / pan and the output limiter, live and in exports (/render/share); the engine saves it itself (persisted, restored on every session load, copied with the project). Native effects are saved by the engine on EVERY bus and need an engine whose listBusPlugins answers nativeEffectsSupported true (else 409 native_bus_effects_not_supported). They take values with setBusPluginParameter (value or value_norm), EQ bands with setBusEqBand; native-reverse and native-normalize work on a track's clips and are refused on a bus, and so are instruments. A free account in its own imported project may add native effects only. Host file paths are refused. Hosted plug-ins: LIMITATION: the engine has no add-by-catalog-id route for buses (lanes use /plugins/chain/add), so a bus load names the catalog's bundle on the host: the plug-in must be installed at its catalog location on the project's engine host. When the host reports it missing (or the catalog has no bundle for it) the answer is 409 plugin_not_installed_on_host; host paths are never echoed. Undo of a delete: send the delete's removed.restore.addBusPlugin body (state + state_signature, bypassed, mix, position, instance_id). A bus holds at most 16 plug-ins and a project 64 (409 plugin_instance_limit). Remove one with deleteBusPlugin; list the live chain with listBusPlugins.",
         "operationId": "addBusPlugin",
         "parameters": [
           {
@@ -21490,6 +22268,12 @@
                     "pattern": "^[A-Za-z0-9_-]{8,64}$",
                     "type": "string"
                   },
+                  "mix": {
+                    "description": "The slot's wet/dry mix (default 1). The master inserts always run at 1.",
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
                   "plugin_id": {
                     "description": "A catalog id from GET /plugins/catalog. Host file paths are refused.",
                     "maxLength": 64,
@@ -21503,7 +22287,7 @@
                     "type": "integer"
                   },
                   "state": {
-                    "description": "Opaque saved state (base64) from a bus delete's removed.restore.state; accepted only with its state_signature.",
+                    "description": "Opaque saved state (base64) from a bus delete's removed.restore.state; a hosted plug-in's is accepted only with its state_signature. A native effect's is base64 JSON {native_params, native_eq}.",
                     "maxLength": 4194304,
                     "type": "string"
                   },
@@ -21596,7 +22380,7 @@
                           "type": "string"
                         },
                         "persisted": {
-                          "description": "Master bus: the engine saved the insert in the master chain (bus_plugin_state, restored on every session load). null for other buses, whose saved chain is written with saveBusPluginState.",
+                          "description": "The engine saved the insert (restored on every session load): the master bus, and native effects on every bus. null for a hosted plug-in on another bus, whose saved chain is written with saveBusPluginState.",
                           "type": [
                             "boolean",
                             "null"
@@ -21668,7 +22452,7 @@
     },
     "/projects/{project_id}/buses/{bus_id}/plugins/{plugin_index}": {
       "delete": {
-        "description": "Remove one plugin slot from a bus chain (DELETE is the confirmation). removed is what was taken out, read from the running plug-in just before the delete (instance id, type, bypass, slot, saved chunk with its signature); undo is the addBusPlugin request that puts it back with the same settings in the same slot. bus_id 'master' addresses the master insert chain (the engine saves the change; parameter and state edits are captured ~1.5 s after the last edit). 409 master_effects_not_supported (details.reason engine_outdated) when the project's engine predates master effects.",
+        "description": "Remove one plugin slot from a bus chain (DELETE is the confirmation). removed is what was taken out, read from the running plug-in just before the delete (instance id, type, bypass, mix, slot, saved chunk with its signature); undo is the addBusPlugin request that puts it back with the same settings in the same slot. bus_id 'master' addresses the master insert chain (the engine saves the change; parameter and state edits are captured ~1.5 s after the last edit). 409 master_effects_not_supported (details.reason engine_outdated) when the project's engine predates master effects.",
         "operationId": "deleteBusPlugin",
         "parameters": [
           {
@@ -21743,7 +22527,7 @@
                           "type": "string"
                         },
                         "persisted": {
-                          "description": "Master: the saved master chain no longer holds it.",
+                          "description": "Master, and a native effect on any bus: the saved chain no longer holds it.",
                           "type": [
                             "boolean",
                             "null"
@@ -21761,7 +22545,7 @@
                           ]
                         },
                         "undo": {
-                          "description": "The request that puts the plug-in back (same slot, instance id, bypass and settings), or null.",
+                          "description": "The request that puts the plug-in back (same slot, instance id, bypass, mix and settings), or null.",
                           "oneOf": [
                             {
                               "properties": {
@@ -23217,7 +24001,7 @@
     },
     "/projects/{project_id}/buses/{bus_id}/plugins/{plugin_index}/parameters": {
       "get": {
-        "description": "The bus counterpart of listLanePluginParameters (normalized 0..1 values, the unit setBusPluginParameter takes). Paginated; the slot summary is in plugin.",
+        "description": "The bus counterpart of listLanePluginParameters (normalized 0..1 values, the unit setBusPluginParameter takes). A native effect also reports physicalValue in its unit and takes value (writeForms); a native EQ or Effects rack carries its bands in eq. Paginated; the slot summary is in plugin.",
         "operationId": "listBusPluginParameters",
         "parameters": [
           {
@@ -23419,7 +24203,7 @@
     },
     "/projects/{project_id}/buses/{bus_id}/plugins/{plugin_index}/parameters/{parameter_index}": {
       "put": {
-        "description": "Normalized (0..1) parameter of one bus plugin slot; the engine write carries the slot's expected plugin type (wrong-slot guard). bus_id 'master' addresses the master insert chain (the engine saves the change; parameter and state edits are captured ~1.5 s after the last edit). 409 master_effects_not_supported (details.reason engine_outdated) when the project's engine predates master effects.",
+        "description": "One parameter of a bus plugin slot, as value_norm (0..1) OR value (physical units: dB, Hz, ms, ...; native effects only). Send exactly one; listBusPluginParameters says which forms a parameter accepts (writeForms) and its range. The engine write is pinned to the slot's plug-in (wrong-slot guard). A native EQ has no flat parameters: setBusEqBand. bus_id 'master' addresses the master insert chain (the engine saves the change; parameter and state edits are captured ~1.5 s after the last edit). 409 master_effects_not_supported (details.reason engine_outdated) when the project's engine predates master effects.",
         "operationId": "setBusPluginParameter",
         "parameters": [
           {
@@ -23482,15 +24266,16 @@
                     "maxLength": 64,
                     "type": "string"
                   },
+                  "value": {
+                    "description": "Physical value (native effects).",
+                    "type": "number"
+                  },
                   "value_norm": {
                     "maximum": 1,
                     "minimum": 0,
                     "type": "number"
                   }
                 },
-                "required": [
-                  "value_norm"
-                ],
                 "type": "object"
               }
             }
@@ -28663,6 +29448,148 @@
         "x-freestyle-scope": "daw:write"
       }
     },
+    "/projects/{project_id}/engine/actions/add_bus_native_effect": {
+      "post": {
+        "description": "Add a Freestyle native effect (type_id native-*) to a bus chain (bus_id='master' for the master inserts); the engine saves it. Optional instance_id, state_base64 (base64 JSON {native_params, native_eq}), bypassed, position, mix (0..1). The reply carries plugin_index, instance_id and the effect's values.",
+        "operationId": "engine_add_bus_native_effect",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional take/clip/lane that scopes the live session (defaults to the project's first take).",
+            "in": "query",
+            "name": "scope_track_id",
+            "required": false,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the stored response is replayed for 24 h.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 8,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "bus_id": {
+                    "type": "string",
+                    "x-inferred": true
+                  },
+                  "bypassed": {
+                    "type": "boolean",
+                    "x-inferred": true
+                  },
+                  "instance_id": {
+                    "type": "string",
+                    "x-inferred": true
+                  },
+                  "mix": {
+                    "type": "number",
+                    "x-inferred": true
+                  },
+                  "position": {
+                    "x-inferred": true
+                  },
+                  "state_base64": {
+                    "x-inferred": true
+                  },
+                  "type_id": {
+                    "type": "string",
+                    "x-inferred": true
+                  }
+                },
+                "required": [
+                  "bus_id",
+                  "type_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EngineActionResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "428": {
+            "$ref": "#/components/responses/PreconditionRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/EngineError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "oauth2": [
+              "daw:write"
+            ]
+          },
+          {
+            "studioSession": []
+          }
+        ],
+        "summary": "add_bus_native_effect (plugins, reversible)",
+        "tags": [
+          "engine"
+        ],
+        "x-freestyle-confirmation": "none",
+        "x-freestyle-mcp-equivalent": "execute_pro_action(add_bus_native_effect)",
+        "x-freestyle-rate": "interactive",
+        "x-freestyle-role": "editor",
+        "x-freestyle-scope": "daw:write"
+      }
+    },
     "/projects/{project_id}/engine/actions/add_drum_hits": {
       "post": {
         "description": "Library sound (sound_query/sound_id) on beats=[4] or steps, looped on the song grid from the drop to the end, or start/end_measure, start/end_sec, ranges=[{start_sec,end_sec}]. bars, velocity, name optional.",
@@ -31952,7 +32879,7 @@
     },
     "/projects/{project_id}/engine/actions/delete_bus_plugin": {
       "post": {
-        "description": "Remove a plugin from a bus chain (bus_id='master' for the master inserts). The reply's removed {instance_id, type, bypassed, chain_position, state_base64} re-adds it with load_bus_plugin (undo).",
+        "description": "Remove a plugin from a bus chain (bus_id='master' for the master inserts). The reply's removed {instance_id, type, bypassed, mix, chain_position, state_base64} re-adds it with load_bus_plugin (undo).",
         "operationId": "engine_delete_bus_plugin",
         "parameters": [
           {
@@ -33234,6 +34161,108 @@
         "x-freestyle-rate": "ai",
         "x-freestyle-role": "editor",
         "x-freestyle-scope": "daw:write"
+      }
+    },
+    "/projects/{project_id}/engine/actions/get_bus_eq": {
+      "post": {
+        "description": "Read the EQ bands of every native EQ and Effects rack on a bus (bus_id='master' for the master inserts).",
+        "operationId": "engine_get_bus_eq",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional take/clip/lane that scopes the live session (defaults to the project's first take).",
+            "in": "query",
+            "name": "scope_track_id",
+            "required": false,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "bus_id": {
+                    "type": "string",
+                    "x-inferred": true
+                  }
+                },
+                "required": [
+                  "bus_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EngineActionResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "428": {
+            "$ref": "#/components/responses/PreconditionRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/EngineError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "oauth2": [
+              "daw:read"
+            ]
+          },
+          {
+            "studioSession": []
+          }
+        ],
+        "summary": "get_bus_eq (plugins, read)",
+        "tags": [
+          "engine"
+        ],
+        "x-freestyle-mcp-equivalent": "execute_pro_action(get_bus_eq)",
+        "x-freestyle-rate": "interactive",
+        "x-freestyle-read-only": true,
+        "x-freestyle-role": "viewer",
+        "x-freestyle-scope": "daw:read"
       }
     },
     "/projects/{project_id}/engine/actions/get_bus_plugin_live_state": {
@@ -36657,7 +37686,7 @@
     },
     "/projects/{project_id}/engine/actions/load_bus_plugin": {
       "post": {
-        "description": "Add a plugin to a bus chain. bus_id='master' is the master insert chain (processed on the final mix, live and in exports, before the master fader; saved automatically). Optional type_id (catalog id), instance_id, state_base64 / bypassed / position (restore a removed insert in place). The reply carries plugin_index and instance_id.",
+        "description": "Add a plugin to a bus chain. bus_id='master' is the master insert chain (processed on the final mix, live and in exports, before the master fader; saved automatically). Optional type_id (catalog id), instance_id, state_base64 / bypassed / position / mix (restore a removed insert in place). The reply carries plugin_index and instance_id.",
         "operationId": "engine_load_bus_plugin",
         "parameters": [
           {
@@ -36720,6 +37749,10 @@
                   },
                   "instance_id": {
                     "type": "string",
+                    "x-inferred": true
+                  },
+                  "mix": {
+                    "type": "number",
                     "x-inferred": true
                   },
                   "path": {
@@ -41822,6 +42855,143 @@
         "x-freestyle-scope": "daw:write"
       }
     },
+    "/projects/{project_id}/engine/actions/set_bus_native_params": {
+      "post": {
+        "description": "Set a native effect's parameters on a bus by name in physical units: params {gain_db: -6}. instance_id pins the slot (409 when another effect is there); persist=false for a drag tick.",
+        "operationId": "engine_set_bus_native_params",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional take/clip/lane that scopes the live session (defaults to the project's first take).",
+            "in": "query",
+            "name": "scope_track_id",
+            "required": false,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the stored response is replayed for 24 h.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 8,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "bus_id": {
+                    "type": "string",
+                    "x-inferred": true
+                  },
+                  "instance_id": {
+                    "type": "string",
+                    "x-inferred": true
+                  },
+                  "params": {
+                    "type": "object",
+                    "x-inferred": true
+                  },
+                  "persist": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "plugin_index": {
+                    "type": "integer",
+                    "x-inferred": true
+                  }
+                },
+                "required": [
+                  "bus_id",
+                  "plugin_index",
+                  "params"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EngineActionResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "428": {
+            "$ref": "#/components/responses/PreconditionRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/EngineError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "oauth2": [
+              "daw:write"
+            ]
+          },
+          {
+            "studioSession": []
+          }
+        ],
+        "summary": "set_bus_native_params (plugins, reversible)",
+        "tags": [
+          "engine"
+        ],
+        "x-freestyle-confirmation": "none",
+        "x-freestyle-mcp-equivalent": "execute_pro_action(set_bus_native_params)",
+        "x-freestyle-rate": "interactive",
+        "x-freestyle-role": "editor",
+        "x-freestyle-scope": "daw:write"
+      }
+    },
     "/projects/{project_id}/engine/actions/set_bus_pan": {
       "post": {
         "description": "Pan a mixer bus output: pan -1 = hard left, 0 = center, 1 = hard right (equal-power balance after the bus fader). bus_id=master pans the project's master output (after the master fader, before the limiter). Live session state: re-centered when the project is reopened.",
@@ -42072,6 +43242,163 @@
         ],
         "x-freestyle-confirmation": "none",
         "x-freestyle-mcp-equivalent": "execute_pro_action(set_bus_plugin_bypassed)",
+        "x-freestyle-rate": "interactive",
+        "x-freestyle-role": "editor",
+        "x-freestyle-scope": "daw:write"
+      }
+    },
+    "/projects/{project_id}/engine/actions/set_bus_plugin_eq_band": {
+      "post": {
+        "description": "Set one band (0-7) of a native EQ on a bus: enabled, frequency (Hz), gain_db, q, type. expected_plugin_instance_id pins the slot; persist=false for a drag tick.",
+        "operationId": "engine_set_bus_plugin_eq_band",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional take/clip/lane that scopes the live session (defaults to the project's first take).",
+            "in": "query",
+            "name": "scope_track_id",
+            "required": false,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the stored response is replayed for 24 h.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 8,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "band": {
+                    "x-inferred": true
+                  },
+                  "bus_id": {
+                    "type": "string",
+                    "x-inferred": true
+                  },
+                  "enabled": {
+                    "type": "boolean",
+                    "x-inferred": true
+                  },
+                  "expected_plugin_instance_id": {
+                    "type": "string",
+                    "x-inferred": true
+                  },
+                  "frequency": {
+                    "x-inferred": true
+                  },
+                  "gain_db": {
+                    "type": "number",
+                    "x-inferred": true
+                  },
+                  "persist": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "plugin_index": {
+                    "type": "integer",
+                    "x-inferred": true
+                  },
+                  "q": {
+                    "x-inferred": true
+                  },
+                  "type": {
+                    "x-inferred": true
+                  }
+                },
+                "required": [
+                  "bus_id",
+                  "plugin_index",
+                  "band",
+                  "enabled",
+                  "frequency",
+                  "gain_db",
+                  "q"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EngineActionResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "428": {
+            "$ref": "#/components/responses/PreconditionRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/EngineError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "oauth2": [
+              "daw:write"
+            ]
+          },
+          {
+            "studioSession": []
+          }
+        ],
+        "summary": "set_bus_plugin_eq_band (plugins, reversible)",
+        "tags": [
+          "engine"
+        ],
+        "x-freestyle-confirmation": "none",
+        "x-freestyle-mcp-equivalent": "execute_pro_action(set_bus_plugin_eq_band)",
         "x-freestyle-rate": "interactive",
         "x-freestyle-role": "editor",
         "x-freestyle-scope": "daw:write"
@@ -73007,7 +74334,7 @@
       "name": "daw_sdks"
     },
     {
-      "description": "Desktop. Freestyle for Mac releases: the forced-update check (public) and the release pipeline (desktop CI with a deploy token).",
+      "description": "Desktop. Freestyle for Mac and Windows releases: the forced-update check (public) and the release pipeline (desktop CI with a deploy token).",
       "name": "desktop"
     },
     {
@@ -73067,7 +74394,7 @@
       "name": "mixer"
     },
     {
-      "description": "Native EQ. Typed band reads and writes of a lane's EQ (the lane EQ stage and native EQ plug-ins on its chain) and a pattern placement's EQ.",
+      "description": "Native EQ. Typed band reads and writes of a lane's EQ (the lane EQ stage and native EQ plug-ins on its chain), of the native EQs on a bus or the master, and a pattern placement's EQ.",
       "name": "native_eq"
     },
     {
