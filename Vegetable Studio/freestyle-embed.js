@@ -57,9 +57,23 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
    if(wanted===projectId&&engine.projectId===projectId)onLoaded();
    return engine.project;
   })();
-  loading=run;run.catch(error=>{if(wanted===projectId&&error?.name!=='AbortError')onError(error);}).finally(()=>{if(loading===run)loading=null;});
+  loading=run;run.catch(error=>{if(wanted===projectId&&error?.name!=='AbortError')onError(error);}).finally(()=>{if(loading===run)loading=null;fillFromHost();});
   return run;
  }
+ // Freestyle gives a new project its first sounds a moment after opening it. Opened before that, it is empty here:
+ // load it again when the host reports tracks. Once per track count, and never over a running engine.
+ let filled='';
+ const hostTracks=project=>(project?.tracks||[]).filter(track=>track&&!track.deleted).length;
+ const isEmpty=()=>engine.projectId===wanted&&engine.ready&&!!engine.project&&!engine.project.channels?.length&&!engine.project.clips?.length;
+ function fillEmpty(project){
+  const id=String(project?.id||''),count=hostTracks(project),key=`${id}:${count}`;
+  if(!active||!id||id!==wanted||!count||filled===key||loading||engine.loading||!isEmpty())return false;
+  if(engine.playing||engine.previewing||engine.playAttempt||engine.applying||engine.recorder?.recording||engine.recordingContext)return false;
+  filled=key;log('embedded-fill-empty',{tracks:count});
+  Promise.resolve(engine.load(id,'')).then(()=>{if(wanted===id&&engine.projectId===id)onLoaded();}).catch(error=>{if(wanted===id&&error?.name!=='AbortError')onError(error);});
+  return true;
+ }
+ const fillFromHost=()=>{try{fillEmpty(host.getProject?.());}catch{}};
  function deactivate(){
   const was=active;active=false;if(root)root.dataset.vegetableActive='false';
   // continuousTransport: the next view picks up the rolling engine where it is, so a hidden view
@@ -79,6 +93,7 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
   if(hostProject!==wanted||hostProject&&engine.projectId!==hostProject&&!engine.loading){load(hostProject);return;}
   if(session.project&&!session.closed&&session.tickingDeferred){session.tickingDeferred=false;startTicking();}
   if(!engine.ready||engine.loading){repaint();return;}
+  fillFromHost();
   // Peer health: reconnect a peer that dropped while hidden; otherwise just resample its stats.
   const monitor=engine.monitor,peer=monitor.peer;
   if(!peer||peer.connectionState!=='connected'||monitor.control?.readyState!=='open')engine.prewarmMonitor?.();
@@ -97,7 +112,7 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
  const view=id=>String(id||'default')===VIEW_ID?activate():deactivate();
  const unsubscribe=[
   host.on('project',next=>{const id=String(next?.id||'');if(id!==wanted)load(id);}),
-  host.on('project-updated',project=>{if(!active)dirty=true;else onProjectUpdated(project);}),
+  host.on('project-updated',project=>{if(!active)dirty=true;else if(!fillEmpty(project))onProjectUpdated(project);}),
   host.on('view',view),
  ];
  let initial='default';try{initial=host.getActiveView();}catch{}
