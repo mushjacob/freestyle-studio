@@ -13,7 +13,9 @@
 import {freestyleHost,hostFetch,VIEW_ID} from './freestyle-host-transport.js';
 
 const noop=()=>{};
-export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=noop,onLoaded=noop,onProjectUpdated=noop,onStatus=noop,onError=noop,repaint=noop,log=noop}={}){
+/** How long to wait before each read of a new project whose first tracks are still being saved. */
+const FOLLOW_MS=Object.freeze([800,1000,1200,1500,2000,3000,5000,8000]);
+export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=noop,onLoaded=noop,onProjectUpdated=noop,onStatus=noop,onError=noop,repaint=noop,log=noop,followMs=FOLLOW_MS}={}){
  const host=freestyleHost();
  if(!host){onStatus({hint:'Open Vegetable Studio from Freestyle Studio (View menu).',status:'Not inside Freestyle',session:'FREESTYLE STUDIO ONLY'});return null;}
  const session=engine.session,root=globalThis.document?.documentElement;
@@ -57,7 +59,7 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
    if(wanted===projectId&&engine.projectId===projectId)onLoaded();
    return engine.project;
   })();
-  loading=run;run.catch(error=>{if(wanted===projectId&&error?.name!=='AbortError')onError(error);}).finally(()=>{if(loading===run)loading=null;fillFromHost();});
+  loading=run;run.catch(error=>{if(wanted===projectId&&error?.name!=='AbortError')onError(error);}).finally(()=>{if(loading===run)loading=null;fillFromHost();followNew();});
   return run;
  }
  // Freestyle gives a new project its first sounds a moment after opening it. Opened before that, it is empty here:
@@ -74,8 +76,23 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
   return true;
  }
  const fillFromHost=()=>{try{fillEmpty(host.getProject?.());}catch{}};
+ // The first tracks and the pattern on the playlist are saved a moment after the sounds. A project opened before that reads
+ // them as soon as they are there. It is not loaded again, so it can be used the whole time.
+ let follow=null;
+ const busyNow=()=>!!(engine.loading||engine.playing||engine.previewing||engine.playAttempt||engine.applying||engine.interacting||engine.pending||engine.inFlight||engine.recorder?.recording||engine.recordingContext);
+ const complete=()=>!!session.trackId&&!!(engine.project?.clips?.length||engine.project?.audioClips?.length);
+ const followed=()=>!!follow&&active&&follow.id===wanted&&engine.projectId===wanted&&!complete();
+ function stopFollow(){if(follow)clearTimeout(follow.timer);follow=null;}
+ function armFollow(){clearTimeout(follow.timer);if(follow.tries>=followMs.length)return stopFollow();follow.timer=setTimeout(readFollow,followMs[follow.tries++]);}
+ async function readFollow(){
+  if(!followed())return stopFollow();if(follow.reading)return;const mine=follow;clearTimeout(mine.timer);
+  if(engine.ready&&!busyNow()){mine.reading=true;try{await(session.backgroundRefresh?session.backgroundRefresh():engine.refresh());}catch(error){log('embedded-follow-failed',{message:String(error?.message||error).slice(0,160)});}mine.reading=false;}
+  if(follow!==mine)return;if(followed())return armFollow();
+  if(complete()){log('embedded-followed',{tries:mine.tries});repaint();}stopFollow();
+ }
+ function followNew(){if(!active||!wanted||engine.projectId!==wanted||!engine.ready||session.trackId&&engine.project?.channels?.length)return;stopFollow();follow={id:wanted,tries:0,timer:null,reading:false};armFollow();}
  function deactivate(){
-  const was=active;active=false;if(root)root.dataset.vegetableActive='false';
+  const was=active;active=false;stopFollow();if(root)root.dataset.vegetableActive='false';
   // continuousTransport: the next view picks up the rolling engine where it is, so a hidden view
   // leaves playback alone. A take is still finished here (its recorder lives in this document).
   const keepRolling=(()=>{try{return host.capabilities?.continuousTransport===true;}catch{return false;}})();
@@ -93,7 +110,7 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
   if(hostProject!==wanted||hostProject&&engine.projectId!==hostProject&&!engine.loading){load(hostProject);return;}
   if(session.project&&!session.closed&&session.tickingDeferred){session.tickingDeferred=false;startTicking();}
   if(!engine.ready||engine.loading){repaint();return;}
-  fillFromHost();
+  fillFromHost();followNew();
   // Peer health: reconnect a peer that dropped while hidden; otherwise just resample its stats.
   const monitor=engine.monitor,peer=monitor.peer;
   if(!peer||peer.connectionState!=='connected'||monitor.control?.readyState!=='open')engine.prewarmMonitor?.();
@@ -112,7 +129,7 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
  const view=id=>String(id||'default')===VIEW_ID?activate():deactivate();
  const unsubscribe=[
   host.on('project',next=>{const id=String(next?.id||'');if(id!==wanted)load(id);}),
-  host.on('project-updated',project=>{if(!active)dirty=true;else if(!fillEmpty(project))onProjectUpdated(project);}),
+  host.on('project-updated',project=>{if(!active)dirty=true;else if(!fillEmpty(project)){onProjectUpdated(project);if(follow&&String(project?.id||'')===follow.id)readFollow();}}),
   host.on('view',view),
  ];
  let initial='default';try{initial=host.getActiveView();}catch{}

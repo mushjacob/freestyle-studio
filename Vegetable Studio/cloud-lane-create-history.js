@@ -2,7 +2,8 @@
 import {assertCompleteCanonicalData} from './cloud-session.js';
 const clone=structuredClone,record=v=>!!v&&typeof v==='object'&&!Array.isArray(v),id=v=>typeof v==='string'&&v.length>0&&v.length<=64&&!/[\u0000-\u0020\u007f]/.test(v);
 const collections=['lanes','clips','patterns','placements'],ignored=new Set(['_studioApi','timelineRevision','updatedAt','updated_at']);
-const stable=(v,path=[])=>Array.isArray(v)?v.map((child,index)=>stable(child,[...path,index])):record(v)?Object.fromEntries(Object.keys(v).filter(k=>!(path.length===0&&ignored.has(k)||path.length===2&&collections.includes(path[0])&&['updatedAt','updated_at'].includes(k))).sort().map(k=>[k,stable(v[k],[...path,k])])):v;
+// displayOrder: Freestyle numbers the rows again when it puts a track back. A placement that moved has another lane or start.
+const stable=(v,path=[])=>Array.isArray(v)?v.map((child,index)=>stable(child,[...path,index])):record(v)?Object.fromEntries(Object.keys(v).filter(k=>!(path.length===0&&ignored.has(k)||path.length===2&&collections.includes(path[0])&&['updatedAt','updated_at'].includes(k)||path.length===2&&path[0]==='placements'&&k==='displayOrder')).sort().map(k=>[k,stable(v[k],[...path,k])])):v;
 const same=(a,b)=>JSON.stringify(stable(a))===JSON.stringify(stable(b));
 const fail=(message,code='lane_create_history_unconfirmed')=>Object.assign(new Error(message),{code});
 function canonical(value){

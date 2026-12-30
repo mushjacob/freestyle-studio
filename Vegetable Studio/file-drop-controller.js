@@ -50,6 +50,11 @@ export class FileDropController{
   if(this.destroyed||this.operation!==operation||operation.controller.signal.aborted)throw failure('File import preparation was cancelled.','file_drop_cancelled');
   if(!sameProjectScope(operation.scope,this.capture()))throw failure('The project or import context changed. Drop the files again in the intended project.','file_drop_scope_changed');
  }
+ /** Waits for `task` (a new project's first sounds being saved). The same project goes on, also after it was loaded again. */
+ async settle(operation,task){
+  this.assertCurrent(operation);await task();if(this.destroyed||this.operation!==operation||operation.controller.signal.aborted)throw failure('File import preparation was cancelled.','file_drop_cancelled');
+  const current=this.capture();if(current?.projectId===operation.scope?.projectId){operation.scope=clone(current);this.state.scope=clone(current);}this.assertCurrent(operation);
+ }
  beginWrite(operation){this.assertCurrent(operation);if(!operation.writeStarted){operation.writeStarted=true;this.state.writeStarted=true;this.state.status='writing';this.state.message=`Importing ${operation.files.length} file${operation.files.length===1?'':'s'}…`;this.notify();}return true;}
  adoptScope(operation,nextScope){
   if(this.destroyed||this.operation!==operation||operation.controller.signal.aborted||!operation.writeStarted)throw failure('Only an active dispatched project import may adopt its verified new context.','file_drop_scope_changed');
@@ -66,7 +71,7 @@ export class FileDropController{
   }catch(error){this.state={status:'error',message:error.message,files:[],scope:null,target:clone(target??null),error:{message:error.message,code:error.code||'file_drop_invalid'},writeStarted:false};this.status(error.message);return Promise.resolve(this.notify());}
   const operation={id:++this.sequence,files:files.slice(),scope:clone(scope),target:clone(target),controller:new AbortController(),writeStarted:false,promise:null};this.operation=operation;this.state={status:'pending',message:`Preparing ${files.length} file${files.length===1?'':'s'}…`,files:files.map(file=>({name:file.name,kind:classifyDroppedFile(file),size:file.size??null})),scope:clone(scope),target:clone(target),error:null,writeStarted:false};
   operation.promise=Promise.resolve().then(async()=>{
-   try{this.assertCurrent(operation);const context=Object.freeze({scope:clone(scope),target:clone(target),entries:Object.freeze(files.map(file=>Object.freeze({file,kind:classifyDroppedFile(file)}))),signal:operation.controller.signal,assertCurrent:()=>this.assertCurrent(operation),beginWrite:()=>this.beginWrite(operation),adoptScope:next=>this.adoptScope(operation,next)});const result=await this.onFiles(Object.freeze(files.slice()),context);this.assertCurrent(operation);this.state.status='completed';this.state.message='File import finished.';return{status:'completed',result};}
+   try{this.assertCurrent(operation);const context=Object.freeze({get scope(){return clone(operation.scope);},settle:task=>this.settle(operation,task),target:clone(target),entries:Object.freeze(files.map(file=>Object.freeze({file,kind:classifyDroppedFile(file)}))),signal:operation.controller.signal,assertCurrent:()=>this.assertCurrent(operation),beginWrite:()=>this.beginWrite(operation),adoptScope:next=>this.adoptScope(operation,next)});const result=await this.onFiles(Object.freeze(files.slice()),context);this.assertCurrent(operation);this.state.status='completed';this.state.message='File import finished.';return{status:'completed',result};}
    catch(error){const cancelled=!operation.writeStarted&&(operation.controller.signal.aborted||error.code==='file_drop_cancelled');this.state.status=cancelled?'cancelled':'error';this.state.message=cancelled?'File import cancelled before uploading.':error.message||String(error);this.state.error=cancelled?null:{message:this.state.message,code:error.code||'file_drop_failed'};if(!cancelled)this.status(this.state.message);return{status:this.state.status,error:this.state.error};}
    finally{if(this.operation===operation)this.operation=null;this.notify();}
   });this.notify();return operation.promise;
