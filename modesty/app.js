@@ -1,3 +1,4 @@
+import {HostRefresh} from './host-refresh.js';
 import {FirstTrackWait,OTHER_PROJECT,engineBusy} from './first-track.js';
 import {freestyleHost} from './freestyle-host-actions.js';
 import {installHostRecording} from './host-recording.js';
@@ -219,12 +220,12 @@ function openHostProject(id){
  const mine=opening={id},settle=done=>result=>{if(opening!==mine)return;opening=null;done(result);};
  engine.load(id).then(settle(()=>{if(firstTrack.waitsFor(id))$('#hint').textContent='';firstTrack.stop();}),settle(error=>{if(id===hostProjectId()&&firstTrack.handles(id,error))$('#hint').textContent=error.code===OTHER_PROJECT?'Opening this project in the engine…':'Waiting for the first track of this project…';else fail(error);})).catch(fail);
 }
-let hostRefreshTimer=null,hostChangedWhileHidden=false;
-function refreshFromHost(){clearTimeout(hostRefreshTimer);hostRefreshTimer=setTimeout(()=>{hostRefreshTimer=null;if(engine.ready&&!engine.loading&&!engine.interacting&&studioViewActive())engine.refresh().catch(fail);},250);}
+let hostChangedWhileHidden=false;
+const hostRefresh=new HostRefresh({refresh:()=>{engine.refresh().catch(fail);},isFree:()=>engine.ready&&!engine.loading&&!engine.interacting&&studioViewActive()}),refreshFromHost=()=>hostRefresh.changed();
 function suspendView(){
  // Another Studio view is active: go silent and pause clock/poll/render loops (the peer stays up). Playback stops
  // too, unless the host keeps the transport rolling across views (continuousTransport); a take always ends here.
- clearTimeout(hostRefreshTimer);firstTrack.pause();
+ hostRefresh.stop();firstTrack.pause();
  if(recording)toggleRecord().catch(fail);
  const keepRolling=hostCapability('continuousTransport');
  const halt=engine.ready&&!keepRolling&&(engine.playing||engine.previewing||engine.playAttempt)?engine.pause().catch(()=>{}):Promise.resolve();
