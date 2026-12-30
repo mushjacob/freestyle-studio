@@ -19,11 +19,13 @@ import {StudioApiClient} from './studio-api-client.js';
 export const EQ_BAND_TYPES=Object.freeze(['bell','proportional_q','vintage_bell','band_shelf','low_shelf','resonant_low_shelf','vintage_low_shelf','high_shelf','resonant_high_shelf','vintage_high_shelf','low_pass','resonant_low_pass','high_pass','resonant_high_pass','baxandall_bass','baxandall_treble']);
 export const EQ_LIMITS=Object.freeze({bands:8,frequency:[20,20000],gain:[-18,18],q:[.1,18]});
 export const EQ_OPERATIONS=Object.freeze(['getLaneEq','setLaneEqBand']);
+/** The same for an EQ in an effect slot of a bus, Master included. A bus has no EQ of its own: only added ones. */
+export const BUS_EQ_OPERATIONS=Object.freeze(['getBusEq','setBusEqBand']);
 const LABELS={bell:'Peaking',proportional_q:'Peaking (prop. Q)',vintage_bell:'Vintage peaking',band_shelf:'Band shelf',low_shelf:'Low shelf',resonant_low_shelf:'Resonant low shelf',vintage_low_shelf:'Vintage low shelf',high_shelf:'High shelf',resonant_high_shelf:'Resonant high shelf',vintage_high_shelf:'Vintage high shelf',low_pass:'Low pass',resonant_low_pass:'Resonant low pass',high_pass:'High pass',resonant_high_pass:'Resonant high pass',baxandall_bass:'Baxandall bass',baxandall_treble:'Baxandall treble'};
 export const eqTypeLabel=type=>LABELS[type]||type;
 const clamp=(value,[min,max])=>Math.min(max,Math.max(min,Number(value)));
 const round=(value,digits)=>{const scale=10**digits;return Math.round(Number(value)*scale)/scale;};
-export const eqSupported=operations=>{const set=operations instanceof Set?operations:new Set(Array.isArray(operations)?operations:Object.keys(operations||{}));return EQ_OPERATIONS.every(name=>set.has(name));};
+export const eqSupported=(operations,kind='lane')=>{const set=operations instanceof Set?operations:new Set(Array.isArray(operations)?operations:Object.keys(operations||{}));return(kind==='bus'?BUS_EQ_OPERATIONS:EQ_OPERATIONS).every(name=>set.has(name));};
 
 /** One typed band, validated against the published schema. */
 export function normalizeEqBand(raw){
@@ -42,7 +44,7 @@ export function clampEqBand(band){
 }
 /** The EQ this editor edits in a getLaneEq answer: the native insert with that instance, or the lane EQ stage. */
 export function selectEqTarget(data,{instanceId=null}={}){
- if(!data||typeof data!=='object'||!Array.isArray(data.inserts)||!data.eq)throw new Error('Freestyle did not return this lane’s typed EQ.');
+ if(!data||typeof data!=='object'||!Array.isArray(data.inserts)||!data.eq&&!(instanceId&&data.busId))throw new Error('Freestyle did not return this lane’s typed EQ.');
  if(instanceId){
   const matches=[...data.inserts,...(Array.isArray(data.racks)?data.racks:[])].filter(item=>item?.instanceId===instanceId);
   if(matches.length!==1)throw Object.assign(new Error('This EQ instance is no longer on the lane. Refresh its plugin chain.'),{code:'eq_instance_missing'});
@@ -51,12 +53,13 @@ export function selectEqTarget(data,{instanceId=null}={}){
  return{kind:'lane',instanceId:null,pluginIndex:null,typeId:null,bands:data.eq.bands.map(normalizeEqBand),live:data.live===true};
 }
 /** setLaneEqBand request (generated-client shape). */
-export function eqBandRequest({projectId,laneId,trackId=null,target,band,persist=true}){
+export function eqBandRequest({projectId,laneId,busId=null,trackId=null,target,band,persist=true}){
  const value=clampEqBand(band),body={enabled:value.enabled,type:value.type,frequency_hz:value.frequency_hz,gain_db:value.gain_db,q:value.q,persist};
  if(target?.kind==='insert'){
   if(!Number.isInteger(target.pluginIndex))throw new Error('This EQ is not loaded in the live engine, so its bands cannot be written.');
-  Object.assign(body,{plugin_index:target.pluginIndex,expected_plugin_instance_id:target.instanceId,...(target.typeId?{expected_plugin_type:target.typeId}:{})});
+  Object.assign(body,{plugin_index:target.pluginIndex,expected_plugin_instance_id:target.instanceId,...(target.typeId&&!busId?{expected_plugin_type:target.typeId}:{})});
  }
+ if(busId){if(target?.kind!=='insert')throw new Error('Add an EQ to this bus before editing its bands.');return{operationId:'setBusEqBand',path:{project_id:projectId,bus_id:busId,band:String(value.band)},body};}
  if(trackId)body.track_id=trackId;
  return{operationId:'setLaneEqBand',path:{project_id:projectId,lane_id:laneId,band:String(value.band)},body};
 }
@@ -96,14 +99,19 @@ export function eqCurvePath(bands,width,height,steps=160){
  * {band, before, after} once per confirmed persisted edit (one history step).
  */
 export class LaneEqController extends EventTarget{
- constructor({send,projectId,laneId,trackId=null,instanceId=null,onCommit=null,onBegin=null,onFail=null,tickMs=60,now=()=>Date.now(),setTimer=(callback,ms)=>setTimeout(callback,ms),clearTimer=id=>clearTimeout(id),log=()=>{}}={}){
-  super();if(typeof send!=='function'||!projectId||!laneId)throw new Error('Open a loaded lane EQ before editing its bands.');
-  Object.assign(this,{send,projectId,laneId,trackId,instanceId,onCommit,onBegin,onFail,tickMs,now,setTimer,clearTimer,log});
+ constructor({send,projectId,laneId=null,busId=null,trackId=null,instanceId=null,onCommit=null,onBegin=null,onFail=null,tickMs=60,now=()=>Date.now(),setTimer=(callback,ms)=>setTimeout(callback,ms),clearTimer=id=>clearTimeout(id),log=()=>{}}={}){
+  super();if(typeof send!=='function'||!projectId||!laneId===!busId)throw new Error('Open a loaded lane EQ before editing its bands.');
+  Object.assign(this,{send,projectId,laneId,busId,trackId,instanceId,onCommit,onBegin,onFail,tickMs,now,setTimer,clearTimer,log});
   this.target=null;this.bands=[];this.confirmed=[];this.chain=Promise.resolve();this.drag=null;this.error=null;
  }
  emit(){this.dispatchEvent(new Event('change'));}
  band(index){return this.bands.find(item=>item.band===index)||null;}
  async read(){
+  if(this.busId){
+   const data=await this.send({operationId:'getBusEq',path:{project_id:this.projectId,bus_id:this.busId}});
+   if(data?.projectId!==this.projectId||data?.busId!==this.busId)throw new Error('Freestyle returned another bus’s EQ.');
+   return selectEqTarget(data,{instanceId:this.instanceId});
+  }
   const data=await this.send({operationId:'getLaneEq',path:{project_id:this.projectId,lane_id:this.laneId},...(this.trackId?{query:{track_id:this.trackId}}:{})});
   if(data?.projectId!==this.projectId||data?.laneId!==this.laneId)throw new Error('Freestyle returned another lane’s EQ.');
   return selectEqTarget(data,{instanceId:this.instanceId});
@@ -113,7 +121,7 @@ export class LaneEqController extends EventTarget{
  // queued behind it is skipped: the release value supersedes it, so the confirmed write and
  // its history step do not wait for stale ticks (~0.5-1 s each through the proxy).
  write(band,persist){
-  const request=eqBandRequest({projectId:this.projectId,laneId:this.laneId,trackId:this.trackId,target:this.target,band,persist});
+  const request=eqBandRequest({projectId:this.projectId,laneId:this.laneId,busId:this.busId,trackId:this.trackId,target:this.target,band,persist});
   if(persist)this.persistQueued=(this.persistQueued||0)+1;
   const task=this.chain.then(()=>{if(!persist&&this.persistQueued){this.log('eq-band-tick',{band:band.band,outcome:'superseded'});return null;}return this.send(request);}).finally(()=>{if(persist)this.persistQueued--;});
   this.chain=task.catch(()=>{});return task;

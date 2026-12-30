@@ -10,7 +10,8 @@ let inFlight=0;export const eqEditsInFlight=()=>inFlight>0;
 
 /** Returns {controller, view} when mounted, or null when this plugin window has no typed EQ. */
 export function mountPluginEqTab({dialog,content,controller,plugin,channel,fetch,historyFetch,history,historyScope=()=>undefined,onError=()=>{},log=()=>{},bypass=null,onExtended=null,name='Channel EQ',document:doc=globalThis.document}={}){
- if(!controller?.isRestMode||controller.target?.kind!=='lane'||!eqSupported(controller.operations)||!isNativeEqPlugin(plugin)||typeof identity(plugin)!=='string')return null;
+ const kind=controller?.target?.kind;
+ if(!controller?.isRestMode||!['lane','bus'].includes(kind)||!eqSupported(controller.operations,kind)||!isNativeEqPlugin(plugin)||typeof identity(plugin)!=='string')return null;
  const tabs=content.querySelector('.plugin-window-tabs');if(!tabs)return null;
  const tab=doc.createElement('button');tab.type='button';tab.setAttribute('role','tab');tab.dataset.pluginTab='eq';tab.textContent='EQ';tabs.prepend(tab);
  // The plugin window is position:fixed with no width (shrink-to-fit) and overflow:auto (fl-native-dialogs.css:15, :100):
@@ -18,7 +19,7 @@ export function mountPluginEqTab({dialog,content,controller,plugin,channel,fetch
  // The EQ panel pins its own width (EqEditorView.layout), so the window just hugs it.
  dialog.style.maxWidth='calc(100vw - 12px)';dialog.classList?.add('logic-eq-window');
  const panel=doc.createElement('div');panel.className='plugin-eq-panel';panel.setAttribute('role','tabpanel');panel.textContent='Reading the EQ bands from Freestyle…';tabs.after(panel);
- const scope={projectId:controller.projectId,laneId:controller.target.id,trackId:controller.context().track_id??null,instanceId:identity(plugin)};
+ const scope={projectId:controller.projectId,...(kind==='bus'?{busId:controller.target.id}:{laneId:controller.target.id,trackId:controller.context().track_id??null}),instanceId:identity(plugin)};
  const make=(send,hooks={})=>new LaneEqController({send,...scope,...hooks,log});
  const isOpen=()=>dialog.isConnected&&dialog.open!==false;
  let eq;
