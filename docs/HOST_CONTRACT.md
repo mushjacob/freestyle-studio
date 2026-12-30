@@ -30,7 +30,7 @@ Freestyle) or `globalThis.__freestyleStudioHost` (standalone). See
 | `getActiveView()` | This view's id (`vegetable-studio`, `modesty`) |
 | `views()` | Inside Freestyle: `[[id, label], …]`, every Studio view in picker order (incl. `default`). List these in your own View menu. Absent in the standalone host (use the built-in fallback list). |
 | `apiFetch(path, init)` | `fetch` to the Freestyle API. `path` is `/api/v1/...`, `/v1/...` or `/api/mcp`. Auth is added for you; your code never sees a token. v1 writes get an `Idempotency-Key`. |
-| `dawFetch(route, init, opts)` | Engine routes used by the apps. Standalone maps the ones it supports onto public endpoints (below); anything else answers **501**. |
+| `dawFetch(route, init, opts)` | Engine routes used by the apps. Standalone maps the ones it supports onto public endpoints (below); anything else answers **501**. `/instruments/installed` answers `{instruments: {<id>: {installed}}}`: offer only what is there with `installed: true`, and everything when a host has no such route (501). |
 | `getDawBaseUrl(projectId)` | Engine origin for the project's monitor |
 | `getTurnCredentials({forceRefresh})` | TURN credentials for the WebRTC peer |
 | `ensureEngineSession()` | Make sure the project's engine session is open |
@@ -38,6 +38,7 @@ Freestyle) or `globalThis.__freestyleStudioHost` (standalone). See
 | `openProject(id)` | Switch project; emits `project` |
 | `showProjectPicker()` | Standalone project picker |
 | `requestView(id)` | Ask Freestyle to switch views (standalone: `false`) |
+| `setBottomInset(px)` | Optional. How much of the window's bottom your open panel covers; Freestyle's footer buttons stand above it. `0` puts them back. Call it only while your view is on screen, again after a resize and when your view is shown again: Freestyle goes back to `0` at every view change. |
 | `on(event, fn)` | Subscribe; returns an unsubscribe function. Events include `project`. |
 | `dawRoom` | The open project's live DAW room as a browser member (below). Lazy: no request and no socket until `join()`. |
 | `audio` | Inside Freestyle, when `capabilities.hostAudioMute` is `true`: `setMuted(bool)` (returns the state applied; `true` is ignored while your view is hidden), `isMuted()`, and the `audio:muted` event `{muted, reason}`. It silences the host's engine output while you play the DAW mirror. The host restores it on its own on a view or project change, on `dawRoom.leave()`, or when no DAW member is left. Vegetable Studio mutes it only while FL's stream plays on screen; when hidden (`view` event) it silences the mirror instead. Standalone: absent. |
