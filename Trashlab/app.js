@@ -5360,7 +5360,7 @@ var bottomInset;
 function keepPillClear(){
  if(!instrumentPanel||embeddedStudio&&!embeddedStudio.active)return;// a hidden view leaves the buttons to the one on screen
  const docked=document.body.classList.contains('editors-open')||document.body.classList.contains('mixer-open'),panes=[...document.querySelectorAll('#desktop>.logic-editor-pane')];
- const open=instrumentPanel.open?instrumentPanel.root:docked?panes.find(pane=>!pane.classList.contains('hidden')):null,box=open?.getBoundingClientRect(),inset=box?.height?Math.max(0,Math.round(innerHeight-box.top)):0;
+ const open=instrumentPanel.open?instrumentPanel.root:docked?panes.find(pane=>!pane.classList.contains('hidden')):null;let top=0;for(let node=open;node;node=node.offsetParent)top+=node.offsetTop;/* where it will stand, also while it still slides in */const inset=open?.offsetHeight?Math.max(0,Math.round(innerHeight-top)):0;
  let host=null;try{host=window.parent!==window?window.parent.__freestyleStudioHost:null;}catch{}
  const over=!!host&&typeof host.setBottomInset!=='function';if(document.body.classList.contains('tl-pill-over')!==over)document.body.classList.toggle('tl-pill-over',over);
  if(inset===(bottomInset||0))return;bottomInset=inset;try{host?.setBottomInset?.(inset);}catch{}
