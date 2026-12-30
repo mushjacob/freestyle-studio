@@ -67,6 +67,7 @@ import {FileDropController} from './file-drop-controller.js';
 import {CloudPatternSampleRegistration} from './cloud-pattern-sample-registration.js';
 import {CloudPatternSampleUpload} from './cloud-pattern-sample-upload.js';
 import {sameProjectScope} from './project-scope.js';
+import {newProjectSaved} from './new-project.js';
 import {CloudSamplePlacement,LIBRARY_SOUND_MIME,parseLibrarySoundDrag,rackSampleDragPayload,playlistDropLane} from './cloud-sample-placement.js';
 import {CloudLaneCreate} from './cloud-lane-create.js';
 import {CloudEmptyInstrument} from './cloud-empty-instrument.js';
@@ -341,7 +342,7 @@ const channel=()=>project.channels.find(c=>c.id===selectedChannel)||project.chan
 let midiInput=null,pianoPreviewNotes=true;
 function queueRackControlSync(){if(rackControlSyncTimer!==null)return;rackControlSyncTimer=setTimeout(()=>{rackControlSyncTimer=null;for(const widget of rackControlWidgets)widget.sync();try{syncRackSwing();}catch{}},0);}
 function toast(message){queueRackControlSync();$('#toast').textContent=message;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),3500);$('#status-message').textContent=filePickerFeedbackMessage(playClockReadFeedback(message));}
-function fail(e){if(e?.name==='AbortError'||e?.rollbackShown)return;/* a refused save is shown once, by engine.onEditRejected */if(isMixRevisionConflict(e)){e.message=MIX_CONFLICT_NOTICE;noteMixConflict(e);}lastOperationError={message:e.message||String(e),code:e.code||'',status:e.status||'',at:Date.now()};try{clientLog('operation-error',{message:String(lastOperationError.message).slice(0,200),code:lastOperationError.code||null,stack:String(e?.stack||'').split('\n').slice(1,4).join(' | ').slice(0,300)});}catch{}if(historyUiOperation)historyUiOperation.error=lastOperationError.message;if(audioImportFeedback?.active&&sameFileScope(audioImportFeedback.scope))audioImportFeedback.error=lastOperationError.message;const reading=currentPlayClockRead();if(reading)reading.error=lastOperationError.message;console.error(e);toast(lastOperationError.message);}
+function fail(e){if(e?.name==='AbortError'||e?.cause?.name==='AbortError'||e?.rollbackShown)return;/* a refused save is shown once, by engine.onEditRejected */if(isMixRevisionConflict(e)){e.message=MIX_CONFLICT_NOTICE;noteMixConflict(e);}lastOperationError={message:e.message||String(e),code:e.code||'',status:e.status||'',at:Date.now()};try{clientLog('operation-error',{message:String(lastOperationError.message).slice(0,200),code:lastOperationError.code||null,stack:String(e?.stack||'').split('\n').slice(1,4).join(' | ').slice(0,300)});}catch{}if(historyUiOperation)historyUiOperation.error=lastOperationError.message;if(audioImportFeedback?.active&&sameFileScope(audioImportFeedback.scope))audioImportFeedback.error=lastOperationError.message;const reading=currentPlayClockRead();if(reading)reading.error=lastOperationError.message;console.error(e);toast(lastOperationError.message);}
 function checkpoint(){}
 /** While a rack knob or a window is held, a newer saved project waits (`queuedProject`) and `project` is the old one: writing
  * that would undo what was just saved. Shows the new one if nothing is held any more. */
@@ -4547,6 +4548,20 @@ function paintFilePickerProgress(operation,message){
  operation.message=message;if(audioImportFeedback!==operation||!sameFileScope(operation.scope))return;
  const visible=filePickerFeedbackMessage(message);$('#status-message').textContent=visible;$('#hint').textContent=visible;
 }
+/** The first import into a new project waits for the project's own first sounds. Undo of an import needs a project that nobody else is filling. */
+const filledProjects=new Set();
+async function newProjectReady(){
+ const projectId=engine.projectId,raw=project?.cloud?.rawProject;if(!engine.ready||engine.session.rawState?.studioApi!==true||filledProjects.has(projectId))return;
+ if(!engine.session.trackId||!raw?.placements?.length&&!raw?.clips?.length){
+  $('#status-message').textContent='Preparing audio import…';audioImportBusy=true;
+  try{
+   const read=async()=>{const result=await engine.session.call('get_project',{project_id:projectId}),data=result?.structuredContent??result;return data?.project??data;},current=()=>engine.projectId===projectId;
+   await newProjectSaved(read,{current});await projectReady(projectId);if(!current())return;
+   await engine.refresh();await projectReady(projectId);
+  }finally{audioImportBusy=false;}
+ }
+ if(engine.projectId===projectId)filledProjects.add(projectId);
+}
 async function importAudioWithHistory(file,target,options,{onImported=null}={}){
  if(engine.session.rawState?.studioApi!==true)return engine.importSample(file,target,options);
  await engine.flush();const scope=fileImportScope(),assert=()=>{if(!sameFileScope(scope)||!engine.ready||engine.loading)throw Object.assign(new Error('The project changed during audio import.'),{name:'AbortError'});};
@@ -4753,6 +4768,8 @@ $('#import-audio').onchange=async event=>{
  const input=event.target,files=Array.from(input.files),target=importedTarget;
  if(workspaceBusy()||!coreFileEditable()){input.value='';importedTarget=null;return toast('Wait for the current cloud operation to finish.');}
  if(!files.length){input.value='';importedTarget=null;return;}
+ const chosenIn=engine.projectId;try{await newProjectReady();}catch(error){input.value='';importedTarget=null;return fail(error);}
+ if(engine.projectId!==chosenIn||workspaceBusy()||!coreFileEditable()){input.value='';importedTarget=null;return toast(engine.projectId!==chosenIn?'Another project was opened. Import the files again.':'Wait for the current cloud operation to finish.');}
  // The Rack's sample picker uploads sample-only Rack channels; ordinary
  // File→Import (no Rack target) keeps the Playlist take import below.
  if(target!=null&&rackUploadSupported()){const rackScope=JSON.stringify(fileImportScope());importedTarget=null;input.value='';try{await uploadFilesToRack(files,{check:()=>{if(!engine.ready||engine.loading||JSON.stringify(fileImportScope())!==rackScope)throw new Error('The project changed. Remaining files were not uploaded.');}});}catch(error){fail(error);}return;}
@@ -5369,6 +5386,7 @@ fileDrop=new FileDropController({element:document.body,overlayHost:$('#desktop')
  const special=context.entries.filter(entry=>entry.kind!=='audio');if(special.length&&files.length!==1)throw new Error('Drop MIDI or a DAW project by itself. Multiple audio files can be dropped together.');
  if(special[0]?.kind==='midi'){context.assertCurrent();return midiImport(files[0],{fromDrop:true});}
  if(special[0]?.kind==='project'){const format=await chooseDroppedProjectFormat(files[0]);if(!format)return;context.beginWrite();const result=await engine.importDawProject(files[0],format),id=result.project?.id||result.projectId;if(!id||engine.projectId!==id)throw new Error('The project import returned without loading its project. Inspect the import result.');context.adoptScope(fileImportScope());toast('Project imported into Freestyle.');return result;}
+ await context.settle(newProjectReady);
  // assertCurrent also requires an editable workspace, which the Rack upload itself
  // fences; begin the write before that fence and check scope/abort inside it.
  if(context.target?.zone==='rack'){context.beginWrite();const dropScope=JSON.stringify(context.scope);return uploadFilesToRack(files,{check:()=>{if(context.signal.aborted||JSON.stringify(fileImportScope())!==dropScope)throw new Error('The project changed. Remaining files were not uploaded.');}});}
