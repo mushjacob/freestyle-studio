@@ -12,7 +12,7 @@ import {RecordingTakeHistory} from './cloud-recording-persistence.js';
 import {TempoAdaptController,installTempoAdapt,tempoStretchMessage} from './logic-tempo-adapt.js';
 import {installFreestyleExtras} from './logic-freestyle-extras.js';
 import {installDrumMachine,sameStep,stepLevel} from './tl-drum-machine.js';
-import {catalogNow,refreshCatalog} from './tl-catalog.js';
+import {catalogNow,refreshCatalog,noteInstalledInstruments,withInstalled} from './tl-catalog.js';
 import {pluginArtImage} from './tl-plugin-art.js';
 import {PATCH_CATEGORIES,PatchLibraryController,installPatchLibrary,laneInstrument,samePatch} from './logic-patch-library.js';
 import {humanizeNotes,openHumanizeDialog} from './logic-midi-transform.js';
@@ -2205,7 +2205,19 @@ async function logicInstrumentMenu(row,instrument,event,rect=null){
  const known=catalogNow('instrument');show(known);const current=await instrumentCatalog();if(!popup.closed&&JSON.stringify(current)!==JSON.stringify(known))show(current);
 }
 /** Freestyle's instruments: the last answer while it is recent, else a new one (kept for the next visit). */
-function instrumentCatalog(){return refreshCatalog('instrument',()=>emptyInstrument.catalog()).then(rememberInstrumentCatalog);}
+async function instrumentCatalog(){const [rows]=await Promise.all([refreshCatalog('instrument',()=>emptyInstrument.catalog()),readInstalledInstruments()]);rememberInstrumentCatalog(rows);return catalogNow('instrument');}
+/** Which of them the audio engine of this project can play: asked once per opened project, again after half a minute if there was no answer. */
+var installedRead=null;
+function readInstalledInstruments(){
+ if(!engine.ready||engine.loading||!engine.projectId)return Promise.resolve();
+ const projectId=engine.projectId,key=`${projectId}|${engine.loadVersion}`;if(installedRead?.key===key&&(!installedRead.failedAt||Date.now()-installedRead.failedAt<30000))return installedRead.done;
+ const mine=installedRead={key,failedAt:0,done:null};noteInstalledInstruments(null);
+ mine.done=(async()=>{
+  const response=await freestyleHost()?.dawFetch?.('/instruments/installed',{},{projectId,timeoutMs:8000});if(response?.status===501)return;// a host without this route
+  if(!response?.ok)throw new Error(`HTTP ${response?.status??'?'}`);const answer=await response.json();if(installedRead===mine)noteInstalledInstruments(answer?.instruments);
+ })().catch(error=>{mine.failedAt=Date.now();clientLog('installed-instruments',{message:String(error?.message||error).slice(0,120)});});
+ return mine.done;
+}
 /** #20: swap the instrument of an existing track in place (replaceLaneInstrument), as ONE undo step whose Undo sends the
  * reply's `undo` request (the exact previous sound) and whose Redo swaps again. Opens the new instrument's window. */
 async function replaceTrackInstrument(row,{id,name}){
@@ -5029,7 +5041,7 @@ fileDrop=new FileDropController({element:document.body,overlayHost:$('#desktop')
 function focusCreatedLane(id){if(!id)return;selectedMixerKey=mixerRowKey('lane',id);mixerChannel=id;renderMixer();const index=project.cloud?.timelineLaneIds?.indexOf(id);if(index>=0){$('#track-lanes').children[index]?.scrollIntoView?.({block:'nearest'});/* Logic: a new track is the selected track (header highlight, Inspector strips, Library target) */try{logicShell?.selectTrack(index);}catch(error){clientLog('logic-new-track-select-error',{message:String(error?.message||error).slice(0,160)});}}}
 laneCreate=new CloudLaneCreate({engine,onChange:()=>{mixerView?.render();laneCreateDialog?.render();}});
 const emptyInstrument=new CloudEmptyInstrument({engine,onChange:()=>{mixerView?.render();laneCreateDialog?.render();}});
-laneCreateDialog=new CloudLaneCreateDialog({controller:laneCreate,onLaneCreate:options=>withPendingTrack({name:options?.name||'Audio',kind:'audio'},()=>createLaneWithHistory(options)),getScope:fileImportScope,isEditable:()=>directLevelEditable()&&!engine.interacting,onStatus:toast,getInstrumentAvailability:()=>uiFeature('create_instrument'),loadInstrumentOptions:()=>emptyInstrument.catalog(),onInstrument:args=>{requireUiFeature('create_instrument');return withPendingTrack({name:args?.name||args?.instrumentName||'Instrument',kind:'instrument'},()=>createLaneWithHistory(args,{instrument:true}));},onInstrumentInspect:()=>emptyInstrument.inspect(),onCreated:async receipt=>{await engine.refresh();if(receipt.kind==='instrument'){const lane=(project.cloud?.rawProject?.lanes||[]).find(lane=>lane.id===receipt.receipt.laneId&&lane.kind==='instrument');if(!lane||!receipt.receipt.emptyConfirmed)throw new Error('Inspect the saved tracks to confirm the empty instrument lane.');focusCreatedLane(lane.id);}else focusCreatedLane(receipt.lane?.id);},onInspected:async()=>{await engine.refresh();renderAll();},onSettled:()=>engine.onEditSettled()});
+laneCreateDialog=new CloudLaneCreateDialog({controller:laneCreate,onLaneCreate:options=>withPendingTrack({name:options?.name||'Audio',kind:'audio'},()=>createLaneWithHistory(options)),getScope:fileImportScope,isEditable:()=>directLevelEditable()&&!engine.interacting,onStatus:toast,getInstrumentAvailability:()=>uiFeature('create_instrument'),loadInstrumentOptions:async()=>{const [rows]=await Promise.all([emptyInstrument.catalog(),readInstalledInstruments()]);return withInstalled(rows);},onInstrument:args=>{requireUiFeature('create_instrument');return withPendingTrack({name:args?.name||args?.instrumentName||'Instrument',kind:'instrument'},()=>createLaneWithHistory(args,{instrument:true}));},onInstrumentInspect:()=>emptyInstrument.inspect(),onCreated:async receipt=>{await engine.refresh();if(receipt.kind==='instrument'){const lane=(project.cloud?.rawProject?.lanes||[]).find(lane=>lane.id===receipt.receipt.laneId&&lane.kind==='instrument');if(!lane||!receipt.receipt.emptyConfirmed)throw new Error('Inspect the saved tracks to confirm the empty instrument lane.');focusCreatedLane(lane.id);}else focusCreatedLane(receipt.lane?.id);},onInspected:async()=>{await engine.refresh();renderAll();},onSettled:()=>engine.onEditSettled()});
 const instantTracks=new InstantTracks({session:engine.session,studio:emptyInstrument.rest.client,scope:fileImportScope,history:()=>engine.patternHistory,flush:async()=>{await historyIdle();await engine.flush();},refresh:()=>engine.refresh(),showRow:showInstantTrack,
  onLane:(laneId,row)=>{if(newInstrument&&!pendingTracks.some(entry=>entry.instant&&entry.kind==='instrument'))newInstrument.laneId=laneId;/* with several on the way, the keyboard is the last one's */if(row?.selected===false)return;focusCreatedLane(laneId);},undoStep:laneId=>instantTrackUndo(laneId),
  // The running engine loads the empty strip, so a first take or note on it does not wait. An instrument lane is loaded by its creation.
@@ -5280,7 +5292,7 @@ const trashlabShell=installTrashlabShell({
  view:()=>playlistView(),applyView:view=>applyPlaylistView(view),realTrackCount:()=>logicRealTrackCount(),clock:()=>engine.positionAt?.()||{},
  /* 'audio' | 'pattern' | null for the selected region: the Editor button opens the matching editor */
  /* the Instrument tab: open?, can it open?, toggle */
- instrument:{open:()=>!!instrumentPanel?.open,typing:()=>!!instrumentPanel?.typing,available:()=>!!instrumentTarget()||selectedTrackRow()===null&&firstInstrumentRow()>=0,toggle:()=>{if(instrumentPanel.open)return instrumentPanel.close();if(!instrumentTarget()&&selectedTrackRow()===null)logicShell.selectTrack(firstInstrumentRow());return instrumentPanel.show();},follow:()=>instrumentPanel?.follow()},
+ instrument:{open:()=>!!instrumentPanel?.open,typing:()=>!!instrumentPanel?.typing,available:()=>!!instrumentTarget()||selectedTrackRow()===null&&firstInstrumentRow()>=0,toggle:()=>{if(instrumentPanel.open)return instrumentPanel.close();if(!instrumentTarget()&&selectedTrackRow()===null)logicShell.selectTrack(firstInstrumentRow());return instrumentPanel.show();},follow:()=>{readInstalledInstruments();instrumentPanel?.follow();}},
  editorName:()=>({piano:'MIDI Editor',step:'Drum Machine',audio:'Audio Editor'})[trackEditorKind()]||'Editor',
  openTrackEditor:()=>{const clip=selectedClip?findClip(selectedClip):null,kind=trackEditorKind();if(clip?.patternId)selectPattern(clip.patternId);else if(selectedTrackRow()!==null)pianoFocus={row:selectedTrackRow()};return openEditorPane(kind);}
 });

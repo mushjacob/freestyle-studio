@@ -1,6 +1,6 @@
 import test,{beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
-import {catalogNow,catalogFresh,rememberCatalog,refreshCatalog,forgetCatalogs} from './tl-catalog.js';
+import {catalogNow,catalogFresh,rememberCatalog,refreshCatalog,forgetCatalogs,noteInstalledInstruments,withInstalled} from './tl-catalog.js';
 
 const KEY='trashlab-catalog-1:effect',saved=new Map();
 globalThis.localStorage={getItem:key=>saved.get(key)??null,setItem:(key,value)=>{saved.set(key,String(value));}};
@@ -31,4 +31,16 @@ test('a failed request is reported, keeps the list and can be repeated',async()=
 test('a browser without storage still works',()=>{
  const kept=globalThis.localStorage;globalThis.localStorage={getItem(){throw new Error('denied');},setItem(){throw new Error('denied');}};
  try{assert.ok(catalogNow('effect').length>50);rememberCatalog('effect',[{id:'a',name:'A'}]);assert.equal(catalogNow('effect').length,1);}finally{globalThis.localStorage=kept;}
+});
+test('an instrument the audio engine lacks or does not name is marked, and effects are not touched',()=>{
+ noteInstalledInstruments({labs:{installed:true},kontakt_8:{installed:false}});const installed=id=>catalogNow('instrument').find(row=>row.id===id).availability.installed;
+ assert.equal(installed('labs'),true);assert.equal(installed('kontakt_8'),false);assert.equal(installed('xpand2'),false);assert.ok(catalogNow('effect').every(row=>row.availability.installed===null));
+ assert.equal(withInstalled([{id:'labs',name:'LABS'}])[0].availability.installed,true);
+});
+test('without a usable answer every instrument stays on offer, also after an earlier one',()=>{
+ noteInstalledInstruments({labs:{installed:true}});for(const answer of [null,undefined,{},[],'x']){noteInstalledInstruments(answer);assert.ok(catalogNow('instrument').every(row=>row.availability.installed===null));}
+});
+test('what one session can play is not stored for the next',()=>{
+ noteInstalledInstruments({labs:{installed:true}});rememberCatalog('instrument',[{id:'labs',name:'LABS'},{id:'xpand2',name:'Xpand!2'}]);assert.ok(!saved.get('trashlab-catalog-1:instrument').includes('installed'));
+ forgetCatalogs();assert.equal(catalogNow('instrument')[1].availability,undefined);
 });

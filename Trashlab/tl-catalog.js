@@ -15,8 +15,13 @@ function remembered(kind){
  try{const saved=JSON.parse(store()?.getItem(KEY+kind)||'null');if(valid(saved?.rows))entry={at:Number(saved.at)||0,rows:saved.rows};}catch{}
  entry||={at:0,rows:(kind==='instrument'?INSTRUMENTS:EFFECTS).map(row(kind)),builtIn:true};memory.set(kind,entry);return entry;
 }
+/** What the audio engine of this session can play: instrument id → {installed}. A row it does not name will not load. Not kept
+ * for the next visit; null (no answer, or none for this host) leaves the rows as the catalog has them. */
+let present=null;
+export function noteInstalledInstruments(answer){present=answer&&typeof answer==='object'&&!Array.isArray(answer)&&Object.keys(answer).length?new Set(Object.keys(answer).filter(id=>answer[id]?.installed===true)):null;}
+export const withInstalled=rows=>present&&Array.isArray(rows)?rows.map(item=>({...item,availability:{checked:true,installed:present.has(item.id)}})):rows;
 /** The rows known now. Never waits and never empty. */
-export const catalogNow=kind=>structuredClone(remembered(kind).rows);
+export const catalogNow=kind=>{const rows=structuredClone(remembered(kind).rows);return kind==='instrument'?withInstalled(rows):rows;};
 export const catalogFresh=(kind,now=Date.now())=>now-remembered(kind).at<FRESH_MS;
 export function rememberCatalog(kind,rows,now=Date.now()){
  if(!valid(rows))return rows;const entry={at:now,rows:structuredClone(rows)};memory.set(kind,entry);
@@ -28,4 +33,4 @@ export function refreshCatalog(kind,read,{force=false}={}){
  if(!reading.has(kind))reading.set(kind,Promise.resolve().then(read).then(rows=>rememberCatalog(kind,rows)).finally(()=>reading.delete(kind)));
  return reading.get(kind);
 }
-export function forgetCatalogs(){memory.clear();reading.clear();}
+export function forgetCatalogs(){memory.clear();reading.clear();present=null;}
