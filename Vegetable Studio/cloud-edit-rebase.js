@@ -143,7 +143,12 @@ function mergeRows(kind,local=[],base=[],confirmed=[],map={}){
   if(!saved){if(unchanged)continue;throw conflict();}
   used.add(saved.id);
   if(unchanged){out.push(clone(saved));continue;}
-  if(kind==='patterns'){if(saved.id!==row.id)throw conflict();out.push(mergePattern(row,before,saved));continue;}
+  if(kind==='patterns'){
+   if(saved.id===row.id){out.push(mergePattern(row,before,saved));continue;}
+   // A new pattern got its saved id meanwhile. Its own values (length, name) carry over; a score names the pattern's sources, which are new too.
+   if(Object.keys({...before,...row}).some(key=>key!=='id'&&!same(row[key],before[key])&&(typeof row[key]==='object'&&row[key]||typeof before[key]==='object'&&before[key])))throw conflict();
+   out.push({...fieldMerge(row,before,saved),id:saved.id});continue;
+  }
   if(saved.id!==row.id&&kind!=='clips')throw conflict();
   out.push({...fieldMerge(row,before,saved),id:saved.id});
  }

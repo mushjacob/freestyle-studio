@@ -703,7 +703,8 @@ function currentProjectRack(){
  let view=null;try{view=projectRackView(project);rackViewError=null;}catch(error){rackViewError=error.message;}
  rackViewCache={project,revision:audioRangeRevision,pattern:project.selectedPattern,view};return view;
 }
-function rackDisplayRows(){const view=currentProjectRack();if(!view)return rackPatternChannels().map(channel=>({id:channel.id,channel,model:null}));return view.rows.map(row=>({id:row.id,channel:row.current.status==='bound'?project.channels.find(channel=>channel.id===row.current.membership.channelId):null,model:row}));}
+/** The rows of the Drum Machine: the drums and what this pattern plays, then the project's other instruments. */
+function rackDisplayRows(){const view=currentProjectRack();if(!view)return rackPatternChannels().map(channel=>({id:channel.id,channel,model:null}));const rows=view.rows.map(row=>({id:row.id,channel:row.current.status==='bound'?project.channels.find(channel=>channel.id===row.current.membership.channelId):null,model:row})),other=row=>!row.channel&&row.model.kind!=='sample';return[...rows.filter(row=>!other(row)),...rows.filter(other)];}
 function syncRackFocus(){const row=currentProjectRack()?.rows.find(row=>row.id===selectedRackRow);if(row?.current.status==='bound'&&row.current.membership.channelId)selectedChannel=row.current.membership.channelId;}
 function rackRowForChannel(id){return rackDisplayRows().find(row=>row.channel?.id===id)?.id??id;}
 function rackFocusedRow(){const rows=rackDisplayRows();return rows.some(row=>row.id===selectedRackRow)?selectedRackRow:rows.find(row=>row.channel?.id===selectedChannel)?.id??null;}
@@ -3808,7 +3809,7 @@ async function switchPlaybackMode(){
 }
 /** The Drum Machine's own button: this pattern in a loop, or silence. The main Play stays the arrangement's. */
 let panelPattern=false,queuedPlay=null;
-const patternPlaying=()=>mode==='pattern'&&!stopRequest&&!!(engine.previewing||engine.playAttempt||queuedPlay);
+const patternPlaying=()=>mode==='pattern'&&!!(queuedPlay||!stopRequest&&(engine.previewing||engine.playAttempt));
 function toggleDrumMachinePlay(){
  if(!engine.ready)return openCloudPanel();if(engine.loading){toast('Wait for the project to finish loading.');return false;}
  if(patternPlaying()){queuedPlay=null;return stop();}
