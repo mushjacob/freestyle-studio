@@ -578,7 +578,7 @@ function queueHistoryStep(direction){
  if(tempoAdaptBlocked(direction==='redo'?'using Redo':'using Undo'))return Promise.resolve();
  if(historyQueueDepth>=HISTORY_QUEUE_LIMIT){clientLog('undo-queue',{event:'dropped_limit',direction,depth:historyQueueDepth});paintHistoryFeedback();return Promise.resolve();}
  const token=reserveHistoryPress(direction),epoch=historyQueueEpoch,scope=JSON.stringify(fileImportScope()),queuedAt=Date.now();lastHistoryPress={token,epoch};historyQueueDepth++;clientLog('undo-queue',{event:'queued',direction,depth:historyQueueDepth,optimistic:!!token,focus:document.activeElement?.tagName||null,inDialog:!!document.activeElement?.closest?.('dialog[open]')});
- const step=()=>{if(epoch!==historyQueueEpoch||scope!==JSON.stringify(fileImportScope())){clientLog('undo-queue',{event:'cancelled',direction,reason:epoch!==historyQueueEpoch?'earlier_step_failed':'project_changed'});if(token&&engine.patternHistory.reserved?.includes(token))engine.patternHistory.rollbackReserved('cancelled');return;}const before=lastOperationError,started=Date.now(),journal=engine.patternHistory?.snapshot?.();clientLog('undo-queue',{event:'start',direction,waitedMs:started-queuedAt,depth:historyQueueDepth,journal:journal?{hasJournal:journal.hasJournal,canUndo:journal.canUndo,canRedo:journal.canRedo,index:journal.index,entries:journal.entryCount,undoKind:journal.undoKind,redoKind:journal.redoKind,blocked:journal.blocked}:null,workspaceBusy:workspaceBusy()});let owner=null;const run=()=>{owner=historyRouteOwner(direction);return direction==='redo'?redoStep(owner):undoStep(owner);};return Promise.resolve(historyStepWaits()?waitForMixerSaves().then(run):run()).then(()=>{let failed=lastOperationError!==before;if(token&&!token.consumed&&engine.patternHistory.reserved?.includes(token)){engine.patternHistory.rollbackReserved('not_applied');failed=true;}if(!failed)historyRouteApplied(direction,owner);clientLog('undo-queue',{event:failed?'failed':'done',optimistic:!!token,direction,ms:Date.now()-started,error:failed?String(lastOperationError?.message||'').slice(0,240):null,status:String($('#status-message')?.textContent||'').slice(0,160),toast:String($('#toast')?.textContent||'').slice(0,160)});if(failed)historyQueueEpoch++;});};
+ const step=()=>{if(epoch!==historyQueueEpoch||scope!==JSON.stringify(fileImportScope())){clientLog('undo-queue',{event:'cancelled',direction,reason:epoch!==historyQueueEpoch?'earlier_step_failed':'project_changed'});if(token&&engine.patternHistory.reserved?.includes(token))engine.patternHistory.rollbackReserved('cancelled');return;}const before=lastOperationError,started=Date.now(),journal=engine.patternHistory?.snapshot?.();clientLog('undo-queue',{event:'start',direction,waitedMs:started-queuedAt,depth:historyQueueDepth,journal:journal?{hasJournal:journal.hasJournal,canUndo:journal.canUndo,canRedo:journal.canRedo,index:journal.index,entries:journal.entryCount,undoKind:journal.undoKind,redoKind:journal.redoKind,blocked:journal.blocked}:null,workspaceBusy:workspaceBusy()});let owner=null;const run=()=>{if(scope!==JSON.stringify(fileImportScope())){/* another project was opened during the wait */clientLog('undo-queue',{event:'cancelled',direction,reason:'project_changed'});return;}owner=historyRouteOwner(direction);return direction==='redo'?redoStep(owner):undoStep(owner);};return Promise.resolve(historyStepWaits()?waitForMixerSaves().then(run):run()).then(()=>{let failed=lastOperationError!==before;if(token&&!token.consumed&&engine.patternHistory.reserved?.includes(token)){engine.patternHistory.rollbackReserved('not_applied');failed=true;}if(!failed)historyRouteApplied(direction,owner);clientLog('undo-queue',{event:failed?'failed':'done',optimistic:!!token,direction,ms:Date.now()-started,error:failed?String(lastOperationError?.message||'').slice(0,240):null,status:String($('#status-message')?.textContent||'').slice(0,160),toast:String($('#toast')?.textContent||'').slice(0,160)});if(failed)historyQueueEpoch++;});};
  const run=(historyQueueDepth===1&&!duplicateQueueDepth?new Promise(resolve=>resolve(step())):Promise.all([historyQueue,duplicateQueue]).then(step)).finally(()=>{historyQueueDepth--;/* Illogic: refresh the status line once the queue drains (no stale progress text) */if(!historyQueueDepth)queueMicrotask(()=>{try{if(!historyFeedbackBusy())paintHistoryFeedback();}catch{}});});
  historyQueue=run.catch(()=>{});return run;
 }
@@ -4216,12 +4216,10 @@ var pendingTracks=[];// `var`: the Tracks area can render (and ask for pending r
 function beginPendingTrack({name='New Track',kind='audio'}={}){
  const laneIds=()=>(project?.cloud?.rawProject?.lanes||[]).map(lane=>lane.id),known=new Set(laneIds());
  /* landed(): the saved track is already drawn (the creation is still confirming): the placeholder row must not show beside it */
- const entry={name:String(name||'New Track'),kind:kind==='instrument'?'instrument':'audio',landed:()=>laneIds().some(id=>!known.has(id))};pendingTracks.push(entry);showPendingTracks();
+ const entry={name:String(name||'New Track'),kind:kind==='instrument'?'instrument':'audio',landed:()=>laneIds().some(id=>!known.has(id))};pendingTracks.push(entry);/* draws every waiting track in a row of its own */renderPlaylist();
  let done=false;return()=>{if(done)return;done=true;const at=pendingTracks.indexOf(entry);if(at>=0)pendingTracks.splice(at,1);try{renderPlaylist();}catch{}};
 }
 function withPendingTrack(spec,run){let done;try{done=beginPendingTrack(spec);}catch{done=()=>{};}return Promise.resolve().then(run).finally(done);}
-/** Twelve rows are always there; with more tracks than that none is free, and the Tracks area is drawn again with one more. */
-function showPendingTracks(){if($$('#track-lanes .track-label.logic-track-empty').length)paintPendingTracks();else renderPlaylist();}
 function paintPendingTracks(){
  if(!pendingTracks?.length)return;
  const free=$$('#track-lanes .track-label.logic-track-empty');
@@ -4241,11 +4239,13 @@ function paintPendingTracks(){
 }
 /** The row of a track being added, in the frame of the click (instant-track.js). */
 function showInstantTrack({name,kind}){
- const entry={name,kind:kind==='instrument'?'instrument':'audio',instant:true,landed:()=>false,row:null},before=logicShell?.state?.selectedTrack;pendingTracks.push(entry);showPendingTracks();
+ const entry={name,kind:kind==='instrument'?'instrument':'audio',instant:true,landed:()=>false,row:null},before=logicShell?.state?.selectedTrack;pendingTracks.push(entry);/* draws every waiting track in a row of its own */renderPlaylist();
  return{get row(){return entry.row;},select(){if(!Number.isInteger(entry.row))return;try{logicShell?.selectTrack(entry.row);}catch{}$('#track-lanes').children[entry.row]?.scrollIntoView?.({block:'nearest'});},
   /* A selection made while the track was being saved stays. */
   get selected(){const now=logicShell?.state?.selectedTrack;return now===(entry.row??before)||!Number.isInteger(now);},
-  remove(){const at=pendingTracks.indexOf(entry);if(at<0)return;pendingTracks.splice(at,1);try{renderPlaylist();}catch{}}};
+  remove(){
+   const at=pendingTracks.indexOf(entry);if(at<0)return;const now=logicShell?.state?.selectedTrack,chosen=pendingTracks.find(other=>other!==entry&&other.instant&&other.row===now);pendingTracks.splice(at,1);try{renderPlaylist();}catch{}
+   /* A track added before it was refused: the chosen one moved up a row. */if(chosen&&entry.row!==now&&Number.isInteger(chosen.row)&&chosen.row!==now)try{logicShell?.selectTrack(chosen.row);}catch{}}};
 }
 /** Undo of Add Track deletes the lane only while it is still empty; Redo restores the same lane with its chain. */
 function instantTrackUndo(laneId){

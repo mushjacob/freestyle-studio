@@ -25,14 +25,39 @@ test('it follows its track when the rows move, and is refused when the track is 
  const gone=recorder({onWait:({project})=>{project.cloud.timelineLaneIds=['a'];}});assert.equal(await gone.done,false);assert.deepEqual(gone.made,[]);assert.match(gone.failed[0],/no longer there/);
 });
 
-function tracks({free}){
- const drawn=[],shell={state:{selectedTrack:1},selectTrack(row){this.state.selectedTrack=row;}};
- const show=new Function('logicShell','drawn',`let pendingTracks=[],free=${free};const $$=()=>Array(free).fill({}),$=()=>({children:[]}),renderPlaylist=()=>{drawn.push('all');free=Math.max(free,pendingTracks.length);paintPendingTracks();},paintPendingTracks=()=>{drawn.push('row');pendingTracks.forEach((entry,index)=>{if(index<free)entry.row=20+index;});};
-  ${cut('function showPendingTracks()','function paintPendingTracks()')}
+// The rows of the Tracks area as app.js draws them: how many there are, which are empty, and who waits in them.
+function tracks(count){
+ const shell={state:{selectedTrack:1},selectTrack(row){this.state.selectedTrack=row;}},lanes=Array.from({length:count},(_,index)=>'lane-'+index),amount=/const laneCount=(Math\.max\(.*?\)\+1\)\));/.exec(app)[1];
+ const show=new Function('logicShell','lanes',`let pendingTracks=[],rows=[];const project={cloud:{timelineLaneIds:lanes}},allClips=()=>[],window={};
+  const row=track=>({dataset:{track:String(track)},className:track<lanes.length?'real':'logic-track-empty',classList:{toggle(){}},closest:()=>null,removeAttribute(){},setAttribute(){}});
+  const $$=()=>rows.filter(item=>item.className==='logic-track-empty'),$=()=>({children:[]}),logicTrackHeaderHtml=()=>'',document={createElement:()=>({firstElementChild:{querySelectorAll:()=>[],querySelector:()=>null,innerHTML:''}})};
+  const renderPlaylist=()=>{const laneCount=${amount};rows=Array.from({length:laneCount},(_,track)=>row(track));paintPendingTracks();};
+  ${cut('function paintPendingTracks()','/** The row of a track being added')}
   ${cut('function showInstantTrack(','/** Undo of Add Track')}
-  return showInstantTrack;`)(shell,drawn);return{show,shell,drawn};
+  renderPlaylist();return{showInstantTrack,render:renderPlaylist};`)(shell,lanes);
+ // As InstantTracks does it: the lane is drawn, then the waiting row goes, then the new lane is chosen if its row still was.
+ const land=(row,id)=>{const asked=row.selected;lanes.push(id);show.render();row.remove();if(asked)shell.selectTrack(lanes.indexOf(id));};
+ const add=name=>{const row=show.showInstantTrack({name,kind:'instrument'});row.select();return row;};return{shell,lanes,add,land};
 }
-test('a new track gets a row and the selection also when no empty row is left',()=>{
- for(const free of [0,3]){const t=tracks({free}),row=t.show({name:'Keys',kind:'instrument'});row.select();assert.equal(t.shell.state.selectedTrack,20);assert.equal(row.selected,true);assert.equal(t.drawn.includes('all'),free===0);t.shell.selectTrack(4);assert.equal(row.selected,false);}
+for(const count of [3,10,11,12,15]){
+ test(`${count} tracks: one new track has its row and the selection at once, and keeps it when it is saved`,()=>{
+  const t=tracks(count),row=t.add('A');assert.equal(row.row,count);assert.equal(t.shell.state.selectedTrack,count);t.land(row,'A');assert.equal(t.lanes[t.shell.state.selectedTrack],'A');
+ });
+ test(`${count} tracks: two added quickly have a row each, and the last one stays chosen`,()=>{
+  const t=tracks(count),a=t.add('A'),b=t.add('B');assert.deepEqual([a.row,b.row],[count,count+1]);assert.equal(t.shell.state.selectedTrack,count+1);t.land(a,'A');assert.equal(t.shell.state.selectedTrack,count+1);assert.equal(b.row,count+1);t.land(b,'B');assert.equal(t.lanes[t.shell.state.selectedTrack],'B');
+ });
+ test(`${count} tracks: when the first of two is refused, the second moves up and stays chosen`,()=>{
+  const t=tracks(count),a=t.add('A'),b=t.add('B');a.remove();assert.equal(b.row,count);assert.equal(t.shell.state.selectedTrack,count);t.land(b,'B');assert.equal(t.lanes[t.shell.state.selectedTrack],'B');
+ });
+}
+test('a track chosen while the new one is saved stays chosen',()=>{const t=tracks(12),row=t.add('A');t.shell.selectTrack(4);t.land(row,'A');assert.equal(t.shell.state.selectedTrack,4);});
+
+test('an Undo that waited is not applied to a project opened meanwhile',async()=>{
+ const applied=[],log=[],scope={projectId:'p1'};let waiting=true,release;
+ const queue=new Function('applied','log','scope','wait','waits',`let historyQueue=Promise.resolve(),historyQueueDepth=0,historyQueueEpoch=0,lastHistoryPress=null,lastOperationError=null;const HISTORY_QUEUE_LIMIT=32,duplicateQueueDepth=0,duplicateQueue=Promise.resolve(),engine={patternHistory:null},document={activeElement:null};
+  const tempoAdaptBlocked=()=>false,reserveHistoryPress=()=>null,fileImportScope=()=>scope,clientLog=(name,data)=>log.push(data.event+':'+(data.reason||'')),workspaceBusy=()=>false,historyRouteOwner=()=>null,historyRouteApplied=()=>{},historyStepWaits=waits,waitForMixerSaves=wait,undoStep=()=>applied.push(scope.projectId),redoStep=undoStep,$=()=>null,historyFeedbackBusy=()=>true,paintHistoryFeedback=()=>{};
+  ${cut('function queueHistoryStep(','// A Mixer gesture, pattern slice')}
+  return queueHistoryStep;`)(applied,log,scope,()=>new Promise(resolve=>{release=()=>{waiting=false;resolve();};}),()=>waiting);
+ const first=queue('undo');await new Promise(resolve=>setTimeout(resolve,5));scope.projectId='p2';release();await first;assert.deepEqual(applied,[]);assert.ok(log.includes('cancelled:project_changed'));
+ await queue('undo');assert.deepEqual(applied,['p2'],'a new press works there');
 });
-test('the Tracks area is drawn with a row for each track being added',()=>{assert.match(app,/const laneCount=Math\.max\(12,\(project\.cloud\?\.timelineLaneIds\?\.length\|\|0\)\+\(pendingTracks\?\.length\|\|0\)/);});

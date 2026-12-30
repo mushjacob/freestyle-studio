@@ -133,19 +133,31 @@ function mergeScore(row,before,confirmed){
  return out;
 }
 
-const blankScore=pattern=>[pattern.steps,pattern.notes,pattern.cloudSources].every(map=>!Object.keys(map||{}).length);
-const heard=map=>Object.fromEntries(Object.entries(map||{}).filter(([,list])=>(list||[]).some(Boolean)));
+const isBlank=pattern=>[pattern.steps,pattern.notes,pattern.cloudSources].every(map=>!Object.keys(map||{}).length);
 const cellsOf=list=>(list||[]).flatMap((step,index)=>step?[[index,step===true?100:Math.round(Number(step)*128)]]:[]);
-const notesOf=list=>(list||[]).map(note=>[Number(note.start??0),Number(note.duration??.25),Number(note.pitch??60),Math.round(Number(note.velocity??.8)*127),!!note.muted,!!note.slide].join()).sort();
-const heardScore=({steps,notes})=>[Object.fromEntries(Object.entries(heard(steps)).map(([key,list])=>[key,cellsOf(list)])),Object.fromEntries(Object.entries(heard(notes)).map(([key,list])=>[key,notesOf(list)]))];
-/** The score of a new pattern that was saved, with some of its score, while more was entered. Here its rows are the project's
- * channels, there the pattern's own ones: they belong together when they play the same source. null unless what was sent is
- * exactly what was saved and every row that is used has its place. */
-function newPatternScore(row,before,saved,local,confirmed){
- const saves=new Map(Object.entries(saved.cloudSources||{}).map(([key,source])=>[String(source),key])),known=new Set((confirmed.channels||[]).map(channel=>channel.id)),sourceOf=new Map((local.channels||[]).map(channel=>[channel.id,String(channel.sourceId??channel.id)]));
- const place=key=>saves.get(sourceOf.get(key)??key)??(known.has(key)?key:null);
- const moved=map=>{const out={};for(const [key,list] of Object.entries(map||{})){const to=place(key);if(to===null){if((list||[]).some(Boolean))return null;continue;}if(Object.hasOwn(out,to))return null;out[to]=clone(list);}return out;};
- const [oldSteps,oldNotes,steps,notes]=[before.steps,before.notes,row.steps,row.notes].map(moved);if(!oldSteps||!oldNotes||!steps||!notes||!same(heardScore({steps:oldSteps,notes:oldNotes}),heardScore(saved)))return null;
+/** Notes by their place in ticks, as they are saved: a note that was not on the grid comes back rounded. */
+const notesOf=(list,ppq)=>(list||[]).map(note=>[Math.round(Number(note.start??0)*ppq),Math.max(1,Math.round(Number(note.duration??.25)*ppq)),Number(note.pitch??60),Math.round(Number(note.velocity??.8)*127),!!note.muted,!!note.slide].join()).sort();
+const heardScore=({steps,notes},ppq)=>{const used=(map,read)=>Object.fromEntries(Object.entries(map||{}).map(([key,list])=>[key,read(list)]).filter(([,list])=>list.length));return[used(steps,cellsOf),used(notes,list=>notesOf(list,ppq))];};
+/** What was entered in a new pattern while it was being saved, for the pattern as it came back. Its rows are named after
+ * the project's channels, and a channel can have another name now: the pattern got rows of its own, or its sound became
+ * shared by several patterns. A row goes to the channel that plays the same source. null (refuse the edit) when a row has
+ * no certain place, or when what was sent is not exactly what was saved. */
+function newPatternScore(row,before,saved,{local={},base={},confirmed={}}){
+ const list=project=>Array.isArray(project.channels)?project.channels:[],mine=new Map(list(local).map(channel=>[channel.id,channel])),old=new Set(list(base).map(channel=>channel.id)),there=list(confirmed),known=new Set([...there.map(channel=>channel.id),...[...mine.keys()].filter(id=>!old.has(id))]);
+ const own=new Map(Object.entries(saved.cloudSources||{}).map(([key,source])=>[String(source),key]));
+ const place=key=>{
+  const channel=mine.get(key),source=String(row.cloudSources?.[key]??before.cloudSources?.[key]??channel?.sourceId??key);if(own.has(source))return own.get(source);if(known.has(key))return key;
+  const same=there.filter(item=>item.patternSource&&String(item.sourceId)===source);return(same.find(item=>channel?.patternId!=null&&item.patternId===channel.patternId)??(same.length===1?same[0]:null))?.id??null;
+ };
+ const moved=(map,holds)=>{const out={};for(const [key,value] of Object.entries(map||{})){const to=place(key);if(to===null){if(holds(value))return null;continue;}if(Object.hasOwn(out,to))return null;out[to]=clone(value);}return out;};
+ const some=value=>(value||[]).some(Boolean),[oldSteps,oldNotes,steps,notes]=[before.steps,before.notes,row.steps,row.notes].map(map=>moved(map,some));if(!oldSteps||!oldNotes||!steps||!notes)return null;
+ if(isBlank(before)&&isBlank(saved)){
+  const out={steps,notes};if(Object.keys(row.cloudSources||{}).length){out.cloudSources=moved(row.cloudSources,()=>true);if(!out.cloudSources)return null;}
+  if(row.cloudStepPiano?.length){out.cloudStepPiano=row.cloudStepPiano.map(state=>({...clone(state),channelId:place(state.channelId)}));if(out.cloudStepPiano.some(state=>state.channelId===null))return null;}
+  return out;
+ }
+ const dto=saved.cloudRaw?.data?.pattern?saved.cloudRaw.data:saved.cloudRaw,ppq=Number(dto?.ppq)>0?Number(dto.ppq):96;
+ if(!same(row.cloudSources,before.cloudSources)||!same(row.cloudStepPiano,before.cloudStepPiano)||!same(heardScore({steps:oldSteps,notes:oldNotes},ppq),heardScore(saved,ppq)))return null;
  // Rows that did not change here stay as they were saved (their notes have saved ids).
  const merge=(now,was,stored)=>{const out=clone(stored||{});for(const key of new Set([...Object.keys(now),...Object.keys(was)]))if(!same(now[key],was[key]))out[key]=now[key]??[];return out;};
  return {steps:merge(steps,oldSteps,saved.steps),notes:merge(notes,oldNotes,saved.notes)};
@@ -163,11 +175,12 @@ function mergeRows(kind,local=[],base=[],confirmed=[],map={},project={}){
   if(kind==='patterns'){
    if(saved.id===row.id){out.push(mergePattern(row,before,saved));continue;}
    // A new pattern got its saved id meanwhile. Its own values (length, name) carry over, and so does the score entered
-   // since. Any other change names the pattern's sources, which are new too.
-   const changed=Object.keys({...before,...row}).filter(key=>key!=='id'&&!same(row[key],before[key])&&(object(row[key])||object(before[key])||Array.isArray(row[key])||Array.isArray(before[key])));
-   if(changed.length&&!(blankScore(before)&&blankScore(saved))){
-    const score=changed.every(key=>key==='steps'||key==='notes')?newPatternScore(row,before,saved,project.local||{},project.confirmed||{}):null;if(!score)throw conflict();
-    out.push({...fieldMerge(row,before,saved),...score,id:saved.id});continue;
+   // since. Any other change names what was replaced.
+   const score=['steps','notes','cloudSources','cloudStepPiano'],changed=Object.keys({...before,...row}).filter(key=>key!=='id'&&!same(row[key],before[key])&&[row[key],before[key]].some(value=>value&&typeof value==='object'));
+   if(changed.length){
+    const moved=changed.every(key=>score.includes(key))?newPatternScore(row,before,saved,project):null;if(!moved)throw conflict();
+    const own=clone(row),was=clone(before);for(const key of score){delete own[key];delete was[key];}
+    out.push({...fieldMerge(own,was,saved),...moved,id:saved.id});continue;
    }
    out.push({...fieldMerge(row,before,saved),id:saved.id});continue;
   }
@@ -188,7 +201,7 @@ export function rebaseLocalEdits(local,base,confirmed,ids={}){
  if(!object(local)||!object(base)||!object(confirmed))throw conflict('Reload the project before editing again.');
  const patternMap=ids.patterns||{},clipMap=ids.placements||{},out={};
  for(const key of new Set([...Object.keys(confirmed),...Object.keys(local),...Object.keys(base)])){
-  if(KEYED.includes(key)&&(Array.isArray(local[key])||Array.isArray(confirmed[key]))){out[key]=mergeRows(key,local[key]||[],base[key]||[],confirmed[key]||[],key==='patterns'?patternMap:key==='clips'?clipMap:{},{local,confirmed});continue;}
+  if(KEYED.includes(key)&&(Array.isArray(local[key])||Array.isArray(confirmed[key]))){out[key]=mergeRows(key,local[key]||[],base[key]||[],confirmed[key]||[],key==='patterns'?patternMap:key==='clips'?clipMap:{},{local,base,confirmed});continue;}
   if(key==='cloud'){if(Object.hasOwn(confirmed,key))out[key]=clone(confirmed[key]);continue;}
   const value=same(local[key],base[key])?confirmed[key]:local[key];
   if(value!==undefined||Object.hasOwn(same(local[key],base[key])?confirmed:local,key))out[key]=clone(value);
