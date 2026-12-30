@@ -508,7 +508,8 @@ function historyFeedbackMessage(message){
  let pending=null;try{pending=direction?engine.patternHistory?.pendingLabel?.(direction):null;}catch{}if(pending?.label)return`${pending.direction==='redo'?'Redo':'Undo'}: ${pending.label}`;
  return direction==='redo'?'Redoing edits in Freestyle…':direction==='undo'?'Undoing edits in Freestyle…':'Applying history in Freestyle…';
 }
-function renderHistoryControls(){const disabled=!engine.ready||historyFeedbackBusy();for(const selector of ['#undo','#redo','#piano-undo']){const button=$(selector);if(button){button.disabled=disabled;button.setAttribute('aria-busy',String(historyFeedbackBusy()));}}}
+// The arrows stay on while a step is being saved: a press then waits in the same queue as ⌘Z (queueHistoryStep) instead of being lost.
+function renderHistoryControls(){const disabled=!engine.ready;for(const selector of ['#undo','#redo','#piano-undo']){const button=$(selector);if(button){button.disabled=disabled;button.setAttribute('aria-busy',String(historyFeedbackBusy()));}}}
 function paintHistoryFeedback(){renderHistoryControls();if(historyUiOperation&&historyUiOperation.scope!==JSON.stringify(fileImportScope()))return;if(historyFeedbackBusy()){const message=filePickerFeedbackMessage(historyFeedbackMessage(''));$('#status-message').textContent=message;$('#hint').textContent=message;return;}
  // QA round 30: once no history step is saving any more, FL's hint panel names the step just
  // applied ("Undone: …" / "Redone: …") — also when the press finished while others were still
