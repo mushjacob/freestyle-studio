@@ -111,8 +111,9 @@ body.tl-app button,body.tl-app input,body.tl-app select,body.tl-app textarea{fon
 #tl-header .tl-transport>button:first-child{width:48px!important;padding-left:4px!important}
 #tl-header .tl-transport svg{width:22px;height:22px}
 #tl-header #play::before{content:"";width:13px;height:16px;background:#fff;clip-path:polygon(0 0,100% 50%,0 100%);margin-left:2px;transition:clip-path .12s ease,background-color .12s ease}
-#tl-header #play.playing::before{clip-path:polygon(0 0,100% 0,100% 100%,0 100%);width:13px;height:13px;margin-left:0;border-radius:2px}
-#tl-header #play.playing{color:#fff!important}
+#tl-header #play:is(.playing,.starting)::before{clip-path:polygon(0 0,100% 0,100% 100%,0 100%);width:13px;height:13px;margin-left:0;border-radius:2px}
+/* pressed is playing: the sound follows a moment later, and another press takes it back */
+#tl-header #play:is(.playing,.starting){color:#fff!important}
 #tl-header #record{margin:0!important}
 #tl-header #record::before{content:"";width:18px;height:18px;border-radius:50%;background:var(--tl-red);transition:transform .12s ease,border-radius .12s ease,box-shadow .2s ease}
 #tl-header #record:hover::before{transform:scale(1.08)}

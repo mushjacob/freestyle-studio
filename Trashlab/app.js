@@ -2050,9 +2050,11 @@ function addEffect(c,row,item,replacing=null){
  const done=effectAdds.then(run,run);effectAdds=done.catch(()=>{});return done;
 }
 function renderEffectCards(row,c,plugins,{busy,reading,scope,owner}){
- // An instrument has its own tab (tl-instrument.js): the cards are the effects after it.
- if(row?.laneKind==='instrument'){const instrument=splitLogicChain(plugins,row.laneKind,{instrumentTypes:logicInstrumentTypes()}).instrument;if(instrument)plugins=plugins.filter(plugin=>plugin.index!==instrument.index);}
  const host=$('#effect-rack');if(!host||$('#mixer')?.classList.contains('hidden')||!row||!restMixer?.isRestMode){host?.classList.remove('has-cards');return;}
+ // An instrument has its own tab (tl-instrument.js): the cards are the effects after it. While the chain is being read the
+ // plug-ins have no slot number yet, only the key they were saved with.
+ const instrument=row.laneKind==='instrument'?splitLogicChain(plugins,row.laneKind,{instrumentTypes:logicInstrumentTypes()}).instrument:null;
+ if(instrument)plugins=plugins.filter(plugin=>plugin!==instrument&&(Number.isInteger(instrument.index)?plugin.index!==instrument.index:!instrument.pluginKey||plugin.pluginKey!==instrument.pluginKey));
  effectsPanel||=new EffectsPanel({fail,log:clientLog,idle:pluginDialogIdle,
   controller:card=>new MixerToolsController(scopedMixerOptions(card.c)),
   read:async(controller,plugin)=>{if(!controller.adoptSavedSlot({...plugin,savedChain:true}))await controller.ensurePlugin(plugin,{cached:true});await controller.readPlugin(plugin.index);for(let page=0;page<12&&controller.parameterPagination?.hasMore;page++)await controller.loadMoreParameters();},
