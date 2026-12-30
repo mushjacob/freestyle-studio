@@ -47,8 +47,9 @@ function stoppedPlayReceipt(receipt){
  return status?.is_playing===false||status?.isPlaying===false;
 }
 function previewFailureReceipt(error){const result=error?.result?.response??error?.result;return result&&typeof result==='object'&&['sample_errors','complete','scheduled_sample_clips','scheduled_midi_notes','scheduled_midi_messages'].some(key=>Object.hasOwn(result,key))?result:null;}
+const sameTrack=(session,trackId)=>typeof session.sameTrack==='function'?session.sameTrack(trackId):session.trackId===trackId;
 const cloudScope=engine=>({projectId:engine.projectId,contextTrackId:engine.session.trackId,loadVersion:engine.loadVersion||0,contextVersion:engine.session.contextVersion||0});
-const currentCloudScope=(engine,scope)=>engine.ready&&!engine.loading&&engine.projectId===scope.projectId&&engine.session.projectId===scope.projectId&&engine.session.trackId===scope.contextTrackId&&(engine.loadVersion||0)===scope.loadVersion&&(engine.session.contextVersion||0)===scope.contextVersion;
+const currentCloudScope=(engine,scope)=>engine.ready&&!engine.loading&&engine.projectId===scope.projectId&&engine.session.projectId===scope.projectId&&sameTrack(engine.session,scope.contextTrackId)&&(engine.loadVersion||0)===scope.loadVersion&&(engine.session.contextVersion||0)===scope.contextVersion;
 function requireCloudScope(engine,scope){if(!scope.projectId||!scope.contextTrackId||!currentCloudScope(engine,scope))throw Object.assign(new Error('The cloud project or engine context changed during this operation.'),{name:'AbortError',code:'cloud_scope_changed'});}
 function sessionTransportKnown(engine,position){
  if(position?.transportKnown===true||typeof position?.clockSource==='string'&&position.clockSource&&position.clockSource!=='none')return true;

@@ -15,7 +15,7 @@ const fail=message=>new Error(message),near=(a,b)=>finite(a)&&finite(b)&&Math.ab
 const fields=['patternId','laneId','name','startMs','durationMs','loopDurationMs','offsetMs','repeatCount','windowMs','busId','muted','soloed'];
 const updated=['updatedAt','updated_at'],created=['createdAt','created_at'],serverStamps=[...updated,'editUrl','edit_url'];
 const readonly=['id','projectId','project_id','createdByUserId','laneName','pattern','notes',...updated,...created];
-const creationKeys=new Set([...fields,...readonly,'loopPhaseMs','sourceBusOverrides','displayOrder','deleted']);
+const creationKeys=new Set([...fields,...readonly,'loopPhaseMs','sourceBusOverrides','displayOrder','deleted','gain','timingBpm']);
 const aliases=new WeakSet();
 const aliasPhasePolicies=new WeakMap();
 const freeze=value=>{if(value&&typeof value==='object'){Object.values(value).forEach(freeze);Object.freeze(value);}return value;};
@@ -102,7 +102,7 @@ export function placementProtectedProject(project,placementId){
 export function placementCreationBody(value,{intent=false,phaseWritable=false}={}){
  const writable=writeFields(phaseWritable);
  const raw=value?.canonical??value;document(raw,{saved:id(raw?.id)});
- if(intent&&id(raw.id)||Object.keys(raw).some(key=>!creationKeys.has(key))||!phaseWritable&&raw.loopPhaseMs!==0||Object.keys(raw.sourceBusOverrides).length||raw.displayOrder!==undefined&&(!integer(raw.displayOrder)||raw.displayOrder>1000000)||raw.deleted!==undefined&&raw.deleted!==false)throw fail('This placement has phase, routing or metadata outside the exact creation contract.');
+ if(intent&&id(raw.id)||Object.keys(raw).some(key=>!creationKeys.has(key))||!phaseWritable&&raw.loopPhaseMs!==0||Object.keys(raw.sourceBusOverrides).length||raw.displayOrder!==undefined&&(!integer(raw.displayOrder)||raw.displayOrder>1000000)||raw.deleted!==undefined&&raw.deleted!==false||(raw.gain??1)!==1/* a create cannot set it */||(raw.timingBpm??null)!==null)throw fail('This placement has phase, routing or metadata outside the exact creation contract.');
  if(phaseWritable)validatePhase(raw);
  const body={};for(const key of writable){if(key==='windowMs'&&raw[key]===null)continue;body[key]=scalar(key,raw[key]);}
  // displayOrder (Timeline row order) is a declared createPatternPlacement field

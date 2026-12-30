@@ -110,13 +110,29 @@ export class AudacityWorkspace {
    const audioFileId=registered?.audioFileId||registered?.sample?.audioFileId||registered?.audio_file_id||registered?.sample?.audio_file_id;
    if(!audioFileId)throw new Error('Freestyle registered the sound without returning its audioFileId.');
    if((this.getProject().cloud?.projectId||this.engine.projectId||this.getProject().id)!==projectId)throw new Error('The cloud project changed before the sound was placed.');
-   this.engine.onStatus?.(`Placing ${name} on the timeline…`);
+   return await this.placeRegisteredSound(projectId,{audioFileId,name},{startSec,laneId});
+  }finally{this.busy=false;document.body.classList.remove('au-cloud-busy');}
+ }
+ /** A sound that is in the project's sample pool: its clip at startSec, on laneId or on a new track. */
+ async placeRegisteredSound(projectId,{audioFileId,name},{startSec=0,laneId=null}={}){
+   this.engine.onStatus?.(`Placing ${name} on the timeline…`);const uid=()=>globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`,unwrap=result=>{const data=result?.structuredContent??result;return data?.response??data?.data??data;};
    const request={audio_file_id:audioFileId,startMs:Math.max(0,Math.round((Number(startSec)||0)*1000)),name,...laneId?{laneId}:{}};
-   const raw=await this.engine.session.call('place_pattern_sample_on_timeline',{project_id:projectId,...request,idempotency_key:uid()}),placed=unwrap(raw);
+   let raw;for(let attempt=0;;attempt++)try{raw=await this.engine.session.call('place_pattern_sample_on_timeline',{project_id:projectId,...request,idempotency_key:uid()});break;}
+   // Something else was saved in between: nothing was placed, so it is placed again on the project as it is now.
+   catch(error){if(attempt>=3||Number(error?.status)!==412||error.operationUncertain===true)throw error;await this.engine.refresh();}
+   const placed=unwrap(raw);
    // Undo: hand the server's Undo receipt to the pattern-clips history (the same sample-place entry the rack records).
    if(!this.patternClips?.controller?.recordSamplePlace?.(projectId,request,placed))this.engine.onStatus?.(`${name} placed; Freestyle returned no Undo receipt for it.`);
    await this.engine.refresh();this.engine.onStatus?.(`${name} placed on the timeline.`);return placed;
-  }finally{this.busy=false;document.body.classList.remove('au-cloud-busy');}
+ }
+ /** + in the sound library: at the cursor, on the first audio track without a clip, else on a new track. */
+ async addRegisteredSound({projectId,source,retry=false}){
+  // A try before this one can have placed the clip without a confirmation.
+  if(retry){await this.engine.refresh();if((this.getProject().audioClips||[]).some(clip=>(clip.audioFileId??clip.cloudRaw?.audioFileId)===source.audioFileId))return;}
+  const free=this.tracks.find(track=>typeof track.laneId==='string'&&track.laneId&&track.channel?.type==='audio'&&!track.channel.patternSource&&!track.clips.length);
+  this.busy=true;document.body.classList.add('au-cloud-busy');
+  try{return await this.placeRegisteredSound(projectId,{audioFileId:source.audioFileId,name:String(source.name||'Sample').trim().slice(0,60)||'Sample'},{startSec:this.selection.start,laneId:free?.laneId||null});}
+  finally{this.busy=false;document.body.classList.remove('au-cloud-busy');}
  }
  async run(fn){try{return await fn();}catch(e){if(e.name!=='AbortError')this.onError(e);}}
  async action(name,args,options={}){if(!this.engine.ready){if(this.engine.loading)throw new Error('Connecting the Freestyle engine… Edits unlock when the live session is ready.');return this.connect();}this.assertOwnedEditsSettled();if(this.busy)throw new Error('Wait for the current cloud edit to finish.');this.busy=true;document.body.classList.add('au-cloud-busy');try{await this.engine.flush();this.engine.onStatus('Sending '+name.replaceAll('_',' ')+' to Freestyle…');await this.engine.session.action(name,args,options);this.verifyTrackAction(name,args);this.engine.onStatus('Cloud command completed; project state refreshed');}finally{this.busy=false;document.body.classList.remove('au-cloud-busy');}}

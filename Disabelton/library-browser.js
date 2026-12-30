@@ -113,12 +113,12 @@ async function defaultCall(name,args){
 }
 /** Mount with new CloudLibraryBrowser({container,searchInput,getProject,call,...}).mount(). */
 export class CloudLibraryBrowser{
- constructor({catalogPreview=false,container,searchInput,previewContainer=null,getProject=()=>null,getFeatureProject=getProject,featureOperations,client=new StudioApiClient(),getRegistrationScope=null,idFactory=()=>globalThis.crypto.randomUUID(),call=defaultCall,onPatternApply,onSampleMaterialized,onPreview,onAuditionSample=null,prepareMedia,inspectMediaError=null,onImportAudio,onWriteState=()=>{},onError=()=>{},onStatus=()=>{},audioFactory,favoriteStore=defaultFavoriteStore(),monitor=null}={}){
+ constructor({catalogPreview=false,container,searchInput,previewContainer=null,getProject=()=>null,getFeatureProject=getProject,featureOperations,client=new StudioApiClient(),getRegistrationScope=null,idFactory=()=>globalThis.crypto.randomUUID(),call=defaultCall,onPatternApply,onSampleMaterialized,onAddStart=null,waitReady=null,onPreview,onAuditionSample=null,prepareMedia,inspectMediaError=null,onImportAudio,onWriteState=()=>{},onError=()=>{},onStatus=()=>{},onProgress=onStatus,audioFactory,favoriteStore=defaultFavoriteStore(),monitor=null}={}){
   this.favoriteStore=favoriteStore;let stored=[];try{stored=list(favoriteStore?.read?.());}catch{}this.favorites=new Set(stored.filter(id=>typeof id==='string'));this.favoritesOnly=false;this.keywordTags=[];
   this.container=typeof container==='string'?globalThis.document?.querySelector(container):container??globalThis.document?.querySelector('#browser-tree');
   this.searchInput=typeof searchInput==='string'?globalThis.document?.querySelector(searchInput):searchInput;
   this.previewContainer=typeof previewContainer==='string'?globalThis.document?.querySelector(previewContainer):previewContainer;this.previewLoop=false;this.previewVolume=1;
-  this.getProject=getProject;this.getFeatureProject=getFeatureProject;this.featureOperations=featureOperations;this.client=client;this.getRegistrationScope=getRegistrationScope;this.idFactory=idFactory;this.registrationRecords=[];this.catalogPreview=catalogPreview===true;this.catalogPreviewUrls=new Map();this.previewRetryAt=0;this.autoPreview=(()=>{try{return globalThis.localStorage?.getItem('disabelton:browser-preview')!=='0';}catch{return true;}})();this.featureProject=null;this.unavailable=false;this.notice=null;this.onImportAudio=onImportAudio||(()=>globalThis.document?.querySelector('#import-audio')?.click());this.call=call;this.onPatternApply=onPatternApply;this.onSampleMaterialized=onSampleMaterialized;this.onPreview=onPreview;this.onAuditionSample=onAuditionSample;this.auditionedSamples=new Map();this.prepareMedia=prepareMedia;this.inspectMediaError=inspectMediaError;this.previewErrorStates=new WeakMap();this.onWriteState=onWriteState;this.onError=onError;this.onStatus=onStatus;this.audioFactory=audioFactory||(()=>new Audio());
+  this.getProject=getProject;this.getFeatureProject=getFeatureProject;this.featureOperations=featureOperations;this.client=client;this.getRegistrationScope=getRegistrationScope;this.idFactory=idFactory;this.registrationRecords=[];this.catalogPreview=catalogPreview===true;this.catalogPreviewUrls=new Map();this.previewRetryAt=0;this.autoPreview=(()=>{try{return globalThis.localStorage?.getItem('disabelton:browser-preview')!=='0';}catch{return true;}})();this.featureProject=null;this.unavailable=false;this.notice=null;this.onImportAudio=onImportAudio||(()=>globalThis.document?.querySelector('#import-audio')?.click());this.call=call;this.onPatternApply=onPatternApply;this.onSampleMaterialized=onSampleMaterialized;this.onAddStart=onAddStart;this.waitReady=waitReady;this.onPreview=onPreview;this.onAuditionSample=onAuditionSample;this.auditionedSamples=new Map();this.prepareMedia=prepareMedia;this.inspectMediaError=inspectMediaError;this.previewErrorStates=new WeakMap();this.onWriteState=onWriteState;this.onError=onError;this.onStatus=onStatus;this.onProgress=onProgress;this.audioFactory=audioFactory||(()=>new Audio());
   // Preview audio follows the toolbar monitor volume (the listening level), like every other sound in the studio.
   this.monitor=monitor;this.mediaCache=new Map();this.mediaWarming=new Set();
   if(monitor?.addEventListener){this.monitorVolumeListener=()=>{if(this.audio)this.applyPreviewVolume(this.audio);};monitor.addEventListener('volume',this.monitorVolumeListener);}
@@ -255,26 +255,27 @@ export class CloudLibraryBrowser{
    if(generation!==this.generation)return this.rows;const filters=this.filters(),query=(filters.search||'').toLowerCase();this.rows=snapshot.rows.filter(item=>(!query||`${item.name||''} ${list(item.tags).join(' ')}`.toLowerCase().includes(query))&&(!filters.category||item.libraryCategory===filters.category)&&(!filters.tag||list(item.tags).includes(filters.tag))).map(item=>({...item,projectId:snapshot.context.projectId,_projectSampleScope:JSON.stringify(snapshot.context)}));this.total=snapshot.total;this.nextCursor=snapshot.nextCursor;this.truncated=snapshot.truncated;this.busy=false;this.render();return this.rows;
   }catch(error){if(generation!==this.generation)return this.rows;this.busy=false;this.error=error;this.render();throw error;}
  }
- async addRegisteredSample(item,{projectId,project,targetPatternId}){
+ async addRegisteredSample(item,{projectId,project,targetPatternId,shown=null}){
   const scope=structuredClone(this.projectSampleContext()),key=JSON.stringify([projectId,targetPatternId,item.id]);
-  const guard=()=>{if(scope.projectId!==projectId||JSON.stringify(scope)!==JSON.stringify(this.projectSampleContext()))throw new Error('The project sample context changed. Return to its original project before adding it.');};guard();
-  if(item.projectId!==projectId||item._projectSampleScope!==JSON.stringify(scope))throw new Error('This project sample belongs to a previous Browser context. Refresh Current project before adding it.');
-  if(this.sampleAttachments.some(record=>record.key===key&&record.attempted&&record.status!=='attached'))throw new Error('This sample has an unconfirmed attachment. Inspect the target pattern before adding it again.');
+  const guard=()=>{if(scope.projectId!==projectId||this.projectSampleContext().projectId!==projectId)throw new Error('Another project was opened before this sound was added. It is kept with the sounds of its own project.');};guard();
+  if(item.projectId!==projectId)throw new Error('Another project was opened before this sound was added. It is kept with the sounds of its own project.');
+  const retry=this.sampleAttachments.some(record=>record.key===key&&record.attempted&&record.status!=='attached');
   // Re-read canonical pages before attachment; a dragged row is never authority.
   let snapshot=await this.projectSamples.load();guard();let row;
   while(!(row=snapshot.rows.find(sample=>sample.id===item.id))&&snapshot.hasMore){snapshot=await this.projectSamples.loadMore();guard();}
   if(!row||row.audioFileId!==item.audioFileId)throw new Error('This registered sample changed or was removed. Refresh Current project before adding it.');
-  const current=await this.projectContext();guard();if(current.projectId!==projectId||current.project.selectedPattern!==targetPatternId)throw new Error('The target pattern changed before adding the project sample.');
+  const current=await this.projectContext();guard();if(current.projectId!==projectId)throw new Error('Another project was opened before this sound was added. It is kept with the sounds of its own project.');
   const materialized=registeredProjectSampleSource(row.raw,projectId,{createId:this.idFactory}),record={key,attempted:false,status:'preparing'};this.sampleAttachments.push(record);
-  const payload={projectId,targetPatternId,item,...materialized,guard};if(typeof this.onSampleMaterialized!=='function')throw new Error('The Channel Rack is unavailable.');
-  try{guard();record.attempted=true;record.status='attaching';await this.onSampleMaterialized(payload);guard();record.status='attached';this.onStatus(`${materialized.source.name} added to the Channel Rack.`);return payload;}catch(error){record.status='attachment_unconfirmed';throw error;}
+  const payload={projectId,targetPatternId,item,...materialized,guard,shown,retry};if(typeof this.onSampleMaterialized!=='function')throw new Error('The Channel Rack is unavailable.');
+  try{guard();record.attempted=true;record.status='attaching';await this.onSampleMaterialized(payload);guard();record.status='attached';this.onProgress(`${materialized.source.name} added.`);return payload;}catch(error){record.status='attachment_unconfirmed';throw error;}
  }
  async projectContext(){const project=await this.getProject();const projectId=project?.cloud?.projectId||project?.projectId||project?.id;if(!projectId||projectId==='empty')throw new Error('Load or create a Freestyle cloud project before adding library content.');return {project,projectId};}
- async registerLibrarySound(item,{projectId,project,targetPatternId,attach=true}){
-  const identity={projectId,targetPatternId,itemId:item.id},prior=this.registrationRecords.findLast(row=>JSON.stringify(row.identity)===JSON.stringify(identity)&&row.attempted&&!['attached','registered_only'].includes(row.status));
-  if(prior)throw new Error('This sound has an unfinished registration or attachment. Inspect the project sample pool and target pattern before adding it again.');
-  const scope=this.getRegistrationScope?structuredClone(this.getRegistrationScope()):null,entry={identity,status:'preparing',attempted:false,attachmentAttempted:false,idempotencyKey:this.idFactory(),request:null,result:null,error:null};this.registrationRecords.push(entry);if(this.registrationRecords.length>32)this.registrationRecords.shift();
-  const guard=()=>{if(scope){if(scope.projectId!==projectId||JSON.stringify(scope)!==JSON.stringify(this.getRegistrationScope()))throw new Error('The project engine context changed. Any registered sample remains in its original project.');return;}const current=this.getFeatureProject();if(current&&typeof current.then==='function'){Promise.resolve(current).catch(()=>{});return;}if(current){const id=current.cloud?.projectId||current.projectId||current.id;if(id!==projectId)throw new Error('The sample belongs to the previous cloud project.');}};
+ async registerLibrarySound(item,{projectId,project,targetPatternId,attach=true,shown=null}){
+  const identity={projectId,targetPatternId,itemId:item.id},prior=this.registrationRecords.findLast(row=>JSON.stringify(row.identity)===JSON.stringify(identity)&&row.attempted&&!['attached','registered_only','retried'].includes(row.status));
+  // A second try goes on where the first one stopped: with the same key Freestyle answers with the same sample instead of a second one.
+  if(prior)prior.status='retried';
+  const scope=this.getRegistrationScope?structuredClone(this.getRegistrationScope()):null,entry={identity,status:'preparing',attempted:false,attachmentAttempted:false,idempotencyKey:prior?.idempotencyKey||this.idFactory(),request:null,result:null,error:null};this.registrationRecords.push(entry);if(this.registrationRecords.length>32)this.registrationRecords.shift();
+  const guard=()=>{if(scope){/* The same project may load again or get its first track meanwhile. */if(this.getRegistrationScope()?.projectId!==projectId)throw new Error('Another project was opened before this sound was added. It is kept with the sounds of its own project.');return;}const current=this.getFeatureProject();if(current&&typeof current.then==='function'){Promise.resolve(current).catch(()=>{});return;}if(current){const id=current.cloud?.projectId||current.projectId||current.id;if(id!==projectId)throw new Error('The sample belongs to the previous cloud project.');}};
   try{
    guard();if(item.canAdd===false)throw new Error(unavailableSoundReason(item));const selector=catalogPatternSampleSelector;
    const claimed=selector(item),assetId=item.assetId||item._packAssetId||item.packId;let source=claimed;
@@ -290,17 +291,18 @@ export class CloudLibraryBrowser{
    // Forward the published handle unchanged. Generic row.id/rackId/relativePath
    // remain presentation metadata and are never decoded into a selector.
    if(!source)throw new Error('This catalog sound has no canonical registration identity yet. Preview remains available; a Freestyle API update is required to add it.');
-   const current=await this.projectContext();guard();if(current.projectId!==projectId||targetPatternId&&targetPatternId!=='empty'&&current.project.selectedPattern!==targetPatternId)throw new Error('The target pattern changed before sound registration.');
-   const body={...source,...(!Object.hasOwn(source,'name')&&item.name?{name:String(item.name).slice(0,80)}:{})};entry.request={operationId:'registerPatternSample',path:{project_id:projectId},body,idempotencyKey:entry.idempotencyKey};entry.status='registering';entry.attempted=true;this.onStatus(`Adding ${item.name||'sample'} to the Freestyle sample pool…`);
+   const current=await this.projectContext();guard();if(current.projectId!==projectId)throw new Error('Another project was opened before this sound was added. It is kept with the sounds of its own project.');
+   const body={...source,...(!Object.hasOwn(source,'name')&&item.name?{name:String(item.name).slice(0,80)}:{})};entry.request={operationId:'registerPatternSample',path:{project_id:projectId},body,idempotencyKey:entry.idempotencyKey};entry.status='registering';entry.attempted=true;this.onProgress(`Adding ${item.name||'sample'} to the Freestyle sample pool…`);
    const result=await this.client.call('registerPatternSample',{path:{project_id:projectId},body},{idempotencyKey:entry.idempotencyKey});entry.result=structuredClone(result);entry.status='registered';guard();
    if(![200,201].includes(result.status)||result.data?.projectId!==projectId)throw new Error('The registered sample project was not confirmed.');const materialized=materializedSampleSource(result.data,item);if(result.data.audioFileId!==materialized.source.audioFileId)throw new Error('Registration returned inconsistent canonical audio identities.');materialized.source={...structuredClone(materialized.sample),...materialized.source,id:this.idFactory(),rackId:this.idFactory()};
-   const payload={projectId,targetPatternId,item,...materialized,registrationReceipt:result.data,guard};if(!attach){entry.status='registered_only';return payload;}if(typeof this.onSampleMaterialized==='function'){entry.attachmentAttempted=true;await this.onSampleMaterialized(payload);entry.status='attached';this.onStatus(`${materialized.source.name} added to the Channel Rack.`);}else this.onStatus(`${materialized.source.name} added to the cloud sample pool.`);return payload;
+   const payload={projectId,targetPatternId,item,...materialized,registrationReceipt:result.data,guard,shown,retry:!!prior?.attachmentAttempted};if(!attach){entry.status='registered_only';return payload;}if(typeof this.onSampleMaterialized==='function'){entry.attachmentAttempted=true;await this.onSampleMaterialized(payload);entry.status='attached';this.onProgress(`${materialized.source.name} added.`);}else this.onStatus(`${materialized.source.name} added to the cloud sample pool.`);return payload;
   }catch(error){entry.error=error.message;entry.errorStatus=error.status??null;entry.errorCode=error.code??null;entry.status=!entry.attempted?'not_sent':entry.result?'attachment_unconfirmed':error.status>=400&&error.status<500&&error.status!==408?'rejected':'registration_unconfirmed';throw error;}
  }
  /** Browser row -> one canonical stored sample of the current project for
   * Playlist placement. Catalog rows register through their published handle
   * (no Rack attachment); project-sample rows are re-read, never trusted. */
  async resolvePlacementSample(item){
+  for(const end=Date.now()+30000;this.writeBusy&&Date.now()<end;)await new Promise(done=>setTimeout(done,40));
   if(this.writeBusy)throw new Error('Wait for the current library operation to finish.');
   const registered=item?._libraryView==='project-samples';if(!item?.id||!registered&&(item.materializable===false||item.canAdd===false||item._libraryView==='audio'))throw new Error('This row cannot be placed on the Playlist. Use a playable sound returned by Sounds, a sound pack or Current project.');
   this.writeBusy=true;this.error=null;
@@ -308,8 +310,8 @@ export class CloudLibraryBrowser{
    const {projectId,project}=await this.projectContext();this.featureProject=project;const availability=this.addAvailability(item);if(!availability.enabled)throw new Error(availability.reason||'This sound cannot be placed.');
    if(project.cloud?.rawState?.studioApi!==true)throw new Error('Playlist sample placement needs a Freestyle Studio API project.');
    if(registered){
-    const scope=structuredClone(this.projectSampleContext()),guard=()=>{if(scope.projectId!==projectId||JSON.stringify(scope)!==JSON.stringify(this.projectSampleContext()))throw new Error('The project sample context changed. Return to its original project before placing it.');};guard();
-    if(item.projectId!==projectId||item._projectSampleScope!==JSON.stringify(scope))throw new Error('This project sample belongs to a previous Browser context. Refresh Current project before placing it.');
+    const scope=structuredClone(this.projectSampleContext()),guard=()=>{if(scope.projectId!==projectId||this.projectSampleContext().projectId!==projectId)throw new Error('Another project was opened before this sound was added. It is kept with the sounds of its own project.');};guard();
+    if(item.projectId!==projectId)throw new Error('Another project was opened before this sound was added. It is kept with the sounds of its own project.');
     let snapshot=await this.projectSamples.load();guard();let row;while(!(row=snapshot.rows.find(sample=>sample.id===item.id))&&snapshot.hasMore){snapshot=await this.projectSamples.loadMore();guard();}
     if(!row||row.audioFileId!==item.audioFileId||typeof row.audioFileId!=='string'||!row.audioFileId)throw new Error('This registered sample changed or was removed. Refresh Current project before placing it.');
     return{projectId,audioFileId:row.audioFileId,name:String(row.name||item.name||'Sample'),registered:false,guard};
@@ -318,11 +320,22 @@ export class CloudLibraryBrowser{
    return{projectId,audioFileId:payload.source.audioFileId,name:payload.source.name,registered:true,registrationReceipt:payload.registrationReceipt,guard:payload.guard};
   }finally{this.writeBusy=false;try{this.onWriteState(false);}finally{this.render();}}
  }
- async addSound(item){
+ /** The + of a sound. Sounds added quickly go in one after the other: no click is dropped. onAddStart shows the sound at once. */
+ addSound(item){
+  let shown=null;try{if(item?.id&&this.addAvailability(item).enabled)shown=this.onAddStart?.(item)??null;}catch{}
+  const from=this.registrationProject(),run=async()=>{
+   for(const end=Date.now()+30000;this.writeBusy&&Date.now()<end;)await new Promise(done=>setTimeout(done,40));
+   if(from!==this.registrationProject())throw new Error('Another project was opened before this sound was added.');
+   await this.waitReady?.();return this.addSoundNow(item,shown);
+  },added=(this.soundAdds||Promise.resolve()).then(run,run);this.soundAdds=added.catch(()=>{});
+  return added.finally(()=>{try{shown?.done?.();}catch{}});
+ }
+ registrationProject(){try{return this.getRegistrationScope?.()?.projectId??null;}catch{return null;}}
+ async addSoundNow(item,shown=null){
   if(this.writeBusy)return null;const registered=item?._libraryView==='project-samples';if(!item?.id||!registered&&(item.materializable===false||item.canAdd===false||item._libraryView==='audio'))throw new Error('This row cannot be materialized through the sound-pack API. Use a playable sound returned by Sounds or a sound pack.');
   this.writeBusy=true;this.error=null;
   try{this.onWriteState(true);this.render();
-   const {projectId,project}=await this.projectContext(),targetPatternId=project.selectedPattern;this.featureProject=project;const availability=this.addAvailability(item);if(!availability.enabled)return this.quietUnavailable(availability);if(registered)return await this.addRegisteredSample(item,{projectId,project,targetPatternId});if(project.cloud?.rawState?.studioApi===true)return await this.registerLibrarySound(item,{projectId,project,targetPatternId});this.onStatus(`Adding ${item.name||'sample'} to the Freestyle sample pool…`);
+   const {projectId,project}=await this.projectContext(),targetPatternId=project.selectedPattern;this.featureProject=project;const availability=this.addAvailability(item);if(!availability.enabled)return this.quietUnavailable(availability);if(registered)return await this.addRegisteredSample(item,{projectId,project,targetPatternId,shown});if(project.cloud?.rawState?.studioApi===true)return await this.registerLibrarySound(item,{projectId,project,targetPatternId,shown});this.onProgress(`Adding ${item.name||'sample'} to the Freestyle sample pool…`);
    const result=await this.request('materialize_sound_pack_item',{project_id:projectId,item_id:item.id,...(item.name?{name:String(item.name).slice(0,255)}:{})});
    const materialized=materializedSampleSource(result,item),current=await this.projectContext();
    if(current.projectId!==projectId){const error=new Error('The sample was added to the previous cloud project. Return to that project to add it to a pattern.');error.projectId=projectId;error.result=result;throw error;}
@@ -486,7 +499,7 @@ export class CloudLibraryBrowser{
   const copy=node('div',null,'library-sound-copy'),label=button(item.name||'Unnamed sound',this.autoPreview?'Preview this cloud sound':'Select this cloud sound (Preview is off: ▶ previews it)',()=>this.autoPreview?this.previewSoundRow(item):this.selectSound(item.id),'library-sound-name');label.disabled=!playable;copy.append(label);const metadata=libraryRowMetadata(item);if(metadata){const subtitle=node('small',metadata,'library-sound-meta');subtitle.title=metadata;copy.append(subtitle);}row.append(copy);
   const length=node('span',null,'logic-browser-length'),lengthLabel=libraryLengthLabel(item);if(lengthLabel){const cell=node('small',lengthLabel.text,'library-sound-duration');cell.title=lengthLabel.title;if(lengthLabel.beats)cell.dataset.unit='beats';length.append(cell);}row.append(length);
   const favorite=this.isFavorite(item),star=button(favorite?'★':'☆',`${favorite?'Remove':'Mark'} ${item.name||'sound'} ${favorite?'from':'as a'} favourite`,()=>this.toggleFavorite(item),'library-favorite');star.setAttribute('aria-pressed',String(favorite));star.setAttribute('aria-label',`Favourite ${item.name||'sound'}`);row.append(star);
-  if(item.materializable){const add=button('+',`Add ${item.name} to the current cloud sample pool`,()=>this.execute(()=>this.addSound(item)),'library-add');add.disabled=this.writeBusy||!addAvailability.enabled;if(!addAvailability.enabled)add.title=addAvailability.reason;row.append(add);}else if(item._rowKind==='audio')row.append(node('span','·','library-readonly'));
+  if(item.materializable){const add=button('+',`Add ${item.name} to the current cloud sample pool`,()=>this.execute(()=>this.addSound(item)),'library-add');add.disabled=!addAvailability.enabled;if(!addAvailability.enabled)add.title=addAvailability.reason;row.append(add);}else if(item._rowKind==='audio')row.append(node('span','·','library-readonly'));
   return row;
  }
  projectSampleRow(item){

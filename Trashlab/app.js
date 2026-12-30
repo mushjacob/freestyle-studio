@@ -3241,9 +3241,58 @@ function renderLegacyBrowser(){if(browserTab==='patterns')return renderPatternsT
 }
 function renderBrowser(){const views={all:'project-samples',plugins:'plugins',favorites:'sounds','pattern-library':'patterns',audio:'audio'},view=views[browserTab];if(!view){if(cloudLibrary){cloudLibrary.destroy();cloudLibrary=null;cloudLibraryView=null;}renderLegacyBrowser();return;}
  if(!engine.ready){if(cloudLibrary)return;$('#browser-tree').innerHTML='<div class="browser-folder">▾　Current project</div>'+(embeddedInFreestyle()?'<div class="browser-item">Connecting to the Freestyle engine…</div>':'<button class="browser-item" id="browser-connect-cloud">☁ Connect Freestyle library</button>');if($('#browser-connect-cloud'))$('#browser-connect-cloud').onclick=()=>openCloudPanel().catch(fail);return;}
- if(!cloudLibrary){$('#browser-tree').replaceChildren();cloudLibrary=new CloudLibraryBrowser({catalogPreview:!!STUDIO_API_OPERATIONS.previewCatalogSound,getRegistrationScope:fileImportScope,getFeatureProject:()=>project,container:$('#browser-tree'),searchInput:$('#browser-search'),previewContainer:$('#browser-preview-dock'),monitor:engine.monitor,getProject:async()=>{assertRangeIdle();if(!engine.ready)throw new Error('Select a Freestyle cloud project first.');if(engine.interacting)throw new Error('Finish the current drag before adding library content.');await engine.flush();return project;},call:async(name,args)=>{if(['materialize_sound_pack_item','apply_marketplace_pattern'].includes(name)){assertRangeIdle();if(engine.interacting)throw new Error('Finish the current drag before adding library content.');await engine.flush();}return engine.session.call(name,args);},prepareMedia:prepareLibraryMedia,inspectMediaError:url=>inspectLibraryPreviewError(url),onWriteState:busy=>document.body.classList.toggle('cloud-library-writing',busy),onError:fail,onStatus:toast,onSampleMaterialized:addMaterializedSample,onPatternApply:async({projectId})=>{if(projectId!==engine.projectId)throw new Error('The pattern was applied to the previous cloud project. Return to that project to edit it.');const previous=new Set(project.patterns.map(p=>p.id));await engine.refresh();const added=project.patterns.filter(p=>!previous.has(p.id));if(added.length===1)selectPattern(added[0].id);},onAuditionSample:({audioFileId})=>engine.previewSampleFile(audioFileId),onPreview:async item=>{$('#browser-preview').textContent=item.name||'Cloud sound';$('#browser-wave').innerHTML='<text x="0" y="27" fill="currentColor" font-size="9">CLOUD AUDIO PREVIEW</text>';const id=item.audioFileId||item.audio_file_id,existing=id&&project.channels.find(c=>c.audioFileId===id);if(existing){await engine.preview(existing);return true;}return false;}}).mount();}
+ if(!cloudLibrary){$('#browser-tree').replaceChildren();cloudLibrary=new CloudLibraryBrowser({catalogPreview:!!STUDIO_API_OPERATIONS.previewCatalogSound,getRegistrationScope:fileImportScope,getFeatureProject:()=>project,container:$('#browser-tree'),searchInput:$('#browser-search'),previewContainer:$('#browser-preview-dock'),monitor:engine.monitor,getProject:async()=>{assertRangeIdle();if(!engine.ready)throw new Error('Select a Freestyle cloud project first.');if(engine.interacting)throw new Error('Finish the current drag before adding library content.');await engine.flush();return project;},call:async(name,args)=>{if(['materialize_sound_pack_item','apply_marketplace_pattern'].includes(name)){assertRangeIdle();if(engine.interacting)throw new Error('Finish the current drag before adding library content.');await engine.flush();}return engine.session.call(name,args);},prepareMedia:prepareLibraryMedia,inspectMediaError:url=>inspectLibraryPreviewError(url),onWriteState:busy=>document.body.classList.toggle('cloud-library-writing',busy),onError:fail,onStatus:toast,/* the clip shows with the click: no message over the studio for it */onProgress:text=>{$('#status-message').textContent=text;},onSampleMaterialized:addLibrarySound,onAddStart:showAddedSound,waitReady:()=>projectReady(engine.projectId),onPatternApply:async({projectId})=>{if(projectId!==engine.projectId)throw new Error('The pattern was applied to the previous cloud project. Return to that project to edit it.');const previous=new Set(project.patterns.map(p=>p.id));await engine.refresh();const added=project.patterns.filter(p=>!previous.has(p.id));if(added.length===1)selectPattern(added[0].id);},onAuditionSample:({audioFileId})=>engine.previewSampleFile(audioFileId),onPreview:async item=>{$('#browser-preview').textContent=item.name||'Cloud sound';$('#browser-wave').innerHTML='<text x="0" y="27" fill="currentColor" font-size="9">CLOUD AUDIO PREVIEW</text>';const id=item.audioFileId||item.audio_file_id,existing=id&&project.channels.find(c=>c.audioFileId===id);if(existing){await engine.preview(existing);return true;}return false;}}).mount();}
  if(cloudLibraryView!==view){cloudLibraryView=view;cloudLibrary.open(view).catch(fail);}}
 async function prepareLibraryMedia(url){try{return await prepareFreestyleMedia(url);}catch(error){throw new Error(error?.detail||error?.message||'Cloud media authorization is unavailable.');}}
+/* ---------- + on a sound of the Browser: its clip on the timeline, on a track of its own ---------- */
+const addingSounds=new Set();
+/** A new project can load once more while its first tracks arrive; a sound added meanwhile waits for that. */
+async function projectReady(projectId,timeoutMs=20000){for(const end=performance.now()+timeoutMs;engine.projectId===projectId&&(!engine.ready||engine.loading||engine.interacting)&&performance.now()<end;)await new Promise(done=>setTimeout(done,40));}
+/** The first track without anything on it that can hold audio, else a new one below; the bar the playhead is in. */
+function addedSoundTarget(){
+ const rows=project.cloud?.timelineLaneIds||[],raw=project.cloud?.rawProject||{},full=new Set([...allClips().map(clip=>clip.track),...[...addingSounds].map(entry=>entry.target.track)]),bar=project.beatsPerBar||4,beat=Number(engine.positionAt?.()?.beat??engine.beat)||0;
+ for(let track=0;;track++){if(full.has(track))continue;if(!rows[track])return{track,laneId:null,beat:Math.max(0,Math.floor(beat/bar+1e-6)*bar)};const lane=playlistDropLane({track,timelineLaneIds:rows,lanes:raw.lanes||[],placements:raw.placements||[]});if(lane)return{track,laneId:lane.id,beat:Math.max(0,Math.floor(beat/bar+1e-6)*bar)};}
+}
+/** Its clip is drawn with the click; the saved one takes its place. */
+function showAddedSound(item){
+ if(!engine.ready||!playlistSamplePlacementSupported())return null;const entry={target:addedSoundTarget(),clipId:null};addingSounds.add(entry);
+ const ghost=showPendingPlaylistClip(entry.target,JSON.stringify(item));entry.done=()=>{addingSounds.delete(entry);settlePendingPlaylistClip(ghost,entry.clipId);};return entry;
+}
+/** The sound's channel in the selected pattern. When something else was saved in between (a new project's first sounds, a
+ * second person), Freestyle refuses the edit and nothing is written: it is made again on the project as it is now. */
+let repeatedEdit=false;
+async function addSoundChannel(payload){
+ const {projectId,source,targetPatternId,retry}=payload;
+ for(let attempt=0;;attempt++){
+  await projectReady(projectId);await engine.flush();const target=project.patterns.find(item=>item.id===targetPatternId)||pattern();
+  // A try before this one can have been saved without a confirmation.
+  if(retry&&target.cloudRaw?.pattern?.sources?.some(item=>item.audioFileId===source.audioFileId))return;
+  repeatedEdit=attempt<4;
+  try{return await addMaterializedSample({...payload,targetPatternId:target.id});}
+  catch(error){if(!repeatedEdit||Number(error?.status)!==412||error.operationUncertain===true)throw error;}
+  finally{repeatedEdit=false;}
+ }
+}
+async function addLibrarySound(payload){
+ const {projectId,source,guard=()=>{},shown,retry=false}=payload,entry=shown||{target:addedSoundTarget(),clipId:null};
+ // The pattern's sounds are a second place in this view: the sound goes there too while they are on screen.
+ if($('#rack-channels')?.getClientRects().length)await addSoundChannel(payload);
+ if(!playlistSamplePlacementSupported())return;
+ const place=async cachedBefore=>{
+  await projectReady(projectId);guard();await engine.flush();guard();const {target}=entry;
+  if(target.laneId&&!(project.cloud?.timelineLaneIds||[]).includes(target.laneId))target.laneId=null;
+  const seconds=project.cloud?.rawProject?.timingMap?.isConstantTempo===false?(await timingMap.convert({beat:target.beat})).seconds:target.beat*60/project.bpm;
+  return placeSampleWithHistory({audioFileId:source.audioFileId,name:source.name},{laneId:target.laneId||undefined,startMs:Math.round(seconds*1000)},{cachedBefore,onPlaced:placed=>bindPlaylistDropRow(placed,target.track,{source:'library-add'})});
+ };
+ // A try before this one can have placed the clip without a confirmation.
+ if(retry&&allClips().some(clip=>clip.audioFileId===source.audioFileId||clip.cloudRaw?.audioFileId===source.audioFileId))return;
+ samplePlacementBusy=true;
+ try{
+  for(let attempt=0;;attempt++)try{entry.clipId=(await place(attempt===0)).clipId||null;break;}
+  // Somebody else (a new project's first sounds, too) saved something in between: nothing was placed, so the next try is safe.
+  catch(error){if(attempt>=3||error.explicitRejection!==true||error.samplePlacement?.status!=='conflict')throw error;}
+ }finally{samplePlacementBusy=false;mixerView?.render();}
+}
 async function addMaterializedSample({projectId,targetPatternId,source,guard=()=>{}}){
  const check=()=>{guard();if(projectId!==engine.projectId||!engine.ready)throw new Error('The sample belongs to the previous cloud project. Return to that project to add it to a pattern.');};check();await engine.flush();check();
  if(pattern().id==='empty'){const p={id:'local-'+uid(),name:'Pattern 1',bars:1,steps:{},notes:{},cloudSources:{}};project.patterns=[p];project.selectedPattern=p.id;changed();await engine.flush();check();}
@@ -3289,6 +3338,11 @@ let samplePlacementBusy=false;
 const placementSampleCache=new Map();
 async function placeSampleWithHistory(sample,{laneId,startMs},{mark=()=>{},cachedBefore=false,onPlaced=null}={}){
  if(engine.session.rawState?.studioApi!==true)throw new Error('Playlist sample placement needs a Freestyle Studio API project.');
+ if(!engine.session.trackId){
+  // Undo is tied to a track of the project. Without one the clip makes the first, and the project is read again.
+  await engine.flush();await engine.refresh();
+  if(!engine.session.trackId){const projectId=engine.projectId,placed=await samplePlacement.place({audioFileId:sample.audioFileId,startMs,...(sample.name?{name:sample.name}:{})},{ifMatch:AudioImportHistoryController.prototype.revision(project.cloud?.rawProject||{}),guard:()=>{if(engine.projectId!==projectId)throw new Error('Another project was opened before the sound was placed.');}});try{onPlaced?.(placed);}catch{}await engine.refresh();return placed;}
+ }
  await engine.flush();const scope=fileImportScope(),assert=()=>{if(JSON.stringify(scope)!==JSON.stringify(fileImportScope())||!engine.ready||engine.loading)throw Object.assign(new Error('The project changed during sample placement.'),{name:'AbortError'});};
  const read=async()=>{assert();const result=await engine.session.call('get_project',{project_id:scope.projectId});assert();const saved=projectPlaylistCloneRead(engine,result,scope);engine.session.rawProject=saved.rawProject;engine.session.rawState=saved.rawState;engine.session.project=saved.project;engine.accept(saved.project);};
  // Registration (if any) already happened; this read is the history before-state.
@@ -4971,7 +5025,7 @@ engine.onEditSettled=()=>{renderMixer();if(!engine.interacting)renderRack();requ
 engine.onMetronome=renderMetronome;engine.onError=fail;
 // QA round 18: every refused save (rack steps, fills, rotate, paste, Piano notes…)
 // has already been rolled back to the saved project; say so, whoever flushed it.
-engine.onEditRejected=error=>{clientLog('edit-rejected',{code:error?.code??null,status:error?.status??null,error:String(error?.message||error).slice(0,200)});const message=error?.message||String(error);fail(Object.assign(error,{message:/^Not saved/.test(message)?message:`Not saved — the edit was rolled back. ${message}`}));error.rollbackShown=true;try{renderAll();}catch{}};engine.monitor.addEventListener('warning',e=>toast(e.detail.message));engine.monitor.addEventListener('connected',e=>{if(e.detail.projectId===engine.projectId&&e.detail.trackId){engine.session.trackId=e.detail.trackId;engine.refresh().catch(fail);}});engine.monitor.addEventListener('state',e=>{$('#session-status').textContent=e.detail.state==='connected'?'CLOUD AUDIO LIVE':e.detail.state==='error'?'CLOUD AUDIO BLOCKED':'CLOUD ENGINE';});engine.onPatternHistory=()=>{try{historyJournalObserved();}catch{}paintHistoryFeedback();};/* Logic: Undo is global. A pattern step on another pattern selects it and shows it in its editor first. */engine.patternHistory.onSelectPattern=id=>{if(!project.patterns.some(p=>p.id===id))return;selectPattern(id);openEditorPane(editorForPattern(pattern()));};engine.onStatus=message=>{queueRackControlSync();renderHistoryControls();if(playClockRead||$('#play').classList.contains('starting'))paintTransportBusy();const visible=filePickerFeedbackMessage(playClockReadFeedback(message));$('#status-message').textContent=visible;
+engine.onEditRejected=error=>{if(repeatedEdit&&Number(error?.status)===412&&error.operationUncertain!==true&&!/Later queued edits/.test(error.message||'')){clientLog('edit-repeated',{status:412});error.rollbackShown=true;try{renderAll();}catch{}return;}clientLog('edit-rejected',{code:error?.code??null,status:error?.status??null,error:String(error?.message||error).slice(0,200)});const message=error?.message||String(error);fail(Object.assign(error,{message:/^Not saved/.test(message)?message:`Not saved — the edit was rolled back. ${message}`}));error.rollbackShown=true;try{renderAll();}catch{}};engine.monitor.addEventListener('warning',e=>toast(e.detail.message));engine.monitor.addEventListener('connected',e=>{if(e.detail.projectId===engine.projectId&&e.detail.trackId){engine.session.trackId=e.detail.trackId;engine.refresh().catch(fail);}});engine.monitor.addEventListener('state',e=>{$('#session-status').textContent=e.detail.state==='connected'?'CLOUD AUDIO LIVE':e.detail.state==='error'?'CLOUD AUDIO BLOCKED':'CLOUD ENGINE';});engine.onPatternHistory=()=>{try{historyJournalObserved();}catch{}paintHistoryFeedback();};/* Logic: Undo is global. A pattern step on another pattern selects it and shows it in its editor first. */engine.patternHistory.onSelectPattern=id=>{if(!project.patterns.some(p=>p.id===id))return;selectPattern(id);openEditorPane(editorForPattern(pattern()));};engine.onStatus=message=>{queueRackControlSync();renderHistoryControls();if(playClockRead||$('#play').classList.contains('starting'))paintTransportBusy();const visible=filePickerFeedbackMessage(playClockReadFeedback(message));$('#status-message').textContent=visible;
   // FL keeps "Undone: …" / "Redone: …" in the hint panel until the next hint; routine engine
   // status (saving, saved, refreshed) goes to the status bar only. Problems still show here.
   const hint=$('#hint').textContent;if(!/^(Undone|Redone): /.test(hint)||/fail|error|not saved|refused|conflict|uncertain|reload/i.test(visible))$('#hint').textContent=visible;

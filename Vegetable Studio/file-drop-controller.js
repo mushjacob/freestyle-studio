@@ -1,3 +1,4 @@
+import {sameProjectScope} from './project-scope.js';
 const clone=value=>value==null?value:structuredClone(value);
 const record=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const stable=value=>Array.isArray(value)?value.map(stable):record(value)?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])):value;
@@ -47,7 +48,7 @@ export class FileDropController{
  capture(){if(!this.editable())throw failure('Finish the current operation and select an editable cloud project before importing files.','file_drop_not_editable');const scope=clone(this.getScope());if(!record(scope)||!Object.keys(scope).length)throw failure('The file import project context is unavailable.','file_drop_scope_changed');return scope;}
  assertCurrent(operation){
   if(this.destroyed||this.operation!==operation||operation.controller.signal.aborted)throw failure('File import preparation was cancelled.','file_drop_cancelled');
-  if(!same(operation.scope,this.capture()))throw failure('The project or import context changed. Drop the files again in the intended project.','file_drop_scope_changed');
+  if(!sameProjectScope(operation.scope,this.capture()))throw failure('The project or import context changed. Drop the files again in the intended project.','file_drop_scope_changed');
  }
  beginWrite(operation){this.assertCurrent(operation);if(!operation.writeStarted){operation.writeStarted=true;this.state.writeStarted=true;this.state.status='writing';this.state.message=`Importing ${operation.files.length} file${operation.files.length===1?'':'s'}…`;this.notify();}return true;}
  adoptScope(operation,nextScope){

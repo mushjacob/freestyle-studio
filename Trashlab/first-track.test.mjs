@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {FirstTrackWait,NO_TRACK,RETRY_MS,engineBusy} from './first-track.js';
+import {FirstTrackWait,NO_TRACK,OTHER_PROJECT,RETRY_MS,engineBusy} from './first-track.js';
 
 const noTrack=()=>Object.assign(new Error('no track'),{code:NO_TRACK});
 function clock(){const timers=[];return{timers,setTimer:(run,ms)=>{const timer={ms,on:true,run(){timer.on=false;run();}};timers.push(timer);return timer;},clearTimer:timer=>{if(timer)timer.on=false;},get due(){return timers.filter(timer=>timer.on);}};}
@@ -8,6 +8,10 @@ function clock(){const timers=[];return{timers,setTimer:(run,ms)=>{const timer={
 test('other errors are not taken for a project without a track',()=>{
  const time=clock(),wait=new FirstTrackWait({load(){},...time});
  assert.equal(wait.handles('p1',new Error('offline')),false);assert.equal(wait.handles('',noTrack()),false);assert.equal(time.due.length,0);
+});
+test('while the engine is still on the project that was open before, it is asked again too',()=>{
+ const time=clock(),loads=[],wait=new FirstTrackWait({load:id=>loads.push(id),...time});
+ assert.equal(wait.handles('p1',Object.assign(new Error('other project'),{code:OTHER_PROJECT})),true);time.due[0].run();assert.deepEqual(loads,['p1']);
 });
 test('asks again less and less often while shown, and not at all once the view was hidden',()=>{
  let active=true;const time=clock(),loads=[],wait=new FirstTrackWait({load:id=>loads.push(id),isActive:()=>active,...time});
