@@ -11,7 +11,10 @@ import {countInLcd,COUNT_IN_BAR_CHOICES,countInLabel} from './logic-count-in.js'
 import {RecordingTakeHistory} from './cloud-recording-persistence.js';
 import {TempoAdaptController,installTempoAdapt,tempoStretchMessage} from './logic-tempo-adapt.js';
 import {installFreestyleExtras} from './logic-freestyle-extras.js';
-import {PatchLibraryController,installPatchLibrary} from './logic-patch-library.js';
+import {installDrumMachine,sameStep,stepLevel} from './tl-drum-machine.js';
+import {catalogNow,refreshCatalog} from './tl-catalog.js';
+import {pluginArtImage} from './tl-plugin-art.js';
+import {PATCH_CATEGORIES,PatchLibraryController,installPatchLibrary,laneInstrument,samePatch} from './logic-patch-library.js';
 import {humanizeNotes,openHumanizeDialog} from './logic-midi-transform.js';
 import {AudioImportHistoryController} from './cloud-audio-import-history.js';
 import {LaneCreateHistoryController} from './cloud-lane-create-history.js';
@@ -35,6 +38,8 @@ import {LOGIC_TOOLS} from './logic-keys.js';
 import {matchKeyCommand} from './logic-key-commands.js';
 import {logicMainMenus} from './logic-main-menus.js';
 import {installTrashlabShell} from './tl-shell.js';
+import {installInstrumentPanel} from './tl-instrument.js';
+import {PatchDeck} from './tl-patches.js';
 import {InstantTracks} from './instant-track.js';
 import {EffectsPanel,instanceOf as effectInstance} from './tl-effects.js';
 import {EffectPicker} from './tl-effect-picker.js';
@@ -307,6 +312,8 @@ function followEditorSelection(){
  else if(editorPaneKind==='piano')setTimeout(()=>openEditorPane('audio'),0);
 }
 function followEditorTrack(row){
+ if(newInstrument&&project.cloud?.timelineLaneIds?.[row]!==newInstrument.laneId)newInstrument=null;// another track was chosen meanwhile
+ instrumentPanel?.follow();
  const changedRow=pianoFocus?.patternId||pianoFocus?.row!==row;pianoFocus={row};if(!changedRow||!editorPaneVisible()||editorPaneKind==='step'||pianoDraft?.tl.saving&&pianoDraft.tl.row===row)return;
  const kind=trackEditorKind(row);if(kind===editorPaneKind){if(kind==='piano')renderPiano();}else setTimeout(()=>openEditorPane(kind),0);
 }
@@ -696,7 +703,8 @@ function currentProjectRack(){
  let view=null;try{view=projectRackView(project);rackViewError=null;}catch(error){rackViewError=error.message;}
  rackViewCache={project,revision:audioRangeRevision,pattern:project.selectedPattern,view};return view;
 }
-function rackDisplayRows(){const view=currentProjectRack();if(!view)return rackPatternChannels().map(channel=>({id:channel.id,channel,model:null}));return view.rows.map(row=>({id:row.id,channel:row.current.status==='bound'?project.channels.find(channel=>channel.id===row.current.membership.channelId):null,model:row}));}
+/** The rows of the Drum Machine: the drums and what this pattern plays, then the project's other instruments. */
+function rackDisplayRows(){const view=currentProjectRack();if(!view)return rackPatternChannels().map(channel=>({id:channel.id,channel,model:null}));const rows=view.rows.map(row=>({id:row.id,channel:row.current.status==='bound'?project.channels.find(channel=>channel.id===row.current.membership.channelId):null,model:row})),other=row=>!row.channel&&row.model.kind!=='sample';return[...rows.filter(row=>!other(row)),...rows.filter(other)];}
 function syncRackFocus(){const row=currentProjectRack()?.rows.find(row=>row.id===selectedRackRow);if(row?.current.status==='bound'&&row.current.membership.channelId)selectedChannel=row.current.membership.channelId;}
 function rackRowForChannel(id){return rackDisplayRows().find(row=>row.channel?.id===id)?.id??id;}
 function rackFocusedRow(){const rows=rackDisplayRows();return rows.some(row=>row.id===selectedRackRow)?selectedRackRow:rows.find(row=>row.channel?.id===selectedChannel)?.id??null;}
@@ -765,18 +773,24 @@ async function commitRackSteps(result){
  clientLog('rack-step-commit',{rows:changed.map(([id,steps])=>[id,steps.map(value=>value?1:0).join('')]),missing:missing.map(row=>row.id),pending:!!engine.pending,inFlight:!!engine.inFlight});
  if(!missing.length){if(result.label)engine.patternHistory?.hintLabel?.(result.label,{kind:'pattern'});const applied=rackEdit(()=>{for(const [id,steps]of changed)pattern().steps[id]=steps;});if(!applied&&result.label)engine.patternHistory?.hintLabel?.(null);if(!applied)clientLog('rack-step-dropped',{reason:'edit-refused',blockers:cloudBlockerReasons()});return applied;}
  if(!rackBaseEditable()||engine.interacting){clientLog('rack-step-dropped',{reason:'membership-not-editable',refusal:rackStepRefusal()});return false;}
- const context=rackMembershipScope(),before=clone(pattern()),templates=new Map(missing.map(row=>[row.id,rackMissingStepTemplate(row)])),attempts=[];
+ const context=rackMembershipScope(),was=clone(pattern().steps||{}),templates=new Map(missing.map(row=>[row.id,rackMissingStepTemplate(row)])),attempts=[],missingIds=new Set(missing.map(row=>row.id));
  for(const template of templates.values())if(!template.source)throw new Error(template.reason);
  rackMembershipBusy=true;rackMembershipOverlay=rackStepDeltas(result);applyRackStepOverlay();
  try{
-  await engine.flush();if(JSON.stringify(context)!==JSON.stringify(rackMembershipScope())||JSON.stringify(pattern())!==JSON.stringify(before))throw new Error('The pattern changed before step entry finished. Try the current row again.');
-  const currentRows=rackDisplayRows(),prepared=clone(project),target=prepared.patterns.find(item=>item.id===context.pattern),sourceForRow=new Map();
+  await engine.flush();if(JSON.stringify(context)!==JSON.stringify(rackMembershipScope()))throw new Error('The project or pattern changed before these steps were entered. Click them again.');
+  // Saving what was clicked before may have renewed the pattern: only the clicked cells are written, onto the rows as they are now.
+  const currentRows=rackDisplayRows(),prepared=clone(project),target=prepared.patterns.find(item=>item.id===context.pattern),write=(id,steps)=>{const row=(target.steps[id]||Array(steps.length).fill(false)).slice(),prior=was[id]||[];steps.forEach((value,index)=>{if(missingIds.has(id)||(value===true?.85:value)!==(prior[index]===true?.85:prior[index]??false))row[index]=value;});return row;};
+  target.steps||={};const written=new Map();
   for(const row of missing){
-   const current=currentRows.find(item=>item.id===row.id),template=rackMissingStepTemplate(current);if(current?.channel||!template.source||JSON.stringify(template)!==JSON.stringify(templates.get(row.id)))throw new Error('The channel settings changed. Choose the current channel before entering steps.');
+   const current=currentRows.find(item=>item.id===row.id),template=rackMissingStepTemplate(current),clicked=result.stepsByChannel.get(row.id);
+   // Somebody (or an earlier click) brought this row into the pattern meanwhile: add the clicked steps to it.
+   if(current?.channel){const id=current.channel.id,steps=(target.steps[id]||Array(clicked.length).fill(false)).slice();clicked.forEach((value,index)=>{if(value)steps[index]=value;});written.set(id,steps);continue;}
+   if(!template.source)throw new Error(template.reason||'The channel settings changed. Choose the current channel before entering steps.');
    const attemptKey=JSON.stringify([context.project,context.pattern,row.id]),prior=rackMembershipAttempts.get(attemptKey),source=emptyRackSource(current,{id:prior?.source?.id||crypto.randomUUID()}),added=attachPatternSource(prepared,target,source);
-   sourceForRow.set(row.id,added.id);rackMembershipIds.set(row.id,added.id);attempts.push({key:attemptKey,rowId:row.id,source:clone(source),status:'prepared',readSequence:engine.session.canonicalProjectReadRequested||0,steps:clone(result.stepsByChannel.get(row.id))});
+   written.set(added.id,clone(clicked));rackMembershipIds.set(row.id,added.id);attempts.push({key:attemptKey,rowId:row.id,source:clone(source),status:'prepared',readSequence:engine.session.canonicalProjectReadRequested||0,steps:clone(clicked)});
   }
-  for(const [id,steps]of changed){const targetId=sourceForRow.get(id)||id;if(!prepared.channels.some(channel=>channel.id===targetId&&String(channel.patternId)===String(target.id)&&channel.patternSource))throw new Error('The step row has no exact current-pattern source.');target.steps[targetId]=clone(steps);}
+  for(const [id,steps]of changed)if(!missingIds.has(id)){if(!prepared.channels.some(channel=>channel.id===id&&String(channel.patternId)===String(target.id)&&channel.patternSource))throw new Error('The step row has no exact current-pattern source.');written.set(id,write(id,steps));}
+  for(const [id,steps]of written)target.steps[id]=steps;
   const existing=new Set(project.channels.map(channel=>channel.id));let applied;
   // A channel-menu Fill names its step (one Undo step with the registrations).
   if(result.label)engine.patternHistory?.hintLabel?.(result.label,{kind:'pattern'});
@@ -790,7 +804,11 @@ async function commitRackSteps(result){
   // flush() skips adopting the saved model while a click is held; adopt it now.
   engine.settleLocalModel?.();
   if(JSON.stringify(context)!==JSON.stringify(rackMembershipScope()))throw new Error('The cloud project changed while the new step score was saved.');
-  for(const attempt of attempts){const confirmed=rackDisplayRows().find(row=>row.id===attempt.rowId),steps=confirmed?.channel&&pattern().steps[confirmed.channel.id];if(!confirmed?.channel||confirmed.model?.current?.membership?.sourceId!==attempt.source.id||!Array.isArray(steps)||steps.length!==attempt.steps.length||steps.some((value,index)=>(value===true?.85:value)!==(attempt.steps[index]===true?.85:attempt.steps[index])))throw new Error('Freestyle has not confirmed the new channel steps. Reload before trying this row again.');attempt.status='confirmed';}
+  // Freestyle saves for a moment longer now and then: read the project again before saying a row is not there.
+  const saved=attempt=>{const confirmed=rackDisplayRows().find(row=>row.id===attempt.rowId),steps=confirmed?.channel&&pattern().steps[confirmed.channel.id];return !!confirmed?.channel&&confirmed.model?.current?.membership?.sourceId===attempt.source.id&&Array.isArray(steps)&&steps.length===attempt.steps.length&&steps.every((value,index)=>sameStep(value,attempt.steps[index]));};
+  for(let read=0;read<4&&!attempts.every(saved);read++){await new Promise(resolve=>setTimeout(resolve,250*read));if(JSON.stringify(context)!==JSON.stringify(rackMembershipScope()))break;await engine.refresh().catch(()=>{});}
+  for(const attempt of attempts)if(!saved(attempt)){const row=rackDisplayRows().find(row=>row.id===attempt.rowId),steps=row?.channel&&pattern().steps[row.channel.id];clientLog('rack-step-unconfirmed',{row:!!row,channel:row?.channel?.id??null,source:attempt.source.id,membership:row?.model?.current?.membership?.sourceId??null,length:[steps?.length,attempt.steps.length],values:[(steps||[]).slice(0,16),attempt.steps.slice(0,16)]});}
+  for(const attempt of attempts){if(!saved(attempt))throw new Error('Freestyle has not confirmed the new channel steps. Reload before trying this row again.');attempt.status='confirmed';}
   return true;
  }catch(error){for(const attempt of attempts)if(attempt.status==='sending'){attempt.status='uncertain';attempt.error=error.message;}throw error;}
  finally{rackMembershipBusy=false;rackMembershipOverlay=[];renderRack();if(rackStepQueue.length)queueMicrotask(()=>replayRackSteps().catch(fail));}
@@ -883,8 +901,7 @@ $('#rack-channels').addEventListener('contextmenu',event=>event.preventDefault()
 // propagation can no longer leak the native menu; our own menus still open.
 const NATIVE_CONTEXT_MENU_TARGETS='input:not([type="range"]):not([type="number"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="color"]):not([type="file"]),textarea,[contenteditable]:not([contenteditable="false"])';
 document.addEventListener('contextmenu',event=>{if(!event.target?.closest?.(NATIVE_CONTEXT_MENU_TARGETS))event.preventDefault();},true);
-// Logic Step Sequencer: the left header button shows/hides the Pattern Browser drawer (see toggleStepPatternBrowser).
-$('#rack-menu').onclick=()=>toggleStepPatternBrowser();
+$('#rack-menu').onclick=()=>Promise.resolve(toggleDrumMachinePlay()).catch(fail);
 rackSelector=new RackSelectorController({getElement:()=>$('#rack-channels'),getRows:()=>rackDisplayRows().map(row=>row.id),getScope:()=>({project:engine.projectId,track:engine.session.trackId,load:engine.loadVersion||0,context:engine.session.contextVersion||0,pattern:currentProjectRack()?null:pattern().id}),getFocusedRow:rackFocusedRow,isEditable:()=>!$('#rack').classList.contains('hidden'),onMenu:(rowId,event)=>rackRowMenu(event,rowId),onFocus:id=>{selectedRackRow=id;const row=rackDisplayRows().find(row=>row.id===id);if(row?.channel)selectedChannel=row.channel.id;renderRack();renderPiano();}});
 function rackClipboardScope(){return {project:engine.projectId,track:engine.session.trackId,load:engine.loadVersion||0,context:engine.session.contextVersion||0,pattern:pattern().id,rows:[...rackSelector.ids]};}
 function rackClipboardBinding(rowId){const display=rackDisplayRows().find(row=>row.id===rowId),id=display?.channel?.id;if(!id)throw new Error('Use the selected channel in this pattern before copying or pasting its score.');const sourceId=pattern().cloudSources?.[id];if(typeof sourceId!=='string'||!sourceId)throw new Error('Reload this channel’s current-pattern source binding before using the rack clipboard.');return rackSourceBinding({pattern:pattern(),rowId:id,sourceId});}
@@ -928,7 +945,7 @@ function renderRack(){if(rackStepGesture.active){rackRenderDeferred=true;return;
  // listed under "Unused instruments" (their "Use in this pattern" stays one click away).
  const laneOnly=row=>!row.channel&&row.model&&Array.isArray(row.model.memberships)&&row.model.memberships.length===0;
  displayRows=filter==='Unused instruments'?displayRows.filter(laneOnly):displayRows.filter(row=>!laneOnly(row));if(filter==='Drums')displayRows=displayRows.filter(row=>(row.channel?.type??row.model?.kind)==='sample');if(filter==='Instruments')displayRows=displayRows.filter(row=>['instrument','plugin'].includes(row.channel?.type??row.model?.kind));
- const focusedRow=rackFocusedRow();$('#rack-channels').innerHTML=displayRows.map(({id:rowId,channel:c,model})=>{const emptyTemplate=!c&&model?.kind==='sample'?rackMissingStepTemplate({id:rowId,model}):null;if(!c)return `<div class="rack-channel rack-missing ${rowId===focusedRow?'selected':''}" data-channel="${esc(rowId)}" data-rack-row="${esc(rowId)}"><button class="channel-enable" disabled aria-label="Channel is unused in this pattern"></button><button class="small-knob pan" disabled></button><button class="small-knob volume" disabled></button><button class="channel-number" disabled title="${esc(rackMixerTarget(null,model)?.name?`Heard on ${rackMixerTarget(null,model).name}`:'No verified mixer output')}">${rackMixerNumber(rackMixerTarget(null,model))}</button><button class="channel-name" title="Use this instrument in the current pattern">${esc(model?.name||'Project instrument')}</button><button type="button" class="channel-selected" data-row-id="${esc(rowId)}" aria-label="Select ${esc(model?.name||'project instrument')}" aria-pressed="false"></button>${model?.kind==='sample'?`<div class="steps">${Array.from({length:16},(_,index)=>{const template=emptyTemplate,step=index+stepPage*16;return `<button class="step" data-step="${step}" ${template.source?'':'disabled'} aria-label="${esc(model.name||'Sample')} step ${step+1}" aria-pressed="false" title="${esc(template.reason||`${model.name||'Sample'} · step ${step+1}`)}"></button>`;}).join('')}</div>`:''}<button class="rack-use-score ${model?.kind==='sample'?'rack-use-settings':'note-preview'}" title="Choose channel settings for this pattern">Use in this pattern</button></div>`;const steps=pattern().steps[c.id]||Array(Math.max(16,rackSteps)).fill(false),notes=pattern().notes[c.id]||[],index=project.channels.indexOf(c);return `<div class="rack-channel ${rowId===focusedRow?'selected':''}" data-channel="${esc(c.id)}" data-rack-row="${esc(rowId)}"><span class="channel-enable ${c.mute?'off':''}" title="Mute ${esc(c.name)}"></span><button class="small-knob pan" style="--rotation:${c.pan*130}deg" title="Pan: ${Math.round(c.pan*100)}%"></button><button class="small-knob volume" style="--rotation:${c.volume*250-125}deg" title="Volume: ${Math.round(c.volume*100)}%"></button><button class="channel-number" title="Open mixer">${index+1}</button><button class="channel-name" title="${esc(c.name)} · click to select and show/hide its plugin window">${esc(c.name)}</button><button type="button" class="channel-selected" data-row-id="${esc(rowId)}" aria-label="Select ${esc(c.name)}" aria-pressed="false" title="Select channel; right-drag selects multiple channels"></button>${notes.some(note=>!isStepPianoNote(note))?`<div class="note-preview" role="button" tabindex="0" title="Open piano roll" aria-label="${esc(c.name)} piano roll preview">${patternPreviewSvg(pattern(),{sourceIds:[c.id],bpm:project.bpm,noteHeight:6})}</div>`:`<div class="steps">${steps.slice(stepPage*16,stepPage*16+16).map((s,i)=>`<button class="step ${s?'on':''}" data-step="${i+stepPage*16}" title="${esc(c.name)} · step ${i+stepPage*16+1}" aria-label="${esc(c.name)} step ${i+stepPage*16+1}" aria-pressed="${!!s}"></button>`).join('')}</div>`}</div>`;}).join('');
+ const focusedRow=rackFocusedRow();$('#rack-channels').innerHTML=displayRows.map(({id:rowId,channel:c,model})=>{const emptyTemplate=!c&&model?.kind==='sample'?rackMissingStepTemplate({id:rowId,model}):null;if(!c)return `<div class="rack-channel rack-missing ${rowId===focusedRow?'selected':''}" data-channel="${esc(rowId)}" data-rack-row="${esc(rowId)}"><button class="channel-enable" disabled aria-label="Channel is unused in this pattern"></button><button class="small-knob pan" disabled></button><button class="small-knob volume" disabled></button><button class="channel-number" disabled title="${esc(rackMixerTarget(null,model)?.name?`Heard on ${rackMixerTarget(null,model).name}`:'No verified mixer output')}">${rackMixerNumber(rackMixerTarget(null,model))}</button><button class="channel-name" title="Use this instrument in the current pattern">${esc(model?.name||'Project instrument')}</button><button type="button" class="channel-selected" data-row-id="${esc(rowId)}" aria-label="Select ${esc(model?.name||'project instrument')}" aria-pressed="false"></button>${model?.kind==='sample'?`<div class="steps">${Array.from({length:16},(_,index)=>{const template=emptyTemplate,step=index+stepPage*16;return `<button class="step" data-step="${step}" ${template.source?'':'disabled'} aria-label="${esc(model.name||'Sample')} step ${step+1}" aria-pressed="false" title="${esc(template.reason||`${model.name||'Sample'} · step ${step+1}`)}"></button>`;}).join('')}</div>`:''}<button class="rack-use-score ${model?.kind==='sample'?'rack-use-settings':'note-preview'}" title="Choose channel settings for this pattern">Use in this pattern</button></div>`;const steps=pattern().steps[c.id]||Array(Math.max(16,rackSteps)).fill(false),notes=pattern().notes[c.id]||[],index=project.channels.indexOf(c);return `<div class="rack-channel ${rowId===focusedRow?'selected':''}" data-channel="${esc(c.id)}" data-rack-row="${esc(rowId)}"><span class="channel-enable ${c.mute?'off':''}" title="Mute ${esc(c.name)}"></span><button class="small-knob pan" style="--rotation:${c.pan*130}deg" title="Pan: ${Math.round(c.pan*100)}%"></button><button class="small-knob volume" style="--rotation:${c.volume*250-125}deg" title="Volume: ${Math.round(c.volume*100)}%"></button><button class="channel-number" title="Open mixer">${index+1}</button><button class="channel-name" title="${esc(c.name)} · click to select and show/hide its plugin window">${esc(c.name)}</button><button type="button" class="channel-selected" data-row-id="${esc(rowId)}" aria-label="Select ${esc(c.name)}" aria-pressed="false" title="Select channel; right-drag selects multiple channels"></button>${notes.some(note=>!isStepPianoNote(note))?`<div class="note-preview" role="button" tabindex="0" title="Open piano roll" aria-label="${esc(c.name)} piano roll preview">${patternPreviewSvg(pattern(),{sourceIds:[c.id],bpm:project.bpm,noteHeight:6})}</div>`:`<div class="steps">${steps.slice(stepPage*16,stepPage*16+16).map((s,i)=>`<button class="step ${s?'on':''}" style="--level:${stepLevel(s)}" data-step="${i+stepPage*16}" title="${esc(c.name)} · step ${i+stepPage*16+1}" aria-label="${esc(c.name)} step ${i+stepPage*16+1}" aria-pressed="${!!s}"></button>`).join('')}</div>`}</div>`;}).join('');
  $$('#rack .rack-channel').forEach(row=>{const id=row.dataset.channel,rowId=row.dataset.rackRow||id,c=project.channels.find(c=>c.id===id);if(!c){row.querySelector('.channel-name').onclick=row.querySelector('.rack-use-score').onclick=()=>activateRackRow(rowId);row.querySelector('.channel-name').oncontextmenu=e=>{e.preventDefault();rackRowMenu(e,rowId);};row.querySelectorAll('.step:not(:disabled)').forEach(button=>{button.onpointerdown=event=>beginRackStep(event,button);button.onclick=event=>{if(event.detail!==0||rackStepGesture.active||!rackStepEditable())return;const steps=Array(Math.max(16,Math.ceil(patternLengthBeats(pattern())*4))).fill(false);steps[Number(button.dataset.step)]=true;commitRackSteps({stepsByChannel:new Map([[rowId,steps]])}).catch(fail);};button.oncontextmenu=event=>event.preventDefault();});return;}row.querySelector('.channel-enable').onclick=()=>edit(()=>c.mute=!c.mute);// The mixer track this channel is heard on (FL's insert box): its own instrument lane, its
 // declared output lane, a non-Master bus, else the one lane that plays this pattern.
 const mixerTarget=rackMixerTarget(c,rackDisplayRows().find(item=>item.channel?.id===c.id)?.model||null),mixerButton=row.querySelector('.channel-number');// FL: the box shows the mixer track number; "-" is the Master (or no verified output).
@@ -1315,7 +1332,7 @@ function playlistZoom(event,element){
 }
 let playlistPlayVersion=0;
 async function playlistPlayback(event,element){
- if(modeSwitchPending||stopRequest){toast('Wait for playback to stop before pressing Play.');return false;}
+ if(stopRequest&&await stopRequest===false)return false;
  if(event.isPrimary===false||event.button!==0)return false;event.preventDefault();event.stopPropagation();activePlaylistCancel?.();if(element.closest('.clip')){toast('Isolated clip audition is not available through the current cloud controls. Click empty Playlist space to play the arrangement from there.');return false;}
  if(!playlistEditable())return false;const beat=playlistPoint(event).beat,scope={projectId:engine.projectId,trackId:engine.session.trackId,load:engine.loadVersion,context:engine.session.contextVersion||0},version=++playlistPlayVersion,current=()=>version===playlistPlayVersion&&engine.ready&&scope.projectId===engine.projectId&&scope.trackId===engine.session.trackId&&scope.load===engine.loadVersion&&scope.context===(engine.session.contextVersion||0);setPlaylistCursor(beat);
  try{if(mode!=='song'||engine.previewing){if(await stop()===false||!current())return false;}setPlaylistCursor(beat);mode='song';$('#mode').classList.add('song');rangePlayback=null;const statusScope=playbackUiScope(),statusVersion=transportUiVersion,playing=engine.play(project,'song',{startSeconds:beat*60/project.bpm});paintTransportBusy();await playing;if(!current())return false;$('#play').classList.add('playing');$('#play').textContent='Ⅱ';$('#status-message').textContent='Playing arrangement from the Playlist cursor';rememberSongPlayingStatus($('#status-message').textContent,statusScope,statusVersion);startTransportFrames();return true;}catch(error){fail(error);return false;}finally{paintTransportBusy();}
@@ -2000,7 +2017,8 @@ var effectPicker=null;const addingEffects=new Map();// row key → names whose c
 /** The Add Effect list for a channel, over `anchor`. With `replacing`, the chosen effect takes that slot. */
 function openEffectPicker(c,{anchor=document.activeElement,replacing=null,row:known=null,pick=null}={}){
  if(!engine.ready)return openCloudPanel();const row=known||currentMixerModel().rows.find(item=>c?.laneId?item.kind==='lane'&&item.id===c.laneId:item.kind==='bus'&&item.id===(c?.busId??c?.id))||currentMixerRow();if(!row)return;
- effectPicker||=new EffectPicker({fail,load:()=>{const {c}=effectPicker.source,controller=new MixerToolsController(scopedMixerOptions(c));return controller.readCatalog({checkHost:false,cached:true});}});effectPicker.source={c};
+ const catalog=()=>new MixerToolsController(scopedMixerOptions(effectPicker.source.c));
+ effectPicker||=new EffectPicker({fail,known:()=>catalog().knownCatalog()?.catalog,load:()=>catalog().currentCatalog()});effectPicker.source={c};
  effectPicker.open({anchor,kind:row.kind,title:replacing?`Replace ${replacing.name}`:'Effects',pick:pick||(item=>addEffect(c,row,item,replacing))});
 }
 /** The chosen effect's card appears at once; Freestyle loads it behind that. Several picks in a row wait for each other. */
@@ -2034,6 +2052,10 @@ function addEffect(c,row,item,replacing=null){
 }
 function renderEffectCards(row,c,plugins,{busy,reading,scope,owner}){
  const host=$('#effect-rack');if(!host||$('#mixer')?.classList.contains('hidden')||!row||!restMixer?.isRestMode){host?.classList.remove('has-cards');return;}
+ // An instrument has its own tab (tl-instrument.js): the cards are the effects after it. While the chain is being read the
+ // plug-ins have no slot number yet, only the key they were saved with.
+ const instrument=row.laneKind==='instrument'?splitLogicChain(plugins,row.laneKind,{instrumentTypes:logicInstrumentTypes()}).instrument:null;
+ if(instrument)plugins=plugins.filter(plugin=>plugin!==instrument&&(Number.isInteger(instrument.index)?plugin.index!==instrument.index:!instrument.pluginKey||plugin.pluginKey!==instrument.pluginKey));
  effectsPanel||=new EffectsPanel({fail,log:clientLog,idle:pluginDialogIdle,
   controller:card=>new MixerToolsController(scopedMixerOptions(card.c)),
   read:async(controller,plugin)=>{if(!controller.adoptSavedSlot({...plugin,savedChain:true}))await controller.ensurePlugin(plugin,{cached:true});await controller.readPlugin(plugin.index);for(let page=0;page<12&&controller.parameterPagination?.hasMore;page++)await controller.loadMoreParameters();},
@@ -2175,12 +2197,15 @@ async function logicInstrumentMenu(row,instrument,event,rect=null){
   return newInstrumentTrackWith({id:entry.id.replace(/^new:/,''),name:entry.name});
  }).catch(fail);
  const popup=openLogicPluginMenu(document,{anchor,rect,title:`${row.name||'Track'} Instrument`,onPick:pick});
- let catalog;try{requireUiFeature('create_instrument');catalog=rememberInstrumentCatalog(await emptyInstrument.catalog());}catch(error){popup.close();throw error;}
+ try{requireUiFeature('create_instrument');}catch(error){popup.close();throw error;}
  const usable=item=>item.creatable!==false&&item.availability?.installed!==false;
  // #20: the slot swaps the instrument of THIS track in place (replaceLaneInstrument, undoable); creating a track stays in the Track menu.
- popup.setEntries([...(instrument?[{id:'__open__',name:`${logicPluginName(instrument)} (open)`,category:'Current Instrument'}]:[]),
-  ...catalog.filter(item=>typeof item.id==='string'&&item.id).map(item=>{const current=String(item.id).toLowerCase()===currentType;return replaceable?{id:`replace:${item.id}`,name:item.name||item.id,category:'Instrument',disabled:!usable(item)||current,title:!usable(item)?'Not installed on this Freestyle host':current?'This track already plays this instrument':`Replace ${logicPluginName(instrument)||'the instrument'} with ${item.name||item.id} on this track (keeps regions, notes, effects, sends and mix; ⌘Z restores the previous sound)`}:{id:`new:${item.id}`,name:item.name||item.id,category:'New Software Instrument Track',disabled:!usable(item),title:!usable(item)?'Not installed on this Freestyle host':`Create a new software instrument track with ${item.name||item.id}.`};})]);
+ const show=catalog=>popup.setEntries([...(instrument?[{id:'__open__',name:`${logicPluginName(instrument)} (open)`,category:'Current Instrument'}]:[]),
+  ...catalog.filter(item=>typeof item.id==='string'&&item.id).map(item=>{const current=String(item.id).toLowerCase()===currentType;return replaceable?{id:`replace:${item.id}`,name:item.name||item.id,category:'Instrument',disabled:!usable(item)||current,title:!usable(item)?'Not installed on this Freestyle host':current?'This track already plays this instrument':`Replace ${logicPluginName(instrument)||'the instrument'} with ${item.name||item.id} on this track (keeps regions, notes, effects, sends and mix; ⌘Z restores the previous sound)`}:{id:`new:${item.id}`,name:item.name||item.id,category:'New Software Instrument Track',disabled:!usable(item),title:!usable(item)?'Not installed on this Freestyle host':`Create a new software instrument track with ${item.name||item.id}.`};}).map((entry,index)=>({...entry,art:pluginArtImage(catalog[index])}))]);
+ const known=catalogNow('instrument');show(known);const current=await instrumentCatalog();if(!popup.closed&&JSON.stringify(current)!==JSON.stringify(known))show(current);
 }
+/** Freestyle's instruments: the last answer while it is recent, else a new one (kept for the next visit). */
+function instrumentCatalog(){return refreshCatalog('instrument',()=>emptyInstrument.catalog()).then(rememberInstrumentCatalog);}
 /** #20: swap the instrument of an existing track in place (replaceLaneInstrument), as ONE undo step whose Undo sends the
  * reply's `undo` request (the exact previous sound) and whose Redo swaps again. Opens the new instrument's window. */
 async function replaceTrackInstrument(row,{id,name}){
@@ -2197,27 +2222,37 @@ async function replaceTrackInstrument(row,{id,name}){
  const apply=async direction=>{const next=await handle[direction]();await engine.refresh().catch(()=>{});mixerFxStates.delete(mixerFxKey(row));renderEffects();clientLog('logic-instrument-replace',{laneId,direction,instrument:next.instrumentId,replaced:next.replaced});return{laneId,instrument:next.instrumentId};};
  if(token&&!engine.patternHistory.finishExternalStep(token,{detail:{laneId,from:receipt.previousId,to:receipt.instrumentId},undo:()=>receipt.undo?apply('undo'):Promise.reject(Object.assign(new Error('Freestyle returned no way to restore the previous instrument.'),{dispatched:false})),redo:()=>apply('redo')}))clientLog('logic-instrument-replace',{laneId,history:'not-recorded'});
  toast(`${row.name||'Track'}: ${receipt.previousName||'instrument'} replaced with ${receipt.instrumentName||name}.${receipt.undo?'':' (Freestyle returned no undo for the previous sound.)'}`);
- // Open the new instrument (listLanePlugins slot 0 on an instrument track, #19).
- const fresh=currentMixerModel().rows.find(item=>item.kind==='lane'&&item.id===laneId);if(!fresh)return null;
- const c=logicRowPlugins(fresh).c,options=scopedMixerOptions(c),controller=new MixerToolsController(options);await controller.refreshPlugins();options.assertScope();
- mixerFxStates.set(mixerFxKey(fresh),{plugins:controller.plugins,savedOnly:controller.savedOnlyPlugins(),knownBypass:controller.knownBypassIndexes,readScope:JSON.stringify(mixerScope()),acceptedProject:project,requestScope:JSON.stringify(mixerScope()),requestProject:project});renderEffects();
- const loaded=controller.plugins.find(plugin=>plugin.index===receipt.pluginIndex)||controller.plugins.find(plugin=>String(plugin.type_id??plugin.type??'').toLowerCase()===String(id).toLowerCase());
- return loaded&&Number.isInteger(loaded.index)?pluginDialog({...c,plugins:controller.plugins},loaded,{nativeFirst:true}):null;
+ mixerFxStates.delete(mixerFxKey(row));renderEffects();instrumentPanel?.follow();return null;
 }
 /** Instrument menu → a new software-instrument track with that instrument (pending row at once), selected, its instrument window opened. */
 async function newInstrumentTrackWith({id,name}){
  requireUiFeature('create_instrument');if(!directLevelEditable()||engine.interacting)throw new Error('Finish the current edit before adding an instrument track.');
- const started=performance.now(),receipt=await instantTracks.add({kind:'instrument',name,instrumentId:String(id)});
+ const started=performance.now(),adding=instantTracks.add({kind:'instrument',name,instrumentId:String(id)});awaitInstrument({name,instrument:name},adding);const receipt=await adding;
  const laneId=receipt?.laneId;if(!laneId)throw new Error('Inspect the saved tracks to confirm the new instrument track.');
  logicInstrumentTypes().add(String(id).toLowerCase());focusCreatedLane(laneId);engine.onEditSettled?.();
  const row=currentMixerModel().rows.find(item=>item.kind==='lane'&&item.id===laneId);clientLog('logic-instrument-track',{type:id,ms:Math.round(performance.now()-started)});
  if(!row){toast(`${name} track added.`);return null;}
- toast(`${name} track added.`);
- // Open the instrument from the LIVE chain (listLanePlugins): the saved chain's order is not the live slot order on a new track.
+ if(instrumentPanel?.show())return null;return openTrackInstrument(row);
+}
+/** The window of a track's instrument, from the live chain: the saved chain's order is not the live slot order on a new track. */
+async function openTrackInstrument(row){
  const c=logicRowPlugins(row).c,options=scopedMixerOptions(c),controller=new MixerToolsController(options);await controller.refreshPlugins();options.assertScope();
  mixerFxStates.set(mixerFxKey(row),{plugins:controller.plugins,savedOnly:controller.savedOnlyPlugins(),knownBypass:controller.knownBypassIndexes,readScope:JSON.stringify(mixerScope()),acceptedProject:project,requestScope:JSON.stringify(mixerScope()),requestProject:project});renderEffects();
- const type=String(id).toLowerCase(),loaded=controller.plugins.find(plugin=>String(plugin.type_id??plugin.typeId??plugin.type??'').toLowerCase()===type)||splitLogicChain(controller.plugins,row.laneKind,{instrumentTypes:logicInstrumentTypes()}).instrument;
- if(loaded&&Number.isInteger(loaded.index))return pluginDialog({...c,plugins:controller.plugins},loaded,{nativeFirst:true});return null;
+ const loaded=splitLogicChain(controller.plugins,row.laneKind,{instrumentTypes:logicInstrumentTypes()}).instrument;return loaded&&Number.isInteger(loaded.index)?pluginDialog({...c,plugins:controller.plugins},loaded,{nativeFirst:true}):null;
+}
+/** Play another patch on a track, as one undo step whose Undo brings back the exact previous sound. A patch Freestyle does not
+ * take by name goes through its patch catalog instead. */
+async function loadTrackPatch(laneId,patch){
+ requireUiFeature('create_instrument');const projectId=engine.projectId,saved=laneInstrument(engine.session.rawProject,laneId);if(!saved.ok)throw new Error(saved.reason);
+ const client=new StudioApiClient(),started=performance.now(),ifMatch=async()=>(await client.call('getProject',{path:{project_id:projectId}})).etag;
+ await historyIdle();await engine.flush();const token=engine.patternHistory?.beginExternalStep?.({kind:'instrument_patch',label:`Load Patch “${patch.name}”`})??null;let handle;
+ try{handle=await replaceLaneInstrument({client,projectId,laneId,instrumentId:String(saved.slot.type||saved.slot.type_id),preset:patch.name,ifMatch,log:clientLog});}catch(error){if(token)engine.patternHistory.failExternalStep(token,error);throw error;}
+ const refresh=()=>engine.projectId===projectId?engine.refresh().catch(()=>{}):null,receipt=handle.receipt,named=samePatch(receipt.presetApplied,patch.name),apply=async direction=>{const next=await handle[direction]();await refresh();return{laneId,patch:next.presetApplied};};
+ clientLog('trashlab-patch',{family:saved.family,ms:Math.round(performance.now()-started),named,undo:!!receipt.undo});
+ const finish=()=>{if(token&&!engine.patternHistory.finishExternalStep(token,{detail:{laneId,before:saved.preset,after:patch.name},undo:()=>receipt.undo?apply('undo'):Promise.reject(Object.assign(new Error('Freestyle returned no way to restore the previous patch.'),{dispatched:false})),redo:()=>apply('redo')}))clientLog('trashlab-patch',{history:'not-recorded'});};
+ // It plays now; the undo step closes once the project shows it (later edits wait for that).
+ const settled=Promise.resolve(refresh()).then(finish);if(!named){await settled;return patchController.load({laneId,patch});}
+ settled.catch(error=>clientLog('trashlab-patch',{message:String(error?.message||error).slice(0,160)}));
 }
 /* ---- Plug-in window Link: the linked window follows the selected track (same slot of its channel strip) ---- */
 var pluginLink=null;// `var`: renderEffects can run before this line has
@@ -2269,7 +2304,7 @@ var logicInstrumentCatalogRead=null;
 function rememberInstrumentCatalog(rows){const types=logicInstrumentTypes();let added=false;for(const row of Array.isArray(rows)?rows:[]){const id=String(row?.id??'').toLowerCase();if(id&&!types.has(id)){types.add(id);added=true;}}if(added)repaintLogicStrips();return rows;}
 function ensureInstrumentCatalogTypes(){
  if(logicInstrumentCatalogRead||!engine.ready||engine.loading||engine.session.rawState?.studioApi!==true)return;
- try{logicInstrumentCatalogRead=Promise.resolve(emptyInstrument.catalog()).then(rememberInstrumentCatalog).catch(error=>{clientLog('logic-instrument-catalog-error',{message:String(error?.message||error).slice(0,160)});const timer=setTimeout(()=>{logicInstrumentCatalogRead=null;},30000);timer?.unref?.();});}
+ try{logicInstrumentCatalogRead=instrumentCatalog().catch(error=>{clientLog('logic-instrument-catalog-error',{message:String(error?.message||error).slice(0,160)});const timer=setTimeout(()=>{logicInstrumentCatalogRead=null;},30000);timer?.unref?.();});}
  catch{/* the catalog reader is created later in start-up; the next strip render asks again */}
 }
 /** Mixer strip slots use the same effect list as the cards. The slot shows the choice at once. `rect` is where the slot was:
@@ -3763,23 +3798,37 @@ function loopStateKnown(clock=engine.session.positionAt?.()||{}){return !transpo
 const unknownPlaybackTitle='Playback state unknown · read Freestyle before starting or pausing';
 function currentPlayClockRead(){if(playClockRead&&(playClockRead.scope!==playbackUiScope()||playClockRead.version!==transportUiVersion||engine.loading))playClockRead=null;return playClockRead;}
 function playClockReadFeedback(message){const reading=currentPlayClockRead();return reading?reading.error||reading.message:message;}
-function paintTransportBusy(){const reading=currentPlayClockRead(),busy=modeSwitchPending||!!stopRequest,starting=!!(reading||engine.playAttempt)&&!busy,button=$('#play');button.disabled=busy;button.classList.toggle('starting',starting);if(starting)button.classList.remove('playing');button.setAttribute('aria-busy',String(busy||starting));button.title=reading&&!busy?'Reading playback state · click Play again to cancel':starting?'Starting playback · click to cancel':busy?'Updating playback…':!engine.previewing&&transportClockUnknown()?unknownPlaybackTitle:playButtonTitle;button.setAttribute('aria-label',button.title);$('#mode').disabled=modeSwitchPending;$('#mode').setAttribute('aria-busy',String(modeSwitchPending));paintRecordingButton();}
+function paintTransportBusy(){const reading=currentPlayClockRead(),busy=modeSwitchPending,starting=!!(reading||queuedPlay||engine.playAttempt&&!stopRequest)&&!busy,button=$('#play');button.disabled=busy;button.classList.toggle('starting',starting);if(starting)button.classList.remove('playing');button.setAttribute('aria-busy',String(busy||starting));button.title=reading&&!busy?'Reading playback state · click Play again to cancel':starting?'Starting playback · click to cancel':busy?'Updating playback…':!engine.previewing&&transportClockUnknown()?unknownPlaybackTitle:playButtonTitle;button.setAttribute('aria-label',button.title);$('#mode').disabled=modeSwitchPending;$('#mode').setAttribute('aria-busy',String(modeSwitchPending));paintRecordingButton();paintDrumMachinePlay();}
 function selectPlaybackMode(next){++transportUiVersion;mode=next;if(next==='pattern')engine.armPatternPreview?.('pat-mode-entry');$('#mode').classList.toggle('song',mode==='song');toast(mode==='song'?'Song mode · Playlist arrangement':'Pattern mode · selected pattern');}
+/** Another mode at once: what is playing goes quiet in this frame and Freestyle's confirmation of that follows. A Play
+ * pressed before it arrives waits for it by itself (see togglePlay). */
 async function switchPlaybackMode(){
- if(modeSwitchPending)return false;if(engine.loading){toast('Wait for the project to finish loading.');return false;}
- const next=mode==='pattern'?'song':'pattern',scope=playbackUiScope(),version=transportUiVersion,recorder=engine.recorder,active=engine.playing||engine.session.playing||engine.previewing||engine.playAttempt||engine.recordingContext||recorder.recording||['connecting','stopping'].includes(recorder.state),readUnknown=!active&&engine.ready&&transportClockUnknown();
- // Selecting an idle mode is local UI state. It must precede an immediate Play.
- if(!active&&!stopRequest&&!readUnknown){selectPlaybackMode(next);return true;}
- modeSwitchPending=true;paintTransportBusy();toast(readUnknown?'Reading playback state in Freestyle…':'Stopping playback before '+(next==='pattern'?'Pattern':'Song')+' mode…');
- try{if(readUnknown){const clock=await engine.ensureTransportKnown();if(scope!==playbackUiScope()||version!==transportUiVersion||engine.loading)return false;if(!clock.playing&&!stopRequest){selectPlaybackMode(next);return true;}}if(await stop()===false)return false;if(scope!==playbackUiScope()||engine.loading){toast('The project changed. Select the playback mode again.');return false;}selectPlaybackMode(next);return true;}
- catch(error){fail(error);return false;}
- finally{modeSwitchPending=false;paintTransportBusy();}
+ if(engine.loading){toast('Wait for the project to finish loading.');return false;}
+ const next=mode==='pattern'?'song':'pattern',recorder=engine.recorder,active=engine.playing||engine.session.playing||engine.previewing||engine.playAttempt||engine.recordingContext||recorder.recording||['connecting','stopping'].includes(recorder.state);
+ if(active&&!stopRequest)stop();panelPattern=false;selectPlaybackMode(next);return true;
 }
+/** The Drum Machine's own button: this pattern in a loop, or silence. The main Play stays the arrangement's. */
+let panelPattern=false,queuedPlay=null;
+const patternPlaying=()=>mode==='pattern'&&!!(queuedPlay||!stopRequest&&(engine.previewing||engine.playAttempt));
+function toggleDrumMachinePlay(){
+ if(!engine.ready)return openCloudPanel();if(engine.loading){toast('Wait for the project to finish loading.');return false;}
+ if(patternPlaying()){queuedPlay=null;return stop();}
+ if(recordingActive()||midiTake){toast('Stop recording to hear the pattern alone.');return false;}
+ if((engine.playing||engine.previewing||engine.playAttempt)&&!stopRequest)stop();
+ ++transportUiVersion;mode='pattern';panelPattern=true;$('#mode').classList.remove('song');engine.armPatternPreview?.('pat-mode-entry');
+ return togglePlay().then(started=>{if(started===false&&panelPattern&&!queuedPlay&&!engine.previewing)endPanelPattern();return started;},error=>{endPanelPattern();throw error;}).finally(paintDrumMachinePlay);
+}
+/** The pattern is over: Play and Space mean the arrangement again. */
+function endPanelPattern(){if(!panelPattern)return;panelPattern=false;mode='song';$('#mode').classList.add('song');paintDrumMachinePlay();}
+/** The toolbar's Play while a pattern plays: over to the arrangement. */
+function playFromToolbar(){if(!(panelPattern&&patternPlaying()))return togglePlay();queuedPlay=null;stop();endPanelPattern();return togglePlay();}
+function paintDrumMachinePlay(){const button=$('#rack-menu');if(!button)return;const on=patternPlaying(),title=on?'Stop the pattern':'Play this pattern';if(button.getAttribute('aria-pressed')===String(on)&&button.title===title)return;button.setAttribute('aria-pressed',String(on));button.title=title;button.setAttribute('aria-label',title);}
 async function togglePlay({stopInsteadOfPause=false,fromRecord=false,startBeat=null}={}){
  // Logic: Space during a take stops it (Stop ends the take and finalizes it).
  if(!fromRecord&&engine.recordingContext?.state==='recording'&&engine.recorder.recording)return stop();
  if(!fromRecord&&midiTake)return finishMidiRecording();
- if(modeSwitchPending||stopRequest){toast('Wait for playback to stop before pressing Play.');return false;}
+ // Play pressed while a stop is being confirmed: it starts the moment that is done; pressed again, it is taken back.
+ if(stopRequest){if(queuedPlay){queuedPlay=null;paintTransportBusy();return false;}const mine=queuedPlay={};paintTransportBusy();const stopped=await stopRequest;if(queuedPlay!==mine)return false;queuedPlay=null;if(stopped===false){paintTransportBusy();return false;}return togglePlay({stopInsteadOfPause,fromRecord,startBeat});}
  if(currentPlayClockRead()){const cancelled=playClockRead;playClockRead=null;++transportUiVersion;if(cancelled.scope===playbackUiScope()&&$('#status-message').textContent===cancelled.message)$('#status-message').textContent='Playback request cancelled.';if($('#hint').textContent===cancelled.message)$('#hint').textContent='Playback request cancelled.';paintTransportBusy();return false;}
  if(engine.playAttempt)return stop();
  const version=++transportUiVersion,scope=playbackUiScope(),selectedMode=mode,current=()=>version===transportUiVersion&&scope===playbackUiScope()&&!engine.loading&&!modeSwitchPending&&!stopRequest;
@@ -3821,7 +3870,7 @@ function stop(){
  // Studio Pro: Stop takes effect locally on this frame (engine.stop has already
  // faded the receive audio and frozen the clock); the engine ACK only confirms it.
  if(playheadFrame!==null)cancelAnimationFrame(playheadFrame);playheadFrame=null;try{if(engine.localStopHold)updateTick(engine.positionAt());}catch{}
- const pending=request.finally(()=>{if(stopRequest===pending){stopRequest=null;paintTransportBusy();}});stopRequest=pending;paintTransportBusy();return pending;
+ const pending=request.finally(()=>{if(stopRequest===pending){stopRequest=null;paintTransportBusy();}});stopRequest=pending;if(!queuedPlay)endPanelPattern();paintTransportBusy();return pending;
 }
 /** Logic ⇧Space “Play from Selection”: the selected regions’ span once, through the published
  * REST playRange (no native range message exists). Stop stays the normal fast stop path. */
@@ -3832,7 +3881,7 @@ let rangePlayback=null;
 function syncCursorFromEngine(){let t;try{t=engine.positionAt?.();}catch{return false;}if(!t||t.playing||t.localStop||transportClockUnknown(t)||!Number.isFinite(Number(t.beat)))return false;setPlaylistCursor(Math.max(0,Number(t.beat)));return true;}
 function finishRangePlayback(run=rangePlayback){if(!run||rangePlayback!==run||run.scope!==playbackUiScope())return false;if(!syncCursorFromEngine())return false;rangePlayback=null;if($('#status-message').textContent.startsWith('Playing the selection'))$('#status-message').textContent='Stopped at the end of the selection';return true;}
 async function playFromSelection(){
- if(modeSwitchPending||stopRequest){toast('Wait for playback to stop before pressing Play.');return false;}
+ if(stopRequest&&await stopRequest===false)return false;
  if(recordingActive()){toast('Stop recording before Play from Selection.');return false;}
  const regions=allClips().filter(clip=>playlistSelection.ids.has(clip.id)),range=selectionRange({regions,marquee:null,bpm:project.bpm});
  if(!range){toast('Select regions to play them (Play from Selection, ⇧Space).');return false;}
@@ -3900,7 +3949,7 @@ function loopRegionRequired(error){for(let value=error,depth=0;value&&depth<5;va
 
 function paintRecordingButton(){
  recording=!!engine.recorder.recording||!!midiTake;const button=$('#record'),starting=engine.recordingContext?.state==='starting'||engine.recorder.state==='connecting',saving=engine.recordingContext?.state==='stopping'||engine.recorder.state==='stopping';
- button.classList.toggle('recording',recording);button.disabled=saving||modeSwitchPending||!!stopRequest;button.setAttribute('aria-busy',String(starting||saving));button.title=saving?'Saving microphone take…':starting?'Cancel microphone connection':recording?'Stop and save microphone recording':'Record microphone';button.setAttribute('aria-label',button.title);
+ button.classList.toggle('recording',recording);button.disabled=saving||modeSwitchPending;button.setAttribute('aria-busy',String(starting||saving));button.title=saving?'Saving microphone take…':starting?'Cancel microphone connection':recording?'Stop and save microphone recording':'Record microphone';button.setAttribute('aria-label',button.title);
 }
 /* Audio Track Editor (Editors ▸ Audio Track Editor): the selected audio region (else the first audio region of the
  * selected track), painted from the same peak pyramid as the Tracks area, zoomable to single samples. */
@@ -4015,21 +4064,20 @@ async function countInPlay({beats,seekSeconds,bpm}){
 }
 function countInErrorCode(error){return error?.code&&error.code!=='studio_http_error'?error.code:error?.data?.error?.code??null;}
 function adoptCountInTransport(){const adopt=()=>{if(!engine.positionAt?.()?.playing)return false;$('#play').classList.add('playing');$('#play').textContent='Ⅱ';$('#status-message').textContent='Recording';startTransportFrames();return true;};if(!adopt())for(const ms of [100,300,700,1500])setTimeout(()=>{if(midiTake&&!$('#play').classList.contains('playing'))adopt();},ms);}
-/** End the take: one new MIDI region on the track holding the played notes (create region + notes; ⌘Z removes them). */
+/** End the take: one new MIDI region on the track holding the played notes (⌘Z removes it). */
 async function finishMidiRecording({stopTransport=true}={}){
  const take=midiTake;if(!take)return false;midiTake=null;paintRecordingButton();
  const endBeat=takeBeat()??Math.max(take.startBeat,Number(engine.positionAt?.()?.beat)||take.startBeat),played=take.take.finish(endBeat);recordingRegion.saving();
- try{musicalTypingAudition.releaseAll?.();}catch{}
+ try{instrumentPanel?.silence();musicalTypingAudition.releaseAll?.();}catch{}
  if(stopTransport)try{await engine.stop();$('#play').classList.remove('playing');$('#play').textContent='▶';}catch(error){clientLog('midi-recording',{phase:'stop-error',message:String(error?.message||error).slice(0,160)});}
  try{
   if(!played.length){toast('Nothing was played: no MIDI region was created.');return false;}
   for(let wait=0;wait<80&&(workspaceBusy()||engine.interacting||engine.applying);wait++)await new Promise(resolve=>setTimeout(resolve,50));
-  const made=await createPatternRegionAt(take.row,take.startBeat,'midi');if(!made)throw new Error('The MIDI region for this take could not be created. The played notes were not saved.');
-  const clip=project.clips.find(item=>item.id===made.clipId),regionStart=clip?clip.start:take.startBeat,notes=takeToRegionNotes(played,{regionStart,uid});
-  selectPattern(made.patternId);const p=project.patterns.find(item=>item.id===made.patternId),current=channel(),target=current&&(current.type==='instrument'||current.instrumentType)&&(current.laneId===take.laneId||current.patternSource)?current:take.channel;
-  if(!p||!target)throw new Error('The new MIDI region is not editable yet. Reload the project and record again.');
-  const length=takeLengthBeats(notes);
-  if(!edit(()=>{p.notes[target.id]||=[];p.notes[target.id].push(...notes);growPatternForNotes(p,notes);const region=project.clips.find(item=>item.id===made.clipId);if(region&&region.length<length)region.length=length;}))throw new Error('The recorded notes could not be written into the new region.');
+  // The region and its notes are one save and one Undo step.
+  const target=pianoLaneInstrument(take.laneId)||take.channel;if(!target)throw new Error('This track has no instrument to record on. The played notes were not saved.');
+  const notes=takeToRegionNotes(played,{regionStart:regionStartAt(take.startBeat),uid}),length=takeLengthBeats(notes);let problem=null;
+  const made=await createPatternRegionAt(take.row,take.startBeat,'midi',{notes,bars:length/4,channel:target,quiet:true,onFail:error=>{problem=error;}});if(!made)throw problem||new Error('The MIDI region for this take could not be created. The played notes were not saved.');
+  selectPattern(made.patternId);pianoClipId=selectedClip=made.clipId;playlistSelection.select([made.clipId]);paintPlaylistSelection();
   clientLog('midi-recording',{phase:'saved',notes:notes.length,lengthBeats:length,patternId:made.patternId});toast(`${notes.length} note${notes.length===1?'':'s'} recorded on ${take.name}.`);return true;
  }catch(error){fail(error);return false;}
  finally{if(!midiTake)endRecordingRegion();}
@@ -4037,8 +4085,8 @@ async function finishMidiRecording({stopTransport=true}={}){
 async function toggleRecord({transportStop=false}={}){
  // Logic: Record on a selected software-instrument track records MIDI; R / Record again (or Stop) ends the take.
  if(midiTake)return finishMidiRecording();
- if(!transportStop&&engine.ready&&!recordingActive()){const target=midiRecordTarget();if(target){if(modeSwitchPending||stopRequest)return toast('Wait for playback to stop before recording.');return startMidiRecording(target).catch(error=>{midiTake=null;endRecordingRegion();paintRecordingButton();fail(error);});}}
- if(!transportStop&&(modeSwitchPending||stopRequest))return toast('Wait for playback to stop before recording.');
+ if(!transportStop&&engine.ready&&!recordingActive()){const target=midiRecordTarget();if(target){if(stopRequest&&await stopRequest===false)return;return startMidiRecording(target).catch(error=>{midiTake=null;endRecordingRegion();paintRecordingButton();fail(error);});}}
+ if(!transportStop&&stopRequest&&await stopRequest===false)return;
  if(rangeBusy())return toast('Wait for the current audio range request to finish.');
  if(engine.recordingContext?.state==='stopping'||engine.recorder.state==='stopping')return;
  if(!engine.ready)return toast('Select a cloud project first.');
@@ -4516,7 +4564,7 @@ function openTrackMenu(kind,{name}={}){
  if(!engine.ready)return openCloudPanel();if(kind==='instrument')requireUiFeature('create_instrument');
  if(project.cloud?.rawState?.studioApi!==true)return laneCreateDialog.open({kind});
  // Trashlab adds the track at once: no name dialog (double-click the name to rename it).
- instantTracks.add({kind,...name?{name}:{}}).catch(()=>{});return null;
+ const added=instantTracks.add({kind,...name?{name}:{}});if(kind==='instrument')awaitInstrument({name:name||'Instrument',instrument:''},added);added.catch(()=>{});return null;
 }
 /** New Tracks… (menu, ⌥⌘N, double-click below the tracks): the Add Track cards. */
 function openNewTracks(){const shell=window.trashlab;return engine.ready&&shell?.openAddTrack?shell.openAddTrack():$('#new-track').click();}
@@ -4641,7 +4689,7 @@ function syncMainMenuHighlight(){const open=mainMenuShowing();for(const b of $$(
 new MutationObserver(syncMainMenuHighlight).observe($('#context-menu'),{attributes:true,attributeFilter:['class'],childList:true});
 $$('#main-menu [data-menu]').forEach(b=>{b.setAttribute('aria-haspopup','menu');b.onclick=()=>{if(mainMenuShowing()===b.dataset.menu){$('#context-menu').classList.add('hidden');return;}openMainMenu(b.dataset.menu);};b.addEventListener('pointerenter',()=>{const open=mainMenuShowing();if(open&&open!==b.dataset.menu)openMainMenu(b.dataset.menu);});});
 function deleteSelected(){if(activeEditor()==='playlist'&&!playlistSelection.ids.size&&selectedAutomationKey){const split=selectedAutomationKey.indexOf('|'),clipId=selectedAutomationKey.slice(0,split),targetKey=selectedAutomationKey.slice(split+1);return deleteAutomationClip(automationStore.find(clipId,targetKey));}if(activeEditor()==='piano'&&(selectedNotes.size||selectedNote)){edit(()=>{const notes=pattern().notes[channel().id]||[];pattern().notes[channel().id]=notes.filter(n=>!selectedNotes.has(n.id)&&n.id!==selectedNote);clearPianoSelection();});}else if(activeEditor()==='playlist'&&playlistSelection.ids.size){const selected=playlistSelection.ids;edit(()=>{project.clips=project.clips.filter(c=>!selected.has(c.id));project.audioClips=(project.audioClips||[]).filter(c=>!selected.has(c.id));playlistSelection.clear();selectedClip=null;});}}
-$('#play').onclick=()=>togglePlay().catch(fail);$('#stop').onclick=stop;$('#stop').ondblclick=()=>{midiPanic();};$('#record').onclick=()=>toggleRecord().catch(fail);$('#mode').onclick=switchPlaybackMode;$('#tempo').onchange=e=>{/* spinner / wheel steps settle into ONE commit */if(Date.now()-tempoStep.armedAt<TEMPO_STEP_ARM_MS){scheduleTempoStep();return;}cancelTempoStep();commitTempo(+e.target.value);};$('#tempo').addEventListener('keydown',e=>{if((e.key==='ArrowUp'||e.key==='ArrowDown')&&!e.metaKey&&!e.ctrlKey&&!e.altKey){e.preventDefault();e.stopPropagation();stepTempo(e.key==='ArrowUp'?1:-1,e.shiftKey);}else if(e.key==='Enter'&&tempoStep.timer!==null){e.preventDefault();flushTempoStep();}});$('#tempo').addEventListener('pointerdown',e=>{const rect=e.currentTarget.getBoundingClientRect();if(e.button===0&&e.clientX>=rect.right-20)tempoStep.armedAt=Date.now();});$('#tempo').addEventListener('wheel',()=>{tempoStep.armedAt=Date.now();},{passive:true});$('#tempo').addEventListener('blur',flushTempoStep);function commitTempo(value){if(Number.isFinite(value)&&Number.isFinite(project.bpm)&&Math.abs(value-project.bpm)<.0005){renderSummary();return;}if(project.cloud?.rawProject?.timingMap?.isConstantTempo===false){renderSummary();return toast('Edit this project’s tempo map in Options → Tempo and time signatures.');}/* ADAPT: stretch_audio job (one undo step); KEEP: the unchanged keep_time edit */if(tempoAdaptBusy()){renderSummary();return toast(window.vegetableStudio.tempoAdapt.controller.blockMessage('changing the tempo again'));}/* KEEP on a Studio API project is also the controller's: ONE keep_time PUT at the fresh timing-map ETag (never the project ETag), one history step; a refusal leaves project.bpm, so renderSummary rolls the LCD back */if(window.vegetableStudio?.tempoAdapt?.handles?.()&&(workspaceBusy()||engine.applying||engine.interacting||engine.editBlocked)){renderSummary();return toast(`Wait for the cloud operation to finish before ${window.vegetableStudio.tempoAdapt.mode()==='adapt'?'adapting':'changing'} the tempo.`);}const adapting=window.vegetableStudio?.tempoAdapt?.commit(value);if(adapting){adapting.finally(()=>renderSummary());return;}return edit(()=>project.bpm=Math.round(Math.max(10,Math.min(522,value||128))*1000)/1000);}$('#metronome').onclick=toggleMetronomeUi;$('#pattern-select').onchange=e=>selectPattern(e.target.value);$('#add-pattern').onclick=addPattern;$('#new-picker-pattern').onclick=addPattern;$('#previous-pattern').onclick=()=>{const i=project.patterns.indexOf(pattern());selectPattern(project.patterns[(i+project.patterns.length-1)%project.patterns.length].id);};$('#undo').onclick=undo;$('#redo').onclick=redo;$('#save').onclick=()=>{const refused=!!engine.interacting;return saveProject().then(()=>{/* Trashlab: the Save pill and "Last Saved" follow a stored snapshot */if(engine.ready&&!refused){dirty=false;projectSnapshotAt=Date.now();}}).catch(fail);};$('#export').onclick=()=>exportWav().catch(fail);$('#help').onclick=shortcuts;$('#show-piano').onclick=()=>showWindow('piano');$('#channel-filter').onchange=renderRack;$('#rack-fill').onclick=()=>fillRackChannel(channel().id,4);$('#add-channel').onclick=e=>menu(e,addMenuEntries({rack:true}));$('#browser-search').oninput=()=>{if(!cloudLibrary)renderBrowser();};$('#collapse-browser').onclick=()=>$('.browser').classList.toggle('collapsed');$$('[data-browser]').forEach(b=>b.onclick=()=>{browserTab=b.dataset.browser;$$('[data-browser]').forEach(x=>{x.classList.toggle('selected',x===b);if(x.getAttribute('role')==='tab')x.setAttribute('aria-selected',String(x===b));});if(cloudLibrary&&cloudLibrary.view!==cloudLibraryView)cloudLibraryView=null;renderBrowser();});
+$('#play').onclick=()=>Promise.resolve(playFromToolbar()).catch(fail);$('#stop').onclick=stop;$('#stop').ondblclick=()=>{midiPanic();};$('#record').onclick=()=>toggleRecord().catch(fail);$('#mode').onclick=switchPlaybackMode;$('#tempo').onchange=e=>{/* spinner / wheel steps settle into ONE commit */if(Date.now()-tempoStep.armedAt<TEMPO_STEP_ARM_MS){scheduleTempoStep();return;}cancelTempoStep();commitTempo(+e.target.value);};$('#tempo').addEventListener('keydown',e=>{if((e.key==='ArrowUp'||e.key==='ArrowDown')&&!e.metaKey&&!e.ctrlKey&&!e.altKey){e.preventDefault();e.stopPropagation();stepTempo(e.key==='ArrowUp'?1:-1,e.shiftKey);}else if(e.key==='Enter'&&tempoStep.timer!==null){e.preventDefault();flushTempoStep();}});$('#tempo').addEventListener('pointerdown',e=>{const rect=e.currentTarget.getBoundingClientRect();if(e.button===0&&e.clientX>=rect.right-20)tempoStep.armedAt=Date.now();});$('#tempo').addEventListener('wheel',()=>{tempoStep.armedAt=Date.now();},{passive:true});$('#tempo').addEventListener('blur',flushTempoStep);function commitTempo(value){if(Number.isFinite(value)&&Number.isFinite(project.bpm)&&Math.abs(value-project.bpm)<.0005){renderSummary();return;}if(project.cloud?.rawProject?.timingMap?.isConstantTempo===false){renderSummary();return toast('Edit this project’s tempo map in Options → Tempo and time signatures.');}/* ADAPT: stretch_audio job (one undo step); KEEP: the unchanged keep_time edit */if(tempoAdaptBusy()){renderSummary();return toast(window.vegetableStudio.tempoAdapt.controller.blockMessage('changing the tempo again'));}/* KEEP on a Studio API project is also the controller's: ONE keep_time PUT at the fresh timing-map ETag (never the project ETag), one history step; a refusal leaves project.bpm, so renderSummary rolls the LCD back */if(window.vegetableStudio?.tempoAdapt?.handles?.()&&(workspaceBusy()||engine.applying||engine.interacting||engine.editBlocked)){renderSummary();return toast(`Wait for the cloud operation to finish before ${window.vegetableStudio.tempoAdapt.mode()==='adapt'?'adapting':'changing'} the tempo.`);}const adapting=window.vegetableStudio?.tempoAdapt?.commit(value);if(adapting){adapting.finally(()=>renderSummary());return;}return edit(()=>project.bpm=Math.round(Math.max(10,Math.min(522,value||128))*1000)/1000);}$('#metronome').onclick=toggleMetronomeUi;$('#pattern-select').onchange=e=>selectPattern(e.target.value);$('#add-pattern').onclick=addPattern;$('#new-picker-pattern').onclick=addPattern;$('#previous-pattern').onclick=()=>{const i=project.patterns.indexOf(pattern());selectPattern(project.patterns[(i+project.patterns.length-1)%project.patterns.length].id);};$('#undo').onclick=undo;$('#redo').onclick=redo;$('#save').onclick=()=>{const refused=!!engine.interacting;return saveProject().then(()=>{/* Trashlab: the Save pill and "Last Saved" follow a stored snapshot */if(engine.ready&&!refused){dirty=false;projectSnapshotAt=Date.now();}}).catch(fail);};$('#export').onclick=()=>exportWav().catch(fail);$('#help').onclick=shortcuts;$('#show-piano').onclick=()=>showWindow('piano');$('#channel-filter').onchange=renderRack;$('#rack-fill').onclick=()=>fillRackChannel(channel().id,4);$('#add-channel').onclick=e=>menu(e,addMenuEntries({rack:true}));$('#browser-search').oninput=()=>{if(!cloudLibrary)renderBrowser();};$('#collapse-browser').onclick=()=>$('.browser').classList.toggle('collapsed');$$('[data-browser]').forEach(b=>b.onclick=()=>{browserTab=b.dataset.browser;$$('[data-browser]').forEach(x=>{x.classList.toggle('selected',x===b);if(x.getAttribute('role')==='tab')x.setAttribute('aria-selected',String(x===b));});if(cloudLibrary&&cloudLibrary.view!==cloudLibraryView)cloudLibraryView=null;renderBrowser();});
 $$('button[data-tool]').forEach(b=>b.onclick=()=>{activeRackCancel?.();tool=b.dataset.tool;$('#playlist').dataset.playlistTool=tool;$$('button[data-tool]').forEach(x=>x.classList.toggle('selected',x===b));toast(`${tool[0].toUpperCase()+tool.slice(1)} tool selected`);renderPlaylist();});$('#piano-draw').onclick=()=>setPianoTool('draw');$('#piano-paint').onclick=()=>setPianoTool('paint');$('#piano-erase').onclick=()=>setPianoTool('erase');$('#piano-select').onclick=()=>setPianoTool('select');$('#piano-slice').onclick=()=>setPianoTool('slice');$('#piano-zoom').onclick=()=>setPianoTool('zoom');$('#piano-playback').onclick=()=>setPianoTool('playback');$('#piano-mute').onclick=()=>setPianoTool('mute');$('#piano-slide').onclick=()=>setPianoTool('slide');$('#piano-clear').onclick=()=>edit(()=>{pattern().notes[channel().id]=[];pattern().steps[channel().id]=Array(16).fill(false);});$('#piano-expand').onclick=togglePianoMaximize;$('#playlist-fit').onclick=()=>fitPlaylistView();/* QA round 19: the former one-click ↺ "Clear arrangement" is Edit ▸ Clear playlist… with a confirmation */$('#reset-mixer').onclick=resetChannelLevels;
 for(const [id,factor]of [['playlist-zoom-out',.8],['playlist-zoom-in',1.25]])$('#'+id).onclick=()=>timelineViewport.zoomBy(factor);
 /* Illogic: Logic plays computer-keyboard notes only while Musical Typing (⌘K) is open, so the inherited typing piano starts off and its toggle is hidden. */let typingEnabled=false;const typingToggle=$('#typing-keyboard');typingToggle.className='tool-square logic-legacy';typingToggle.setAttribute('aria-pressed','false');typingToggle.title='Typing keyboard to piano (legacy)';typingToggle.textContent='⌨';typingToggle.onclick=()=>{typingEnabled=!typingEnabled;if(!typingEnabled)typingAudition.releaseAll();typingToggle.classList.toggle('lit',typingEnabled);typingToggle.setAttribute('aria-pressed',String(typingEnabled));};
@@ -4666,7 +4714,8 @@ function typingVoice(current,pitch,velocity){
  return{ready:engine.noteOn(current,pitch),release(){}};
 }
 // FL: a hardware MIDI keyboard plays the selected Channel Rack channel.
-midiInput=new WebMidiInput({getChannel:noteInputChannel,startVoice:(current,pitch,velocity)=>typingAudition.startVoice(current,pitch,velocity),onError:fail,onChange:state=>paintMidiKeys(state.pitches)});
+var instrumentPanel=null;// `var`: set once the shell is up; the handlers below may run before that
+midiInput=new WebMidiInput({getChannel:noteInputChannel,startVoice:(current,pitch,velocity)=>instrumentPanel?.open?instrumentPanel.midiVoice(pitch,velocity):typingAudition.startVoice(current,pitch,velocity),onError:fail,onChange:state=>paintMidiKeys(state.pitches)});
 // ---- Logic Editors pane (Piano Roll | Step Sequencer), Musical Typing (⌘K), Step Sequencer header ----
 // var: showWindow() may run syncEditorPane() before this line during startup.
 var editorPaneKind=$('#piano').classList.contains('hidden')?'step':'piano';
@@ -4736,26 +4785,18 @@ $('#piano-velocity-slider').oninput=e=>{const midi=Number(e.target.value);$('#pi
 $('#piano-velocity-slider').onchange=e=>{if(!setSelectedNoteVelocity(Number(e.target.value)))renderPiano();};
 $('#piano-hzoom').oninput=e=>{const value=Number(e.target.value);if(value>0&&!engine.interacting)pianoViewport.zoomBy(value/pianoBarWidth);};
 $('#piano-vzoom').oninput=e=>{const value=Number(e.target.value);if(value>0&&!engine.interacting)applyPianoView({...pianoView(),rowHeight:value});};
-// Step Sequencer header: pattern browser (pick, create, drag into a track), length and rate.
-function renderStepPatternList(){
- const list=$('#step-pattern-list');if(!list||list.hidden)return;
- list.innerHTML=project.patterns.filter(p=>p.id!=='empty').map((p,i)=>`<div class="logic-pattern-item${p.id===project.selectedPattern?' selected':''}" role="option" draggable="true" data-step-pattern="${esc(p.id)}" aria-selected="${p.id===project.selectedPattern}" style="--clip-color:${colors[i%colors.length]}" title="${esc(p.name)} · click to edit, drag into a track to place it">${patternSvg(p)}<span>${esc(p.name)}</span></div>`).join('')+'<button type="button" class="logic-pattern-new" title="Create an empty pattern">＋ New Pattern</button><button type="button" class="logic-pattern-rename" title="Rename the current pattern">Rename…</button><button type="button" class="logic-pattern-duplicate" title="Duplicate the current pattern">Duplicate</button>';
- for(const item of list.querySelectorAll('[data-step-pattern]')){const id=item.dataset.stepPattern;item.onclick=()=>selectPattern(id);item.ondblclick=()=>renamePattern(id);item.ondragstart=e=>{e.dataTransfer.setData('application/vegetable-pattern',id);e.dataTransfer.effectAllowed='copy';};item.oncontextmenu=e=>{e.preventDefault();patternMenu(e,id);};}
- list.querySelector('.logic-pattern-new').onclick=()=>addPattern();
- list.querySelector('.logic-pattern-rename').onclick=()=>renamePattern(pattern().id);
- list.querySelector('.logic-pattern-duplicate').onclick=()=>duplicatePattern(pattern().id);
-}
+// Drum Machine header (tl-drum-machine.js): play, the numbered patterns, length, the bar shown and the options menu.
+const drumMachine=installDrumMachine($('#rack'),{patterns:()=>project.patterns.filter(p=>p.id!=='empty').map(({id,name})=>({id,name})),current:()=>pattern()?.id,bars:()=>patternLengthBeats(pattern())/4,page:()=>stepPage,accent:drumMachineColor,
+ select:id=>{const playing=panelPattern&&patternPlaying();selectPattern(id);if(playing){stop();Promise.resolve(toggleDrumMachinePlay()).catch(fail);}},add:addPattern,rename:renamePattern,menu,patternMenu,setPage:page=>{stepPage=page;renderRack();},
+ optionItems:()=>{const p=pattern(),filter=$('#channel-filter');return[{label:'Rename Pattern…',disabled:!p||p.id==='empty',run:()=>renamePattern(p.id)},{label:'Duplicate Pattern',disabled:!p||p.id==='empty',run:()=>duplicatePattern(p.id)},null,{label:'Add Row…',run:()=>$('#add-channel').click()},{label:'Fill Every 4 Steps',disabled:!rackStepEditable(),run:()=>$('#rack-fill').click()},null,...[...filter.options].map(option=>({label:`Show ${option.value==='All'?'All Rows':option.value}`,checked:filter.value===option.value,run:()=>{filter.value=option.value;renderRack();}}))];}});
+/** The colour of the track that plays this pattern (as its header and regions show it). */
+function drumMachineColor(){const id=pattern()?.id,track=project.clips.find(clip=>clip.patternId===id)?.track,lane=Number.isInteger(track)?$(`#playlist .lane-grid[data-track="${track}"]`)?.closest('.track-lane'):null;return lane&&getComputedStyle(lane).getPropertyValue('--tl-c').trim()||'#36c95a';}
 function syncStepSequencerHeader(){
- const p=pattern(),button=$('#step-pattern-browser');if(!button||!p)return;button.textContent=p.name||'Pattern';
- const steps=Math.ceil(patternLengthBeats(p)*4),lengthButton=$('#rack-steps');if(lengthButton)lengthButton.title=`Pattern length: ${steps} steps (${steps/16} bar${steps===16?'':'s'})`;renderStepPatternList();
+ const p=pattern();if(!p)return;
+ const steps=Math.ceil(patternLengthBeats(p)*4),lengthButton=$('#rack-steps');if(lengthButton)lengthButton.title=`Pattern length: ${steps} steps (${steps/16} bar${steps===16?'':'s'})`;drumMachine.paint();
  if(browserTab==='patterns'&&!cloudLibrary)renderPatternsTab();// the Sounds panel's mini previews follow step edits
 }
-/** Logic's Pattern Browser drawer: project patterns (click loads one into the Step Sequencer), New Pattern, drag into a track. */
-function toggleStepPatternBrowser(force){const list=$('#step-pattern-list');list.hidden=typeof force==='boolean'?!force:!list.hidden;for(const id of ['step-pattern-browser','rack-menu'])$('#'+id)?.setAttribute('aria-expanded',String(!list.hidden));$('#rack-menu')?.classList.toggle('lit',!list.hidden);$('#rack').classList.toggle('pattern-browser-open',!list.hidden);renderStepPatternList();return !list.hidden;}
-$('#step-pattern-browser').onclick=()=>toggleStepPatternBrowser();
-$('#step-new-pattern').onclick=()=>addPattern();
 $('#rack-steps').onclick=e=>{const p=pattern(),bars=patternLengthBeats(p)/4,bounds=e.currentTarget.getBoundingClientRect();menu({clientX:bounds.left,clientY:bounds.bottom},[...[1,2,3,4,8,16].map(value=>({label:`${value*16} Steps`,shortcut:`${value} bar${value===1?'':'s'}`,checked:bars===value,run:()=>{if(patternLengthBeats(pattern())/4!==value)edit(()=>setPatternLengthBars(pattern(),value));}})),null,{label:'Other Length…',run:()=>patternLengthDialog(pattern())}]);};
-$('#step-rate').onchange=e=>{e.target.value='0.25';toast('Freestyle step patterns use 1/16 steps.');};
 /** Logic Step Sequencer row solo: this row plays, the pattern's other rows are muted (one undo step). */
 function soloStepRow(id){
  const rows=rackDisplayRows().map(row=>row.channel).filter(Boolean);if(rows.length<2)return false;const soloed=rows.every(c=>c.id===id?!c.mute:c.mute);
@@ -4763,7 +4804,7 @@ function soloStepRow(id){
 }
 function decorateStepSequencerRows(){
  const rows=rackDisplayRows().map(row=>row.channel).filter(Boolean),solo=rows.length>1?rows.find(c=>!c.mute&&rows.every(other=>other===c||other.mute)):null;
- $$('#rack .rack-channel').forEach((row,index)=>{row.style.setProperty('--row-color',colors[index%colors.length]);const c=row.classList.contains('rack-missing')?null:project.channels.find(item=>item.id===row.dataset.channel);
+ $$('#rack .rack-channel').forEach(row=>{const c=row.classList.contains('rack-missing')?null:project.channels.find(item=>item.id===row.dataset.channel);
   // Rows not used in this pattern keep the same (disabled) M S columns so every row's pads line up.
   if(!c){const enable=row.querySelector('.channel-enable');if(enable){enable.textContent='M';enable.title='Use this row in the pattern to mute it';}if(!row.querySelector('.step-solo')){const spacer=document.createElement('button');spacer.type='button';spacer.className='step-solo';spacer.textContent='S';spacer.disabled=true;spacer.title='Use this row in the pattern to solo it';(enable||row.querySelector('.channel-name'))?.after?.(spacer);}return;}
   const enable=row.querySelector('.channel-enable');if(enable){enable.textContent='M';enable.setAttribute('role','button');enable.setAttribute('aria-pressed',String(!!c.mute));enable.title=`Mute ${c.name}`;}
@@ -4780,11 +4821,17 @@ const musicalTyping=new LogicMusicalTyping({onChange:()=>paintMusicalTyping()});
 const musicalTypingAudition=new TypingPianoAudition({getChannel:noteInputChannel,onError:fail,startVoice:(current,pitch,velocity)=>typingAudition.startVoice(current,pitch,velocity),pitchFor:event=>musicalTyping.pitchFor(event),velocityFor:()=>musicalTyping.velocityFor(),keyFor:typingCode});
 const musicalTypingOpen=()=>!$('#musical-typing').classList.contains('hidden');
 function paintMusicalTyping(){const body=$('#musical-typing-body');if(body&&musicalTypingOpen())body.innerHTML=musicalTypingMarkup(musicalTyping,new Set(musicalTypingAudition.held.keys()));}
-function toggleMusicalTyping(force){const win=$('#musical-typing'),open=typeof force==='boolean'?force:!musicalTypingOpen();win.classList.toggle('hidden',!open);if(!open)musicalTypingAudition.releaseAll();paintMusicalTyping();return open;}
+/** ⌘K: the Instrument tab's own keyboard for an instrument track, the small window beside an editor or on other tracks. */
+function toggleMusicalTyping(force){
+ if(instrumentPanel?.open){const on=instrumentPanel.toggleTyping(force);window.trashlab?.paintTyping();return on;}
+ if(force!==false&&!musicalTypingOpen()&&!editorPaneVisible()&&instrumentPanel?.show()){instrumentPanel.toggleTyping(true);return true;}
+ const win=$('#musical-typing'),open=typeof force==='boolean'?force:!musicalTypingOpen();win.classList.toggle('hidden',!open);if(!open)musicalTypingAudition.releaseAll();paintMusicalTyping();return open;}
 $('#musical-typing-close').onclick=()=>toggleMusicalTyping(false);
 $('#musical-typing-body').addEventListener('pointerdown',e=>{const key=e.target.closest?.('.mt-key');if(!key||e.button!==0)return;e.preventDefault();let voice=null;try{voice=typingAudition.startVoice(noteInputChannel(),Number(key.dataset.pitch),musicalTyping.velocityFor());}catch(error){fail(error);return;}key.classList.add('down');const release=()=>{key.classList.remove('down');try{voice?.release?.();}catch(error){fail(error);}window.removeEventListener('pointerup',release);window.removeEventListener('pointercancel',release);};window.addEventListener('pointerup',release);window.addEventListener('pointercancel',release);Promise.resolve(voice?.ready).catch(fail);});
 // While Musical Typing is open its keys win over editor shortcuts (Logic); ⌘/⌥/⌃ chords and Space still pass.
 // Window capture, registered before the Logic key map (also window capture), so these keys reach it first.
+window.addEventListener('keydown',e=>{if(!instrumentPanel?.keyDown(e))return;if(e.key!=='Shift')e.preventDefault();e.stopImmediatePropagation();},true);
+window.addEventListener('keyup',e=>{if(instrumentPanel?.keyUp(e))e.stopImmediatePropagation();},true);
 window.addEventListener('keydown',e=>{if(!musicalTypingOpen()||e.target.closest?.('input,select,textarea,[contenteditable=true]')||shortcutDialogOpen(e))return;
  if(musicalTyping.owns(e)&&musicalTyping.pitchFor(e)===null){if(!e.repeat)musicalTyping.control(e);e.preventDefault();e.stopImmediatePropagation();return;}
  if(musicalTyping.pitchFor(e)!==null){musicalTypingAudition.keyDown(e);/* keyDown first: a prevented event is not a playable key */e.preventDefault();e.stopImmediatePropagation();paintMusicalTyping();}},true);
@@ -4803,11 +4850,12 @@ const regionErrorCode=error=>[error?.code,error?.data?.error?.code,error?.detail
 // Another save can land between our read and our write (a project seconds old saves its first content, a beat import
 // finishes during the take). Freestyle then refuses with nothing applied, so read again and repeat the write.
 async function onFreshRevision(write){for(let tries=0;;tries++)try{return await write();}catch(error){if(tries>=4||regionErrorCode(error)!=='timeline_revision_conflict')throw error;await savedRaw();}}
+function regionStartAt(beat){const snap=Number($('#snap').value)||0;return snap>0?Math.floor(beat/snap+1e-9)*snap:beat;}
 async function createPatternRegionAt(trackIndex,beat,kind='pattern',{notes=null,bars=1,channel:source=null,quiet=false,onFail=fail}={}){
  if(!Number.isInteger(trackIndex)||trackIndex<0||!Number.isFinite(beat)||beat<0||!['pattern','midi'].includes(kind)){toast('Choose a place on a track to create the region.');return null;}
  if(regionCreatePending||!engine.ready||engine.loading||engine.applying||engine.interacting||activePlaylistCancel||activePianoCancel||activeRackCancel||workspaceBusy()||rangeBusy()||sliceBusy()||engine.patternHistory?.externalPending){toast('Finish the current edit before creating a region.');return null;}
  const laneId=project.cloud?.timelineLaneIds?.[trackIndex];if(!laneId){toast('Create a track there first, then add the region.');return null;}
- const snap=Number($('#snap').value)||0,start=snap>0?Math.floor(beat/snap+1e-9)*snap:beat,label=kind==='midi'?'Create MIDI Region':'Create Pattern Region',history=engine.patternHistory;regionCreatePending=true;let pending=null,started=false;
+ const start=regionStartAt(beat),label=kind==='midi'?'Create MIDI Region':'Create Pattern Region',history=engine.patternHistory;regionCreatePending=true;let pending=null,started=false;
  try{
   await engine.flush();const scope=fileImportScope(),options=extra=>({refresh:false,expectedContext:{projectId:scope.projectId,trackId:scope.trackId,contextVersion:engine.session.contextVersion||0},idempotencyKey:regionKey(),...extra});
   // Logic names a new region after its track ("Keys"); " 2", " 3"… only when a pattern already has that name.
@@ -4831,7 +4879,12 @@ async function createPatternRegionAt(trackIndex,beat,kind='pattern',{notes=null,
    await engine.session.action('delete_pattern',{pattern_id:patternId},options({confirmedDestructive:true}));await confirm(false);renderAll();return{patternId,placementId};};
   const redo=async()=>{const raw=await savedRaw();if(raw.patterns.some(row=>row.id===patternId)||raw.placements.some(row=>row.id===placementId))throw regionError('The region already exists. Redo will not duplicate it.',{dispatched:false});
    await engine.session.action('restore_pattern',{pattern_id:patternId},options());await placeRegion();await confirm(true);renderAll();return{patternId,placementId};};
-  history.finishExternalStep(pending,{undo,redo,detail:{patternId,placementId,laneId,start}});pending=null;
+  // What Undo and Redo look like, shown before Freestyle has answered.
+  let gone=null;const previewModel=(direction,raw)=>{
+   if(!Array.isArray(raw.patterns)||!Array.isArray(raw.placements))return false;const pattern=raw.patterns.find(row=>row.id===patternId),placement=raw.placements.find(row=>row.id===placementId);
+   if(direction==='undo'){if(!pattern||!placement)return false;gone=structuredClone({pattern,placement});raw.patterns=raw.patterns.filter(row=>row!==pattern);raw.placements=raw.placements.filter(row=>row!==placement);return true;}
+   if(!gone||pattern||placement)return false;raw.patterns.push(structuredClone(gone.pattern));raw.placements.push(structuredClone(gone.placement));return true;};
+  history.finishExternalStep(pending,{undo,redo,previewModel,detail:{patternId,placementId,laneId,start}});pending=null;
   const uiPattern=project.patterns.find(row=>row.cloudId===patternId||row.id===patternId),uiClip=project.clips.find(row=>row.cloudId===placementId||row.id===placementId);
   if(!quiet){if(uiPattern)selectPattern(uiPattern.id);else renderAll();if(uiClip){pianoClipId=selectedClip=uiClip.id;playlistSelection.select([uiClip.id]);paintPlaylistSelection();}toast(`${label.replace('Create ','')} created.`);}
   return{patternId:uiPattern?.id??patternId,clipId:uiClip?.id??placementId};
@@ -4920,7 +4973,7 @@ async function pauseForHiddenView(){
 var remoteTakesProject=null,remoteTakes=new RemoteTakes({host:freestyleHost(),region:{host:row=>$(`#playlist .lane-grid[data-track="${row}"]`),pixelsPerBeat:()=>barWidth/4,color:'#ffd5cc'},rowOf:laneId=>(project?.cloud?.timelineLaneIds||[]).indexOf(laneId),bpm:()=>Number(project?.bpm)||120,
  hasClip:id=>(project?.cloud?.rawProject?.clips||[]).some(clip=>clip?.id===id),refresh:()=>engine.scheduleInteractiveRefresh?.(true),log:clientLog});
 remoteTakes.start();engine.session.addEventListener('state',()=>{const id=engine.session.projectId;if(remoteTakesProject!==null&&id!==remoteTakesProject)remoteTakes.reset();remoteTakesProject=id;});
-const embeddedStudio=startEmbeddedStudio({engine,stop:()=>stop(),pause:()=>pauseForHiddenView(),releaseInput:()=>{typingAudition.releaseAll();midiInput?.releaseAll();cloudLibrary?.stopPreview();},onLoaded:()=>requestMixerInspection(),onError:fail,repaint:()=>{animate();try{updateTick(engine.positionAt?.()||{beat:engine.beat,playing:engine.playing,mode});}catch{}},log:clientLog,
+const embeddedStudio=startEmbeddedStudio({engine,stop:()=>stop(),pause:()=>pauseForHiddenView(),releaseInput:()=>{instrumentPanel?.silence();typingAudition.releaseAll();midiInput?.releaseAll();cloudLibrary?.stopPreview();},onLoaded:()=>requestMixerInspection(),onError:fail,repaint:()=>{animate();/* shown again: Freestyle put its buttons back in their usual place meanwhile */bottomInset=0;keepPillClear();try{updateTick(engine.positionAt?.()||{beat:engine.beat,playing:engine.playing,mode});}catch{}},log:clientLog,
  onStatus:({hint,status,session})=>{$('#hint').textContent=hint;$('#status-message').textContent=status;$('#session-status').textContent=session;}});
 animate();
 // Small read-only diagnostic surface for verifying the currently running workstation.
@@ -4978,7 +5031,7 @@ laneCreate=new CloudLaneCreate({engine,onChange:()=>{mixerView?.render();laneCre
 const emptyInstrument=new CloudEmptyInstrument({engine,onChange:()=>{mixerView?.render();laneCreateDialog?.render();}});
 laneCreateDialog=new CloudLaneCreateDialog({controller:laneCreate,onLaneCreate:options=>withPendingTrack({name:options?.name||'Audio',kind:'audio'},()=>createLaneWithHistory(options)),getScope:fileImportScope,isEditable:()=>directLevelEditable()&&!engine.interacting,onStatus:toast,getInstrumentAvailability:()=>uiFeature('create_instrument'),loadInstrumentOptions:()=>emptyInstrument.catalog(),onInstrument:args=>{requireUiFeature('create_instrument');return withPendingTrack({name:args?.name||args?.instrumentName||'Instrument',kind:'instrument'},()=>createLaneWithHistory(args,{instrument:true}));},onInstrumentInspect:()=>emptyInstrument.inspect(),onCreated:async receipt=>{await engine.refresh();if(receipt.kind==='instrument'){const lane=(project.cloud?.rawProject?.lanes||[]).find(lane=>lane.id===receipt.receipt.laneId&&lane.kind==='instrument');if(!lane||!receipt.receipt.emptyConfirmed)throw new Error('Inspect the saved tracks to confirm the empty instrument lane.');focusCreatedLane(lane.id);}else focusCreatedLane(receipt.lane?.id);},onInspected:async()=>{await engine.refresh();renderAll();},onSettled:()=>engine.onEditSettled()});
 const instantTracks=new InstantTracks({session:engine.session,studio:emptyInstrument.rest.client,scope:fileImportScope,history:()=>engine.patternHistory,flush:async()=>{await historyIdle();await engine.flush();},refresh:()=>engine.refresh(),showRow:showInstantTrack,
- onLane:(laneId,row)=>{if(row?.selected!==false)focusCreatedLane(laneId);},undoStep:laneId=>instantTrackUndo(laneId),
+ onLane:(laneId,row)=>{if(newInstrument&&!pendingTracks.some(entry=>entry.instant&&entry.kind==='instrument'))newInstrument.laneId=laneId;/* with several on the way, the keyboard is the last one's */if(row?.selected===false)return;focusCreatedLane(laneId);},undoStep:laneId=>instantTrackUndo(laneId),
  // The running engine loads the empty strip, so a first take or note on it does not wait. An instrument lane is loaded by its creation.
  prepare:(laneId,{kind,name})=>kind==='instrument'?null:engine.session.action('load_lane_chain',{lane_id:laneId,name},{refresh:false}),
  onSettled:()=>engine.onEditSettled?.(),onError:fail,log:clientLog});
@@ -5045,7 +5098,7 @@ function playheadBeatNow(){const t=engine.positionAt?.()||{};return engine.playi
 /** Logic shows only real tracks: rows past the saved lanes (and past any region) render as empty Tracks space that still accepts drops. */
 function logicRealTrackCount(){return Math.max(project.cloud?.timelineLaneIds?.length||0,...allClips().map(clip=>Number(clip.track)+1).filter(Number.isFinite),project.cloud?0:(project.trackNames?Object.keys(project.trackNames).length:0));}
 /** Logic track icon kind: audio (waveform), instrument (keyboard) or pattern (step grid: only Step Sequencer patterns placed). */
-function logicTrackKind(track){const kind=(project.cloud?.rawProject?.lanes||[]).find(lane=>lane.id===project.cloud?.timelineLaneIds?.[track])?.kind,regions=(project.clips||[]).filter(clip=>clip.track===track);if(kind==='audio'||!kind&&!regions.length)return 'audio';const patterns=regions.map(clip=>project.patterns.find(item=>item.id===clip.patternId)).filter(Boolean);return patterns.length&&patterns.every(item=>{try{return editorForPattern(item)==='step';}catch{return false;}})?'pattern':'instrument';}
+function logicTrackKind(track){const kind=(project.cloud?.rawProject?.lanes||[]).find(lane=>lane.id===project.cloud?.timelineLaneIds?.[track])?.kind,regions=(project.clips||[]).filter(clip=>clip.track===track);if(kind==='audio'||kind==='vocal'||!kind&&!regions.length)return 'audio';const patterns=regions.map(clip=>project.patterns.find(item=>item.id===clip.patternId)).filter(Boolean);return patterns.length&&patterns.every(item=>{try{return editorForPattern(item)==='step';}catch{return false;}})?'pattern':'instrument';}
 function regionMuteState(clip){return clip?.patternId?!!clip.cloudRaw?.muted:audioClipMuteValue(clip?.id);}
 /** Logic ⌃M: toggle the mute of these regions as one gesture (same plans as the Mute tool). */
 function toggleRegionMutes(ids){
@@ -5226,6 +5279,9 @@ const trashlabShell=installTrashlabShell({
  toggleMixer:force=>toggleMixer(force),timing:()=>timingDialog.open(),newTrackOfKind:(kind,options)=>openTrackMenu(kind,options),importFile:()=>importAnyFile(),newDrumMachineTrack:()=>newDrumMachineTrack(),
  view:()=>playlistView(),applyView:view=>applyPlaylistView(view),realTrackCount:()=>logicRealTrackCount(),clock:()=>engine.positionAt?.()||{},
  /* 'audio' | 'pattern' | null for the selected region: the Editor button opens the matching editor */
+ /* the Instrument tab: open?, can it open?, toggle */
+ instrument:{open:()=>!!instrumentPanel?.open,typing:()=>!!instrumentPanel?.typing,available:()=>!!instrumentTarget()||selectedTrackRow()===null&&firstInstrumentRow()>=0,toggle:()=>{if(instrumentPanel.open)return instrumentPanel.close();if(!instrumentTarget()&&selectedTrackRow()===null)logicShell.selectTrack(firstInstrumentRow());return instrumentPanel.show();},follow:()=>instrumentPanel?.follow()},
+ editorName:()=>({piano:'MIDI Editor',step:'Drum Machine',audio:'Audio Editor'})[trackEditorKind()]||'Editor',
  openTrackEditor:()=>{const clip=selectedClip?findClip(selectedClip):null,kind=trackEditorKind();if(clip?.patternId)selectPattern(clip.patternId);else if(selectedTrackRow()!==null)pianoFocus={row:selectedTrackRow()};return openEditorPane(kind);}
 });
 window.trashlab=trashlabShell;
@@ -5263,8 +5319,53 @@ const freestyleExtras=installFreestyleExtras({dialog,confirm:confirmAction,toast
 window.vegetableStudio.freestyleExtras=freestyleExtras;
 /* Library (Y): patches of the selected software-instrument track (logic-patch-library.js): search_patches /
  * set_patch over /api/call (the Cloud Engine panel's route); a load is ONE history step when the previous patch is known. */
-try{window.vegetableStudio.patchLibrary=installPatchLibrary({document,toast,fail,selectedLaneId:()=>project.cloud?.timelineLaneIds?.[logicShell.state.selectedTrack??0]||null,
- controller:new PatchLibraryController({session:()=>engine.ready&&!engine.loading?engine.session:null,scope:()=>engine.ready&&!engine.loading&&engine.projectId?{projectId:engine.projectId}:null,
-  refresh:()=>engine.refresh(),prepare:()=>engine.flush?.(),editable:()=>directLevelEditable()&&!engine.interacting,history:()=>engine.patternHistory,log:clientLog})});}
+const patchController=new PatchLibraryController({session:()=>engine.ready&&!engine.loading?engine.session:null,scope:()=>engine.ready&&!engine.loading&&engine.projectId?{projectId:engine.projectId}:null,
+  refresh:()=>engine.refresh(),prepare:()=>engine.flush?.(),editable:()=>directLevelEditable()&&!engine.interacting,history:()=>engine.patternHistory,log:clientLog});
+try{window.vegetableStudio.patchLibrary=installPatchLibrary({document,toast,fail,selectedLaneId:()=>project.cloud?.timelineLaneIds?.[logicShell.state.selectedTrack??0]||null,controller:patchController});}
 catch(error){clientLog('illogic-patch-library',{message:String(error?.message||error).slice(0,160)});}
+/* ---- Instrument tab (tl-instrument.js) ---- */
+/** The selected track for the Instrument tab: its instrument and patches, null for another kind of track, undefined while nothing is known. */
+function instrumentTarget(row){
+ if(newInstrument&&row===undefined){// the track being added: its real self once the project has it
+  const at=newInstrument.laneId?(project.cloud?.timelineLaneIds||[]).indexOf(newInstrument.laneId):-1,made=at>=0?instrumentTarget(at):null;if(!made)return{laneId:'',name:newInstrument.name,color:newInstrument.color,instrument:{id:'',name:newInstrument.instrument||'Loading…'},patches:null,noPatches:'Loading the instrument…'};
+  newInstrument=null;return made;
+ }
+ row??=selectedTrackRow();
+ if(!engine.ready||engine.loading)return undefined;if(row===null)return null;const laneId=project.cloud?.timelineLaneIds?.[row],lane=(engine.session.rawProject?.lanes||[]).find(item=>item.id===laneId);
+ const played=project.channels.find(item=>!item.patternSource&&item.laneId===laneId&&(item.type==='instrument'||item.instrumentType));if(!lane)return undefined;if(!played)return null;
+ const saved=laneInstrument(engine.session.rawProject,laneId),slot=saved.slot||[...(lane.pluginChain||[])].sort((a,b)=>Number(a.position)-Number(b.position))[0],id=String(slot?.type??slot?.type_id??played.instrumentType??''),known=catalogNow('instrument').find(item=>String(item.id).toLowerCase()===id.toLowerCase());
+ const name=known?.name||slot?.name||id||'Instrument',grid=$(`#playlist .lane-grid[data-track="${row}"]`)?.closest('.track-lane');
+ return{laneId,row,name:lane.name||project.trackNames?.[row]||'Instrument',color:grid&&getComputedStyle(grid).getPropertyValue('--tl-c').trim()||'#b400ff',instrument:{id:known?.id||id,name},patches:saved.ok?{family:saved.family,preset:saved.preset}:null,noPatches:`${name} has its own presets: open its window (⋮) to change them. Freestyle can switch LABS, Omnisphere, Splice INSTRUMENT and Xpand!2 patches here.`};
+}
+var newInstrument;
+/** Open the keyboard for an instrument track Freestyle is still making. */
+function awaitInstrument(entry,adding){
+ const mine=newInstrument={...entry,laneId:null,color:[...document.querySelectorAll('#track-lanes .track-lane:has(.logic-track-pending) .lane-grid')].map(grid=>getComputedStyle(grid.closest('.track-lane')).getPropertyValue('--tl-c').trim()).at(-1)||'#b400ff'};
+ if(instrumentPanel){if(instrumentPanel.open)instrumentPanel.follow();else instrumentPanel.show();}
+ Promise.resolve(adding).then(made=>{if(newInstrument!==mine)return;mine.laneId=made?.laneId||mine.laneId;instrumentPanel?.follow();},()=>{if(newInstrument!==mine)return;newInstrument=null;instrumentPanel?.close();});
+}
+function firstInstrumentRow(){return(project.cloud?.timelineLaneIds||[]).findIndex((id,row)=>id&&!!instrumentTarget(row));}
+instrumentPanel=installInstrumentPanel($('#desktop'),{target:()=>instrumentTarget(),menu,toast,fail,storage:(()=>{try{return window.localStorage;}catch{return null;}})(),categories:PATCH_CATEGORIES,
+ startVoice:(pitch,velocity)=>newInstrument?{ready:Promise.resolve(true),release(){}}:typingAudition.startVoice(noteInputChannel(),pitch,velocity),clock:()=>{const now=engine.positionAt?.()||{};return{playing:!!now.playing,beat:Number(now.beat)||0,bpm:Number(project.bpm)||120};},
+ projectKey:()=>{const raw=project.cloud?.rawProject,scale=String(raw?.scale||'').toLowerCase();return{root:String(raw?.key||'').trim().replace('#','♯').replace(/^([A-G])b$/,'$1♭'),scale:scale.startsWith('maj')?'major':scale.startsWith('min')?'minor':''};},
+ deck:new PatchDeck({storage:(()=>{try{return window.localStorage;}catch{return null;}})(),search:(laneId,query)=>patchController.search({laneId,query}),load:loadTrackPatch,onChange:()=>instrumentPanel?.paintPatch(),onError:fail}),
+ instruments:()=>catalogNow('instrument').filter(item=>typeof item.id==='string'&&item.id).map(item=>({id:item.id,name:item.name||item.id,iconUrl:item.iconUrl,unavailable:item.creatable===false||item.availability?.installed===false?'Not available on this Freestyle host':''})),
+ swap:item=>{const laneId=instrumentTarget()?.laneId,row=currentMixerModel().rows.find(entry=>entry.kind==='lane'&&entry.id===laneId);if(!row)throw new Error('Select an instrument track first.');return replaceTrackInstrument(row,{id:item.id,name:item.name});},
+ inputItems:()=>[{label:'Musical Typing',shortcut:'⌘K',checked:instrumentPanel.typing,run:()=>toggleMusicalTyping()},{label:`MIDI keyboard: ${midiInputLabel()}`,checked:midiInput?.state==='on',disabled:!midiInput?.supported,run:()=>toggleMidiInput()},null,{label:'Open the plug-in window',run:()=>{const laneId=instrumentTarget()?.laneId,row=currentMixerModel().rows.find(entry=>entry.kind==='lane'&&entry.id===laneId);if(row)openTrackInstrument(row).catch(fail);}}],
+ onToggle(open){document.body.classList.toggle('tl-instrument-open',open);if(open){editorsCoveredByMixer=null;closeMixerDock();if(editorPaneVisible())closeEditorPane();if(musicalTypingOpen())$('#musical-typing').classList.add('hidden');engine.ensureMonitorReady?.().catch(()=>{});}window.trashlab?.paintDrawers();},
+ onUnavailable:()=>window.trashlab?.toggleFx(true)});
+new MutationObserver(()=>{if(instrumentPanel.open&&(document.body.classList.contains('editors-open')||document.body.classList.contains('mixer-open')))instrumentPanel.close();}).observe(document.body,{attributes:true,attributeFilter:['class']});
+/** Freestyle's floating buttons stay above an open bottom panel; a Freestyle that cannot move them gets room in the panel instead. */
+var bottomInset;
+function keepPillClear(){
+ if(!instrumentPanel||embeddedStudio&&!embeddedStudio.active)return;// a hidden view leaves the buttons to the one on screen
+ const docked=document.body.classList.contains('editors-open')||document.body.classList.contains('mixer-open'),panes=[...document.querySelectorAll('#desktop>.logic-editor-pane')];
+ const open=instrumentPanel.open?instrumentPanel.root:docked?panes.find(pane=>!pane.classList.contains('hidden')):null;let top=0;for(let node=open;node;node=node.offsetParent)top+=node.offsetTop;/* where it will stand, also while it still slides in */const inset=open?.offsetHeight?Math.max(0,Math.round(innerHeight-top)):0;
+ let host=null;try{host=window.parent!==window?window.parent.__freestyleStudioHost:null;}catch{}
+ const over=!!host&&typeof host.setBottomInset!=='function';if(document.body.classList.contains('tl-pill-over')!==over)document.body.classList.toggle('tl-pill-over',over);
+ if(inset===(bottomInset||0))return;bottomInset=inset;try{host?.setBottomInset?.(inset);}catch{}
+}
+new MutationObserver(keepPillClear).observe(document.body,{attributes:true,attributeFilter:['class']});
+{const sizes=new ResizeObserver(keepPillClear);for(const item of [document.getElementById('desktop'),...document.querySelectorAll('#desktop>.logic-editor-pane')])sizes.observe(item);}
+window.vegetableStudio.instrumentPanel=instrumentPanel;window.trashlab?.paintDrawers();
 window.illogic=Object.assign(window.illogic||{},{selectFadeTool:()=>$('button[data-tool="fade"]')?.click(),channelStripSetting:(laneId,event)=>channelStripSettingMenu(laneId,event),copyChannelStripSetting:laneId=>{const item=channelStripSettingEntries(laneId).find(entry=>entry.id==='copy-strip');return item.disabled?toast(item.title):item.run();},pasteChannelStripSetting:laneId=>{const item=channelStripSettingEntries(laneId).find(entry=>entry.id==='paste-strip');return item.disabled?toast(item.title):item.run();},openHumanize:()=>openHumanizeDialog(dialog,{selection:selectedNotes.size,onApply:options=>transformPianoNotes(notes=>humanizeNotes(notes,options))}),createBus:()=>openBusSettings().catch(fail)});

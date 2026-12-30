@@ -74,7 +74,6 @@ const controls=[
  ['#piano-clear,#reset-mixer','reset','Reset'],
  ['#playlist-fit','expand','Zoom to fit (click again for the previous view)'],
  ['#piano-more','menu','Piano roll options'],['#piano-tools','wrench','Piano roll tools'],['#piano-snap','magnet','Piano snap'],['#rack-fill','keyboard','Fill each 4 steps'],
- ['#rack-menu','menu','Channel Rack options'],
  // Loops | Files ([data-browser=favorites|all]) are Logic's text segments.
  ['.browser-tabs [data-browser="plugins"]','speaker','Cloud plugin presets'],
  ['.browser-tabs [data-browser="patterns"]','document','Patterns'],

@@ -74,6 +74,8 @@ export class CloudInteractiveSession{
   connection.promise=new Promise((resolve,reject)=>{connection.resolve=resolve;connection.reject=reject;});this.notify();
   (async()=>{
    try{
+    // The session of this tab's previous page, in case the browser dropped that page's own goodbye.
+    const left=this.leftSession;this.leftSession=null;if(left&&left!==sessionId)this.revoke(left);
     const receipt=unpack(await this.call('open_interactive_session',{project_id:projectId,...trackId?{track_id:trackId}:{},origin:this.origin,mode:'auto',...sessionId?{session_id:sessionId}:{}}));
     if(!identity(receipt.session_id)||typeof receipt.session_ticket!=='string'||!receipt.session_ticket)throw failure('Freestyle returned incomplete interactive session credentials.',{code:'invalid_session_receipt'});
     connection.sessionId=receipt.session_id;
@@ -96,6 +98,13 @@ export class CloudInteractiveSession{
   return connection.promise;
  }
  revoke(sessionId){if(!identity(sessionId))return Promise.resolve();if(this.revocations.has(sessionId))return this.revocations.get(sessionId);const pending=Promise.resolve().then(()=>this.call('close_interactive_session',{session_id:sessionId})).catch(()=>{});this.revocations.set(sessionId,pending);return pending;}
+ /** The page is going away, or its view was put aside: give the session back now. Freestyle keeps only a few open per person, so one left behind by
+  * every reload soon means "no live connection" for the next page. Returns the id it gave back. */
+ leave(){
+  const sessionId=this.state.sessionId??this.connection?.sessionId;if(!identity(sessionId))return null;
+  if(this.socket&&this.current())try{this.send({type:'close'});}catch{}
+  this.end(failure('The page was left.',{code:'interactive_closed'}));this.revoke(sessionId);return sessionId;
+ }
  receive(data,connection){
   let frame;try{if(typeof data!=='string'||new TextEncoder().encode(data).length>65536)throw new Error();frame=JSON.parse(data);if(!record(frame)||typeof frame.type!=='string')throw new Error();}catch{this.end(failure('Freestyle sent an invalid interactive frame.',{code:'invalid_server_frame'}));return;}
   if(frame.type==='welcome'){
@@ -178,4 +187,18 @@ export class CloudInteractiveSession{
   if(this.socket&&this.current())try{this.send({type:'close'});}catch{}
   this.end(failure('Interactive session closed.',{code:'interactive_closed'}));++this.generation;this.connection=null;this.state.status='closed';this.notify();return this.revoke(sessionId);
  }
+}
+const LEFT='freestyle-live-session-left',HIDDEN_MS=20000;
+/** Reloading, closing or leaving the page ends its live session; `resume` reconnects a page the browser restores.
+ * Returns {hidden(), shown()} for a view that stays loaded behind another one: after a while out of sight it gives its
+ * session back too, and connects again when it is shown. */
+export function releaseSessionOnLeave(session,{resume=()=>{},target=globalThis,storage=null,setTimer=(run,ms)=>{const timer=globalThis.setTimeout(run,ms);timer?.unref?.();return timer;},clearTimer=id=>globalThis.clearTimeout(id)}={}){
+ let store=storage,timer=null,away=false;if(!store)try{store=target.sessionStorage??null;}catch{}
+ try{const left=store?.getItem(LEFT);if(left){store.removeItem(LEFT);session.leftSession=left;}}catch{}
+ target.addEventListener?.('pagehide',()=>{const id=session.leave();if(!id)return;away=true;try{store?.setItem(LEFT,id);}catch{}});
+ target.addEventListener?.('pageshow',event=>{if(event.persisted&&away&&timer===null){away=false;resume();}});
+ return{
+  hidden(){if(timer===null)timer=setTimer(()=>{timer=null;if(session.leave())away=true;},HIDDEN_MS);},
+  shown(){if(timer!==null)clearTimer(timer);timer=null;if(away){away=false;resume();}}
+ };
 }

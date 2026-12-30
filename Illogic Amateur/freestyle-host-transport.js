@@ -182,7 +182,7 @@ async function studioTransportCallRaw(payload,{signal}={}){
   let engineRetries=0;
   for(let attempt=0;attempt<2+ENGINE_RETRY_LIMIT;attempt++){
    const timing={attempt:attempt+1};diagnostic.attempts.push(timing);t=now();let response;
-   try{response=await host.apiFetch(prepared.url,{method:prepared.method,headers:{...prepared.headers},...(prepared.body!==null?{body:prepared.body}:{}),cache:'no-store',redirect:'manual',...(signal?{signal}:{})});}
+   try{response=await host.apiFetch(prepared.url,{method:prepared.method,headers:{...prepared.headers},...(prepared.body!==null?{body:prepared.body}:{}),cache:'no-store',redirect:'manual',...(signal?{signal}:{}),/* sent while the page closes */...(payload.operationId==='closeInteractiveSession'?{keepalive:true}:{})});}
    catch(error){timing.transportFailed=true;timing.responseHeadersMs=round(now()-t);if(error?.name==='AbortError')throw error;throw new StudioProxyError(502,'studio_unreachable','Could not reach Freestyle Studio API.','transport');}
    timing.responseHeadersMs=round(now()-t);t=now();
    const status=response.type==='opaqueredirect'?302:response.status,headers={};

@@ -11,7 +11,7 @@ import {CloudLiveIngest} from './cloud-live-ingest.js';
 import {CloudTransport} from './cloud-transport.js';
 import {CloudMetronomeController} from './cloud-metronome.js';
 import {CloudRecordingPersistence} from './cloud-recording-persistence.js';
-import {CloudInteractiveSession} from './cloud-interactive-session.js';
+import {CloudInteractiveSession,releaseSessionOnLeave} from './cloud-interactive-session.js';
 import {CloudPatternHistory} from './cloud-pattern-history.js';
 import {rebaseLocalEdits,editTargetsUnchanged} from './cloud-edit-rebase.js';
 import {CloudInstrumentAudition} from './cloud-instrument-audition.js';
@@ -100,7 +100,7 @@ export class CloudEngine{
   this.interactive=new CloudInteractiveSession({...interactiveOptions,origin,WebSocket:Socket,call:(name,args)=>this.session.call(name,args),getScope:()=>this.interactiveScope(),
    onClock:frame=>{if(this.ready&&!this.loading&&this.projectId===this.session.projectId)this.session.acceptInteractiveClock?.(frame,{projectId:this.projectId,trackId:this.session.trackId,generation:this.interactive.generation});},
    onPatch:()=>this.scheduleInteractiveRefresh(true),onSnapshot:()=>this.scheduleInteractiveRefresh(true),onResync:()=>this.scheduleInteractiveRefresh(true),onStatus:state=>this.onInteractive(state)});
-  this.session.interactive=this.interactive;
+  this.session.interactive=this.interactive;this.interactiveLease=releaseSessionOnLeave(this.interactive,{resume:()=>{this.connectInteractive().catch(()=>{});this.scheduleInteractiveRefresh(true);}});
  }
  }
  interactiveScope(){return{projectId:this.projectId,trackId:this.session.trackId,loadVersion:this.interactiveLoadVersion,contextVersion:this.session.contextVersion||0};}
