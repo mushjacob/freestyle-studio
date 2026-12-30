@@ -3,6 +3,7 @@
  * Idempotency-Key and a fresh timeline If-Match per logical placement. A clip
  * is durable even when live attach fails, so a failure is never re-placed.
  */
+import {sameProjectScope} from './project-scope.js';
 import {StudioApiClient,STUDIO_API_OPERATIONS} from './studio-api-client.js';
 import {assertCompleteCanonicalData} from './cloud-session.js';
 export const LIBRARY_SOUND_MIME='application/vegetable-library-sound';
@@ -66,7 +67,7 @@ export class CloudSamplePlacement{
   if(prior&&['sending','uncertain'].includes(prior.status))return Promise.reject(fail('This sample placement is unconfirmed. Inspect the Playlist before placing it again.','sample_placement_uncertain'));
   const entry={identity:clone(identity),idempotencyKey:this.key(),ifMatch,status:'preparing',attempted:false,acknowledged:false,result:null,error:null,errorStatus:null,errorCode:null};
   this.records.push(entry);if(this.records.length>32)this.records.shift();this.active=entry;
-  const check=()=>{guard();if(!same(scope,this.getScope()))throw fail('The project changed. Any placed clip remains in its original project.','sample_placement_scope_changed');};
+  const check=()=>{guard();if(!sameProjectScope(scope,this.getScope()))throw fail('The project changed. Any placed clip remains in its original project.','sample_placement_scope_changed');};
   entry.promise=(async()=>{
    try{
     check();entry.status='sending';entry.attempted=true;

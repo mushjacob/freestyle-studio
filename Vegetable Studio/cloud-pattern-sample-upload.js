@@ -2,6 +2,7 @@
  * One retained Idempotency-Key per logical upload, no Playlist lane/take/clip,
  * no score events, no automatic retry of an unknown upload outcome.
  */
+import {sameProjectScope} from './project-scope.js';
 import {StudioApiClient,STUDIO_API_OPERATIONS} from './studio-api-client.js';
 import {registeredPatternSample} from './cloud-pattern-sample-registration.js';
 const clone=value=>value==null?value:structuredClone(value),record=value=>!!value&&typeof value==='object'&&!Array.isArray(value),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -67,7 +68,7 @@ export class CloudPatternSampleUpload{
   if(prior&&['uploading','upload_uncertain','attaching','attachment_unconfirmed'].includes(prior.status))return Promise.reject(fail('This file has an unconfirmed Channel Rack upload. Inspect the project sample pool and target pattern before adding it again.','pattern_sample_upload_uncertain'));
   const entry={identity:clone(identity),idempotencyKey:null,status:'preparing',attempted:false,acknowledged:false,existing:null,audioFileId:null,sampleId:null,result:null,attachmentAttempted:false,attachmentConfirmed:false,error:null,errorStatus:null,errorCode:null};
   this.records.push(entry);if(this.records.length>32)this.records.shift();this.active=entry;
-  const check=()=>{guard();if(!same(scope,this.getScope()))throw fail(entry.attempted?'The project changed. Any uploaded sample remains in its original project sample pool.':'The project changed before the sample upload.','pattern_sample_upload_scope_changed');};
+  const check=()=>{guard();if(!sameProjectScope(scope,this.getScope()))throw fail(entry.attempted?'The project changed. Any uploaded sample remains in its original project sample pool.':'The project changed before the sample upload.','pattern_sample_upload_scope_changed');};
   entry.promise=(async()=>{
    try{
     const base64=await this.encode(file);check();entry.idempotencyKey=this.key();

@@ -508,6 +508,12 @@ async function parallelReads(requests,send){
  return Object.fromEntries(entries);
 }
 
+/** A project with every page of its lists. getProject itself holds at most 40 lanes, 50 patterns and 100 placements, and its
+ * counts stop one above that: they are set to the complete lists, which is what Undo compares them with. */
+export function completeProject(project,lists){
+ const counts=record(project.counts)?{counts:{...project.counts,...Object.fromEntries(Object.keys(lists).filter(key=>own(project.counts,key)).map(key=>[key,lists[key].length]))}}:{};
+ return{...project,...lists,...counts,truncated:{...(project.truncated||{}),...Object.fromEntries(Object.keys(lists).map(key=>[key,false]))}};
+}
 /** Execute with send(request)->{status, headers, data}. No mutation retry or MCP transport here. */
 export async function executePlan(plan,send){
  const kind=plan?.kind;
@@ -539,10 +545,9 @@ export async function executePlan(plan,send){
    else if(collection==='placements')rows=await completePlacements(rows,projectId,send,expected);
    project[collection]=rows;
   }
-  project.truncated={...(project.truncated||{}),lanes:false,clips:false,patterns:false,placements:false};
   // #13 (2026-11-18): getProject reports the tempo actually played (bpm, never null) and bpmSource
   // (set | backing | default = 120), so the former null-as-120 substitution is gone; the read is used as is.
-  return project;
+  return completeProject(project,{lanes:project.lanes,clips:project.clips,patterns:project.patterns,placements:project.placements});
  }
  if(kind==='aggregate'){
   const data=await parallelReads(plan.requests,send),projectId=plan.project_id;
@@ -558,7 +563,7 @@ export async function executePlan(plan,send){
   const epochs=[transport,engine.tracks,engine.clips,engine.buses].filter(value=>record(value)&&value.session_epoch!=null).map(value=>value.session_epoch);
   if(epochs.some(epoch=>!sameJson(epoch,epochs[0])))throw new StudioSnapshotConflict('The coherent engine state contains conflicting session epochs.');
   const liveTracks=liveCollection(engine.tracks,'tracks'),liveBuses=liveCollection(engine.buses,'buses'),liveClips=liveCollection(engine.clips,'clips');
-  const canonical={...data.project,lanes,clips,patterns,placements,truncated:{...(data.project.truncated||{}),lanes:false,clips:false,patterns:false,placements:false}};
+  const canonical=completeProject(data.project,{lanes,clips,patterns,placements});
   return {...copy(engine),apiSurface:'studio-v1',studioApi:true,_studioApi:{etag:expected,projectId,operationId:'getEngineStateCanonical'},
    project:canonical,transport,patterns:{ok:true,patterns},patternPlacements:{ok:true,placements},tracks:liveTracks,clips:liveClips,buses:liveBuses,
    persistedLanes:lanes,persistedBuses:buses,nativeMixerStateAvailable:liveTracks.live===true&&liveBuses.live===true};

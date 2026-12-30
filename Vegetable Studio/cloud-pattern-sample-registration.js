@@ -1,6 +1,7 @@
 /** Register existing saved audio as a canonical Channel Rack sample. No upload,
  * temporary lane mutation, local audio, filename matching or automatic retry.
  */
+import {sameProjectScope} from './project-scope.js';
 import {cloudOperationError} from './cloud-session.js';
 import {STUDIO_API_OPERATIONS} from './studio-api-client.js';
 import {hostFetch} from './freestyle-host-transport.js';
@@ -48,7 +49,7 @@ export class CloudPatternSampleRegistration{
   let scope,clipId,laneId;try{scope=clone(this.getScope());clipId=clip?.cloudId;laneId=clip?.laneId;if(!id(scope?.projectId)||!id(clipId)||!id(laneId)||clip.cloudRaw?.id!==clipId||clip.cloudRaw?.laneId!==laneId||!id(targetPatternId))throw fail('Select saved audio and a persisted target pattern before registering a sample.');guard();}catch(error){return Promise.reject(error);}
   const intent={scope,clipId,laneId,targetPatternId,...name!==undefined?{name}:{}},prior=this.records.find(entry=>same(entry.intent,intent));if(prior)return prior.promise;if(this.active)return Promise.reject(fail('Wait for the current sample registration.'));
   const entry={intent:clone(intent),fileUploaded:false,status:'preparing',attempted:false,rawReceipt:null,result:null,error:null,attachmentAttempted:false,attachmentConfirmed:false};this.records.push(entry);this.active=entry;
-  const check=()=>{guard();if(!same(scope,this.getScope()))throw fail('The project changed. The registered sample, if created, remains in its original project.','pattern_sample_registration_scope_changed');};
+  const check=()=>{guard();if(!sameProjectScope(scope,this.getScope()))throw fail('The project changed. The registered sample, if created, remains in its original project.','pattern_sample_registration_scope_changed');};
   entry.promise=(async()=>{try{const schema=schemaFrom(await this.getTools());check();const args={project_id:bounded(scope.projectId,schema.properties.project_id,'Project identity'),track_id:bounded(clipId,schema.properties.track_id,'Clip identity'),...(name!==undefined?{name:bounded(name,schema.properties.name,'Sample name')}:{})};entry.status='registering';entry.attempted=true;entry.rawReceipt=clone(await this.call('register_pattern_sample',args));entry.result=registeredPatternSample(entry.rawReceipt,scope.projectId,{createId:this.createId});entry.status='registered';check();return{...clone(entry.result),projectId:scope.projectId,targetPatternId,record:entry};}catch(error){entry.error=error;entry.status=entry.attempted?'registration_unconfirmed':'not_sent';throw Object.assign(error,{sampleRegistration:entry});}finally{if(this.active===entry)this.active=null;}})();return entry.promise;
  }
  snapshot(){return this.records.map(entry=>({intent:clone(entry.intent),status:entry.status,attempted:entry.attempted,registrationReceipt:clone(entry.rawReceipt),attachmentAttempted:entry.attachmentAttempted,attachmentConfirmed:entry.attachmentConfirmed,error:entry.error?.message??null}));}

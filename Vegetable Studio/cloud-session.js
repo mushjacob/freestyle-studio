@@ -657,7 +657,7 @@ export class CloudSession extends EventTarget {
   }
   async load(projectId,trackId) {
     const contextVersion=(this.contextVersion||0)+1,canonicalRead=(this.canonicalProjectReadRequested||0)+1;let expectedTrackId=trackId||'';
-    this.contextVersion=contextVersion;this.canonicalProjectReadRequested=canonicalRead;this.transportVersion++;this.transportObservationVersion=(this.transportObservationVersion||0)+1;this.closed=false;this.liveClock=null;this.interactiveClock=null;this.explicitClock=null;this.rawState=null;this.rawProject=null;this.project=null;this.clockDelivery.reset();this.loopIterations=0;this.loopEnabled=false;this.loopStartSec=0;this.loopEndSec=0;this.clockSource='none';this.transportBpm=null;this.producerLagSec=null;this.playing=false;this.positionSeconds=0;this.positionObserved=this.now();this.transportGuard=null;this.lastTransportAppliedAt=-Infinity;this.projectId=projectId;this.trackId=expectedTrackId;
+    this.openedWithoutTrack=false;this.contextVersion=contextVersion;this.canonicalProjectReadRequested=canonicalRead;this.transportVersion++;this.transportObservationVersion=(this.transportObservationVersion||0)+1;this.closed=false;this.liveClock=null;this.interactiveClock=null;this.explicitClock=null;this.rawState=null;this.rawProject=null;this.project=null;this.clockDelivery.reset();this.loopIterations=0;this.loopEnabled=false;this.loopStartSec=0;this.loopEndSec=0;this.clockSource='none';this.transportBpm=null;this.producerLagSec=null;this.playing=false;this.positionSeconds=0;this.positionObserved=this.now();this.transportGuard=null;this.lastTransportAppliedAt=-Infinity;this.projectId=projectId;this.trackId=expectedTrackId;
     clearTimeout(this.pollTimer);clearInterval(this.tickTimer);this.pollTimer=null;this.tickTimer=null;
     const check=()=>{if(this.closed||this.projectId!==projectId||this.trackId!==expectedTrackId||this.contextVersion!==contextVersion)throw Object.assign(new Error('The cloud project changed while its saved project was loading.'),{name:'AbortError',code:'load_scope_changed'});};
     if(!projectId)throw new Error('Select a Freestyle project first.');
@@ -699,7 +699,7 @@ export class CloudSession extends EventTarget {
    * clips:batch updates) carry the stored timing in their receipts. Project them
    * in order instead of a confirm read; any doubt returns false (one read). */
   projectClipTimingWrites(writes,scope){
-    if(this.closed||this.projectId!==scope.projectId||this.trackId!==scope.trackId||(this.contextVersion||0)!==(scope.contextVersion||0))return false;
+    if(this.closed||this.projectId!==scope.projectId||!this.sameTrack(scope.trackId)||(this.contextVersion||0)!==(scope.contextVersion||0))return false;
     let raw=this.rawProject,revision;const state=this.rawState||{};if(!raw||raw.id!==scope.projectId||!Array.isArray(raw.clips))return false;
     try{for(const write of writes){
       const args=write.args||{},op={op:'update',id:args.clip_id};for(const key of ['start_ms','duration_sec','audio_offset_sec'])if(args[key]!==undefined)op[key]=args[key];
@@ -798,7 +798,7 @@ export class CloudSession extends EventTarget {
     }
     const currentTransport=this.rawState?.transport,metronomeFresh=!savedOnly&&typeof state.transport?.metronome==='boolean';
     // Adopt the first real track only once the saved refresh passes the scope and write fences.
-    if(savedOnly&&!this.trackId)this.trackId=savedTrackId(rawProject);
+    if(savedOnly&&!this.trackId){this.trackId=savedTrackId(rawProject);this.openedWithoutTrack=!!this.trackId;}
     if(savedOnly){state.project=rawProject;if(currentTransport)state.transport=currentTransport;else delete state.transport;}
     this.rawState=state;if(project){this.rawProject=rawProject;this.projectedRevision=undefined;}
     // get_pro_state can omit loop fields even after a successful loop write.
@@ -822,7 +822,7 @@ export class CloudSession extends EventTarget {
   }
   async refreshLaneMix(laneIds){
     const projectId=this.projectId,trackId=this.trackId,contextVersion=this.contextVersion||0,previousState=this.rawState,previousProject=this.rawProject;
-    const check=()=>{if(this.closed||this.projectId!==projectId||this.trackId!==trackId||(this.contextVersion||0)!==contextVersion)throw Object.assign(new Error('The cloud project changed while confirming mixer values.'),{name:'AbortError',code:'lane_mix_scope_changed'});};
+    const check=()=>{if(this.closed||this.projectId!==projectId||!this.sameTrack(trackId)||(this.contextVersion||0)!==contextVersion)throw Object.assign(new Error('The cloud project changed while confirming mixer values.'),{name:'AbortError',code:'lane_mix_scope_changed'});};
     const studioApi=previousState?.studioApi===true;check();const [raw,tracks]=await Promise.all([this.call('get_project',{project_id:projectId}),studioApi?Promise.resolve(previousState.tracks):this.readMixerTracks({projectId,trackId})]);check();
     const saved=body(raw?.structuredContent??raw);if(saved.id!==projectId||!Array.isArray(saved.lanes)||hasCanonicalTruncation(saved.lanes))throw new Error('Reload complete saved mixer lanes before another edit.');
     if(this.rawState!==previousState||this.rawProject!==previousProject)return this.refresh();
@@ -858,7 +858,7 @@ export class CloudSession extends EventTarget {
     if(lanesChanged){this.project=project;emit(this,'state',{project,raw:state,mixAdopted:true});}return true;
   }
   async confirmRestLaneMix(previous,next,laneIds,fields,scope){
-    const check=()=>{if(this.closed||this.projectId!==scope.projectId||this.trackId!==scope.trackId||(this.contextVersion||0)!==scope.contextVersion)throw Object.assign(new Error('The project changed before its mixer values could be saved.'),{name:'AbortError',code:'action_scope_changed'});};
+    const check=()=>{if(this.closed||this.projectId!==scope.projectId||!this.sameTrack(scope.trackId)||(this.contextVersion||0)!==scope.contextVersion)throw Object.assign(new Error('The project changed before its mixer values could be saved.'),{name:'AbortError',code:'action_scope_changed'});};
     const entry={projectId:scope.projectId,status:'inspecting',laneIds:[...laneIds],source:'studio-api'};this.lastLaneMixPersistence=entry;
     const failure=(laneId,reason)=>Object.assign(new Error('Freestyle applied the live mixer edit, but its saved values are unconfirmed. Reload before another edit.'),{code:'mixer_saved_state_unconfirmed',laneId,reason});
     const read=()=>{const current=this.lastLaneMixRead;return current&&current.projectId===scope.projectId&&current.trackId===scope.trackId&&current.contextVersion===scope.contextVersion?current.project:this.rawProject;};
@@ -946,7 +946,7 @@ export class CloudSession extends EventTarget {
     const container=state?.patternPlacements??state?.placements,current=array(container?.placements??container),summaries=array(project?.placements);
     const needsHydration=forceCanonical||!Array.isArray(container?.placements??container)||container?.ok===false||container?.error||container?.isError||hasCanonicalTruncation(container)||current.some(entry=>{try{assertCompletePlacement(entry);return false;}catch{return true;}})||(!current.length&&summaries.length>0);
     if(!needsHydration)return state;
-    const check=()=>{if(this.closed||this.projectId!==projectId||this.trackId!==trackId||(this.contextVersion||0)!==contextVersion)throw Object.assign(new Error('The cloud project changed while its canonical placements were loading.'),{name:'AbortError',code:'canonical_placement_scope_changed'});};
+    const check=()=>{if(this.closed||this.projectId!==projectId||!this.sameTrack(trackId)||(this.contextVersion||0)!==contextVersion)throw Object.assign(new Error('The cloud project changed while its canonical placements were loading.'),{name:'AbortError',code:'canonical_placement_scope_changed'});};
     check();const result=body(await this.call('execute_pro_action',{project_id:projectId,track_id:trackId,action:'list_pattern_placements',arguments:{}},...requestOptions?[requestOptions]:[]));check();
     assertCompleteCanonicalData(result,'canonical pattern placement list');
     if(!Array.isArray(result?.placements)||result.ok===false||result.error)throw new Error('Freestyle did not return its full canonical pattern placement list.');
@@ -1050,6 +1050,8 @@ export class CloudSession extends EventTarget {
     this.adoptTransport(status,{source:'ack',observedAt:appliedAt,resetPhase:command==='seek'||command==='seek_and_play'||command==='stop'});
     return true;
   }
+  /** Still the track an operation began with? In a project opened without any, its first track counts as that. */
+  sameTrack(trackId){return this.trackId===trackId||!trackId&&this.openedWithoutTrack===true;}
   supportsPlacementRestore(){return this.placementRestoreSupported??((this.rawState?.studioApi===true||this.project?.cloud?.rawState?.studioApi===true)&&!!STUDIO_API_OPERATIONS.restorePatternPlacement);}
   supportsPlacementPhase(operation){return this.placementPhaseWritable!==false&&(this.rawState?.studioApi===true||this.project?.cloud?.rawState?.studioApi===true)&&declaredPlacementPhaseWritable(operation==='create'?'createPatternPlacement':operation==='update'?'updatePatternPlacement':operation);}
   /** 338 applyPatternPlacementBatch is in the generated contract and has not been refused as unknown on this connection. */
@@ -1064,7 +1066,7 @@ export class CloudSession extends EventTarget {
     const scope=expectedContext||{projectId:this.projectId,trackId:this.trackId,contextVersion:this.contextVersion||0};
     this.actionPending=(this.actionPending||0)+1;
     const task=async()=>{
-      const checkScope=()=>{if(this.closed||this.projectId!==scope.projectId||this.trackId!==scope.trackId||(this.contextVersion||0)!==(scope.contextVersion||0))throw Object.assign(new Error('The cloud project changed before this placement batch completed.'),{name:'AbortError',code:'action_scope_changed'});};
+      const checkScope=()=>{if(this.closed||this.projectId!==scope.projectId||!this.sameTrack(scope.trackId)||(this.contextVersion||0)!==(scope.contextVersion||0))throw Object.assign(new Error('The cloud project changed before this placement batch completed.'),{name:'AbortError',code:'action_scope_changed'});};
       checkScope();
       if(typeof ifMatch!=='string'||!ifMatch)throw Object.assign(new Error('Read a fresh saved timeline revision before a placement batch.'),{dispatched:false});
       const studio=client||(this.studioApiClient||=new StudioApiClient());let response;
@@ -1088,7 +1090,7 @@ export class CloudSession extends EventTarget {
     const expectedContext=options.expectedContext||{projectId:this.projectId,trackId:this.trackId,contextVersion:this.contextVersion||0};
     this.actionPending=(this.actionPending||0)+1;
     const task=async()=>{
-      const checkScope=()=>{if(this.closed||this.projectId!==expectedContext.projectId||this.trackId!==expectedContext.trackId||(this.contextVersion||0)!==(expectedContext.contextVersion||0))throw Object.assign(new Error('The cloud project changed before this action completed.'),{name:'AbortError',code:'action_scope_changed'});};
+      const checkScope=()=>{if(this.closed||this.projectId!==expectedContext.projectId||!this.sameTrack(expectedContext.trackId)||(this.contextVersion||0)!==(expectedContext.contextVersion||0))throw Object.assign(new Error('The cloud project changed before this action completed.'),{name:'AbortError',code:'action_scope_changed'});};
       checkScope();
       const savedPattern=this.rawState?.studioApi===true&&this.rawProject?._studioApi?.projectId===this.projectId&&SAVED_PATTERN_ACTIONS.has(name);
       if(!this.projectId || (!this.trackId&&!savedPattern))throw new Error('Load a Freestyle cloud project first.');
@@ -1132,7 +1134,7 @@ export class CloudSession extends EventTarget {
     const withoutMix={...next,channels:next.channels.map(channel=>{const old=previous.channels.find(item=>item.id===channel.id);return old&&!channel.patternSource?{...channel,volume:old.volume,mute:old.mute,solo:old.solo,...(studioApi?{pan:old.pan}:{})}:channel;})};
     const laneMixOnly=mixLaneIds.length>0&&JSON.stringify(previous)===JSON.stringify(withoutMix);
     const expectedContext={projectId:this.projectId,trackId:this.trackId,contextVersion:this.contextVersion||0};
-    const checkEditScope=()=>{if(this.closed||this.projectId!==expectedContext.projectId||this.trackId!==expectedContext.trackId||(this.contextVersion||0)!==expectedContext.contextVersion)throw Object.assign(new Error('The cloud project changed before this edit completed.'),{name:'AbortError',code:'action_scope_changed'});};
+    const checkEditScope=()=>{if(this.closed||this.projectId!==expectedContext.projectId||!this.sameTrack(expectedContext.trackId)||(this.contextVersion||0)!==expectedContext.contextVersion)throw Object.assign(new Error('The cloud project changed before this edit completed.'),{name:'AbortError',code:'action_scope_changed'});};
     if(next.master!==previous.master)throw new Error('Use the Mixer master fader to confirm saved and live master gain.');
     const unsupported=next.channels.filter(c=>{const old=previous.channels.find(o=>o.id===c.id);return old&&(!studioApi&&numeric(c.pan)!==numeric(old.pan)||JSON.stringify(c.effects || {})!==JSON.stringify(old.effects || {}));});
     if(unsupported.length)throw new Error('Use the Mixer pan control to confirm saved and live pan. Effects use their actual cloud plugin parameters.');
@@ -1442,7 +1444,7 @@ export class CloudSession extends EventTarget {
    * Returned complete rows win over sent payloads; every write must target an
    * existing row. Returns false (caller performs a full read) when it cannot. */
   projectSavedWrites(writes,revision,scope,{requireReturnedRows=false}={}){
-    if(this.closed||this.projectId!==scope.projectId||this.trackId!==scope.trackId||(this.contextVersion||0)!==scope.contextVersion)return false;
+    if(this.closed||this.projectId!==scope.projectId||!this.sameTrack(scope.trackId)||(this.contextVersion||0)!==scope.contextVersion)return false;
     const source=this.rawProject;if(!source||source.id!==scope.projectId||!Array.isArray(source.patterns)||!Array.isArray(source.placements)||timelineRevisionValue(revision)===undefined)return false;
     const raw={...source,patterns:[...source.patterns],placements:[...source.placements]},key=row=>row?.id??patternDTO(row).id??row?.pattern_id;
     try{
@@ -1512,7 +1514,7 @@ export class CloudSession extends EventTarget {
   async splitAudioClip(clip,absoluteBeat){const beat=Number(absoluteBeat);if(!Number.isFinite(beat)||beat<=clip.start||beat>=clip.start+clip.length)throw new Error('Choose a slice position inside this audio clip.');return this.action('split_clip',{clip_id:this.durableAudioClipId(clip),split_ms:beat*60/numeric(this.project?.bpm,120)*1000});}
   /** Project a validated cloud acknowledgement; no mutation request or timing math. */
   applyPatternSplitReceipt(payload,{projectId=this.projectId,trackId=this.trackId,contextVersion=this.contextVersion||0,placementId,childId,operation='split'}={}){
-    if(this.closed||!projectId||!trackId||this.projectId!==projectId||this.trackId!==trackId||(this.contextVersion||0)!==contextVersion||this.project?.cloud?.projectId!==projectId)throw Object.assign(new Error('The cloud project changed before its pattern receipt could be displayed.'),{name:'AbortError',code:'pattern_split_scope_changed'});
+    if(this.closed||!projectId||!trackId||this.projectId!==projectId||!this.sameTrack(trackId)||(this.contextVersion||0)!==contextVersion||this.project?.cloud?.projectId!==projectId)throw Object.assign(new Error('The cloud project changed before its pattern receipt could be displayed.'),{name:'AbortError',code:'pattern_split_scope_changed'});
     const data=body(unpack(payload)),undo=operation==='undo';assertCompleteCanonicalData(data,'pattern split receipt');
     if(!data||data.projectId!==projectId||data.placementId!==placementId||data.left?.id!==placementId||data.undone!==undo||!data.before||typeof data.before!=='object')throw new Error('Freestyle returned an incomplete or mismatched pattern receipt.');
     for(const row of [data.left,data.right].filter(Boolean))if((row.projectId!=null&&row.projectId!==projectId)||(row.project_id!=null&&row.project_id!==projectId)||row.ok===false||row.error)throw new Error('Freestyle returned a mismatched or rejected pattern placement.');
@@ -1548,7 +1550,7 @@ export class CloudSession extends EventTarget {
    * (the caller then reads canonical state). Never sends a request. */
   applyClipBatchReceipt(payload,{ops,projectId=this.projectId,trackId=this.trackId,contextVersion=this.contextVersion||0}={}){
     const decline=reason=>{this.lastClipBatchProjection={projected:false,reason};return null;};
-    if(this.closed||!projectId||this.projectId!==projectId||this.trackId!==trackId||(this.contextVersion||0)!==contextVersion||this.project?.cloud?.projectId!==projectId)return decline('scope changed');
+    if(this.closed||!projectId||this.projectId!==projectId||!this.sameTrack(trackId)||(this.contextVersion||0)!==contextVersion||this.project?.cloud?.projectId!==projectId)return decline('scope changed');
     const state=this.rawState,rawProject=this.rawProject;if(!state||!rawProject||rawProject.id!==projectId||state.studioApi!==true)return decline('no saved REST snapshot');
     if(this.mutationsInFlight>0)return decline('another write is in flight');
     const retained=this.clipBatchRetainedRows||=new Map(),{projected,reason}=projectClipBatchReceipt(rawProject,ops,payload,{retained});if(!projected)return decline(reason);
@@ -1583,7 +1585,7 @@ export class CloudSession extends EventTarget {
     return this.queuePatternPlacementSplit({projectId,trackId:this.trackId,contextVersion:this.contextVersion||0,placementId,childId,before:structuredClone(before),undo:true,refresh});
   }
   queuePatternPlacementSplit({projectId,trackId,contextVersion,placementId,childId,cutMs,before,undo=false,refresh=false}){
-    const check=()=>{if(this.closed||!projectId||!trackId||this.projectId!==projectId||this.trackId!==trackId||(this.contextVersion||0)!==contextVersion)throw Object.assign(new Error('The cloud project changed during the pattern split.'),{name:'AbortError',code:'pattern_split_scope_changed'});};
+    const check=()=>{if(this.closed||!projectId||!trackId||this.projectId!==projectId||!this.sameTrack(trackId)||(this.contextVersion||0)!==contextVersion)throw Object.assign(new Error('The cloud project changed during the pattern split.'),{name:'AbortError',code:'pattern_split_scope_changed'});};
     const task=async()=>{
       check();const args={project_id:projectId,placement_id:placementId,child_id:childId,...undo?{undo:true,before}:{cut_ms:cutMs}};
       const result=splitResult(await this.call('split_pattern_placement',args));check();

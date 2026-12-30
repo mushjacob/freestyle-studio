@@ -79,10 +79,10 @@ async function defaultCall(name,args){
 }
 /** Mount with new CloudLibraryBrowser({container,searchInput,getProject,call,...}).mount(). */
 export class CloudLibraryBrowser{
- constructor({container,searchInput,getProject=()=>null,call=defaultCall,onPatternApply,onSampleMaterialized,onPreview,prepareMedia,onWriteState=()=>{},onError=()=>{},onStatus=()=>{},audioFactory}={}){
+ constructor({container,searchInput,getProject=()=>null,call=defaultCall,onPatternApply,onSampleMaterialized,waitReady=null,onPreview,prepareMedia,onWriteState=()=>{},onError=()=>{},onStatus=()=>{},onProgress=onStatus,audioFactory}={}){
   this.container=typeof container==='string'?globalThis.document?.querySelector(container):container??globalThis.document?.querySelector('#browser-tree');
   this.searchInput=typeof searchInput==='string'?globalThis.document?.querySelector(searchInput):searchInput;
-  this.getProject=getProject;this.call=call;this.onPatternApply=onPatternApply;this.onSampleMaterialized=onSampleMaterialized;this.onPreview=onPreview;this.prepareMedia=prepareMedia;this.onWriteState=onWriteState;this.onError=onError;this.onStatus=onStatus;this.audioFactory=audioFactory||(()=>new Audio());
+  this.getProject=getProject;this.call=call;this.onPatternApply=onPatternApply;this.onSampleMaterialized=onSampleMaterialized;this.waitReady=waitReady;this.onPreview=onPreview;this.prepareMedia=prepareMedia;this.onWriteState=onWriteState;this.onError=onError;this.onStatus=onStatus;this.onProgress=onProgress;this.audioFactory=audioFactory||(()=>new Audio());
   this.view='sounds';this.pack=null;this.search='';this.category='';this.tag='';this.rows=[];this.total=null;this.nextCursor=null;this.nextOffset=null;this.categories=[];this.truncated=false;this.busy=false;this.writeBusy=false;this.generation=0;this.mounted=false;this.previewGeneration=0;this.audio=null;this.detail=null;this.error=null;this.cache=new Map();this.registrationRecord=null;
  }
  mount(container=this.container){
@@ -121,18 +121,21 @@ export class CloudLibraryBrowser{
   }catch(error){if(generation===this.generation){this.busy=false;this.error=error;this.render();}throw error;}
  }
  async projectContext(){const project=await this.getProject();const projectId=project?.cloud?.projectId||project?.projectId||project?.id;if(!projectId||projectId==='empty')throw new Error('Load or create a Freestyle cloud project before adding library content.');return {project,projectId};}
- pendingRegistration(){const record=this.registrationRecord;return record&&REGISTRATION_PENDING.has(record.status)?record:null;}
- sameRegistration(record,item,handle){return record.identity===registrationIdentity(item,handle);}
- async addSound(item){
-  if(this.writeBusy)return null;if(item?.materializable===false||item?._libraryView==='audio')throw new Error(blockedReason(item));const registration=librarySampleRegistration(item),retained=this.pendingRegistration();
-  if(retained&&!this.sameRegistration(retained,item,registration))throw new Error('Retry or finish the pending library addition before adding a different sound.');
+ /** Additions that did not finish, by sound: trying the same sound again goes on where it stopped. Other sounds are not held up. */
+ pendingRegistration(item){if(!item?.materializable&&!item?.register)return null;const record=this.registrationRecords?.get(registrationIdentity(item,librarySampleRegistration(item)));return record&&REGISTRATION_PENDING.has(record.status)?record:null;}
+ /** The + of a sound. Sounds added quickly go in one after the other: no click is dropped. */
+ addSound(item){
+  const run=async()=>{for(const end=Date.now()+30000;this.writeBusy&&Date.now()<end;)await new Promise(done=>setTimeout(done,40));await this.waitReady?.();return this.addSoundNow(item);};
+  const added=(this.soundAdds||Promise.resolve()).then(run,run);this.soundAdds=added.catch(()=>{});return added;
+ }
+ async addSoundNow(item){
+  if(item?.materializable===false||item?._libraryView==='audio')throw new Error(blockedReason(item));const registration=librarySampleRegistration(item),pending=this.pendingRegistration(item);
   this.writeBusy=true;this.error=null;
   try{this.onWriteState(true);this.render();
    const {projectId,project}=await this.projectContext();
-   if(retained&&retained.projectId!==projectId)throw new Error('Return to the pending library addition’s original project before retrying it.');
-   let record=retained;
-   if(!record){const idempotencyKey=crypto.randomUUID();record={projectId,itemId:item.id,item:structuredClone(item),identity:registrationIdentity(item,registration),targetPatternId:project.selectedPattern,idempotencyKey,arguments:{project_id:projectId,...registration,idempotency_key:idempotencyKey},status:'prepared',acknowledged:false,result:null,deliveryAttempts:0};this.registrationRecord=record;}
-   this.onStatus(record.acknowledged?`Finishing ${item.name||'sample'} in the Freestyle sample pool…`:`Adding ${item.name||'sample'} to the Freestyle sample pool…`);
+   let record=pending?.projectId===projectId?pending:null;
+   if(!record){const idempotencyKey=crypto.randomUUID();record={projectId,itemId:item.id,item:structuredClone(item),identity:registrationIdentity(item,registration),targetPatternId:project.selectedPattern,idempotencyKey,arguments:{project_id:projectId,...registration,idempotency_key:idempotencyKey},status:'prepared',acknowledged:false,result:null,deliveryAttempts:0};(this.registrationRecords||=new Map()).set(record.identity,record);}
+   this.onProgress(record.acknowledged?`Finishing ${item.name||'sample'} in the Freestyle sample pool…`:`Adding ${item.name||'sample'} to the Freestyle sample pool…`);
    if(!record.acknowledged){
     record.status='sending';
     try{const result=await this.request('register_pattern_sample',structuredClone(record.arguments));record.result=structuredClone(result);record.acknowledged=true;record.idempotencyInProgress=false;record.status='acknowledged';record.error=null;}
@@ -142,9 +145,9 @@ export class CloudLibraryBrowser{
    if(result.projectId!==undefined&&result.projectId!==projectId)throw new Error('The registration receipt belongs to another project. Its saved receipt is retained.');
    const materialized=record.materialized??=(materializedSampleSource(result,record.item)),current=await this.projectContext();
    if(current.projectId!==projectId){const error=new Error('The sample was added to the previous cloud project. Return to that project to finish adding it to a pattern.');error.projectId=projectId;error.result=result;throw error;}
-   const payload={projectId,targetPatternId:record.targetPatternId,item:record.item,...materialized};record.payload=payload;record.deliveryAttempts++;
+   const payload={projectId,targetPatternId:record.targetPatternId,item:record.item,...materialized};record.payload=payload;payload.retry=record.deliveryAttempts++>0;
    try{await this.onSampleMaterialized?.(payload);}catch(error){record.error=error.message;throw error;}
-   record.status='completed';record.error=null;this.onStatus(`${materialized.source.name} added to the cloud sample pool.`);return payload;
+   record.status='completed';record.error=null;this.onProgress(`${materialized.source.name} added.`);return payload;
   }finally{this.writeBusy=false;try{this.onWriteState(false);}finally{this.render();}}
  }
  async applyPattern(asset,{mode='pattern_and_sounds',targetPatternId,channelIds}={}){
@@ -212,11 +215,11 @@ export class CloudLibraryBrowser{
   this.container.replaceChildren(shell);
  }
  soundRow(item){
-  const pending=this.pendingRegistration(),same=!!pending&&item.materializable&&this.sameRegistration(pending,item,librarySampleRegistration(item)),registrationBlocked=!!pending&&!same;const row=node('div',null,'library-sound-row');row.draggable=!!item.materializable&&!registrationBlocked;row.ondragstart=event=>{if(!item.materializable||this.writeBusy||registrationBlocked){event.preventDefault();return;}event.dataTransfer.effectAllowed='copy';event.dataTransfer.setData('application/vegetable-library-sound',JSON.stringify({id:item.id,name:item.name,_libraryView:item._libraryView,materializable:item.materializable,canAdd:item.canAdd,register:librarySampleRegistration(item)}));};row.title=[item.name,item.bpm?`${item.bpm} BPM`:null,item.key,list(item.tags).join(', ')].filter(Boolean).join(' · ');
+  const retry=!!this.pendingRegistration(item);const row=node('div',null,'library-sound-row');row.draggable=!!item.materializable;row.ondragstart=event=>{if(!item.materializable){event.preventDefault();return;}event.dataTransfer.effectAllowed='copy';event.dataTransfer.setData('application/vegetable-library-sound',JSON.stringify({id:item.id,name:item.name,_libraryView:item._libraryView,materializable:item.materializable,canAdd:item.canAdd,register:librarySampleRegistration(item)}));};row.title=[item.name,item.bpm?`${item.bpm} BPM`:null,item.key,list(item.tags).join(', ')].filter(Boolean).join(' · ');
   const playable=!!item.previewUrl||!!this.onPreview;const play=button(this.previewId===item.id&&this.audio&&!this.audio.paused?'Ⅱ':'▷',`Preview ${item.name}`,()=>this.execute(()=>this.preview(item)),'library-preview-button');play.disabled=!playable;row.append(play);
   const label=button(item.name||'Unnamed sound','Preview this cloud sound',()=>this.execute(()=>this.preview(item)),'library-sound-name');label.disabled=!playable;row.append(label);
   const duration=number(item.durationSec)?`${Number(item.durationSec).toFixed(Number(item.durationSec)<10?2:1)}s`:item.bpm?`${item.bpm}`:'';if(duration)row.append(node('small',duration));
-  if(item._rowKind!=='audio'){const add=button(same?'Retry':'+',!item.materializable?blockedReason(item):registrationBlocked?'Retry or finish the pending library addition first.':same?'Retry the retained library addition.':`Add ${item.name} to the current cloud sample pool`,()=>this.execute(()=>this.addSound(item)),'library-add');add.disabled=this.writeBusy||!item.materializable||registrationBlocked;row.append(add);if(!item.materializable)row.append(node('span',blockedReason(item),'library-can-add-reason'));}else{row.append(node('span','·','library-readonly'));if(item.canAdd===false&&item.canAddReason)row.append(node('span',blockedReason(item),'library-can-add-reason'));}
+  if(item._rowKind!=='audio'){const add=button(retry?'Retry':'+',!item.materializable?blockedReason(item):retry?`Try adding ${item.name} again`:`Add ${item.name} to the timeline`,()=>this.execute(()=>this.addSound(item)),'library-add');add.disabled=!item.materializable;row.append(add);if(!item.materializable)row.append(node('span',blockedReason(item),'library-can-add-reason'));}else{row.append(node('span','·','library-readonly'));if(item.canAdd===false&&item.canAddReason)row.append(node('span',blockedReason(item),'library-can-add-reason'));}
   return row;
  }
  assetRow(asset){
