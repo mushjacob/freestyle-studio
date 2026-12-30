@@ -9,7 +9,7 @@ import {clientLog} from './client-diagnostics.js';
 import {isPluginParameterConflict,pluginConflictValue,PLUGIN_CONFLICT_NOTICE} from './mix-revision.js';
 import {hostFetch} from './freestyle-host-transport.js';
 import {pluginDisplayName} from './plugin-names.js';
-import {nativeBusEffects,askNativeBusEffects} from './native-bus.js';
+import {clipOnlyEffect,nativeBusEffects,askNativeBusEffects} from './native-bus.js';
 // Freestyle's native plug-in catalog (the live list comes from the plugins API).
 export const NATIVE_PLUGIN_CATALOG = Object.freeze([
   {
@@ -797,6 +797,8 @@ export class MixerToolsController {
     for(let page=0;page<100;page++){const data=await this.call(name,{...args,...(cursor?{cursor}:{})});const collection={list_plugin_catalog:'plugins',list_vocal_chain_presets:'presets',list_effect_presets:'presets'}[name],pageRows=data.data??data[collection];if(!Array.isArray(pageRows)||typeof data.pagination?.hasMore!=='boolean')throw new Error('Read a complete catalog page before selecting an item.');rows.push(...pageRows);if(!data.pagination.hasMore){if(data.pagination.nextCursor!=null)throw new Error('The catalog returned conflicting completion metadata.');return rows;}const next=data.pagination.nextCursor;if(typeof next!=='string'||!next||next.length>512||seen.has(next))throw new Error('The catalog returned an invalid or repeated cursor.');seen.add(next);cursor=next;}throw new Error('The catalog exceeded its bounded page budget.');
   }
   /** Freestyle's own effects are closed on a bus until its engine says it runs them (native-bus.js). */
+  /** Clip effects are not offered on a bus. */
+  fitsTarget(entry){return this.target.kind!=='bus'||!clipOnlyEffect(entry.id);}
   busBlocks(entry){return this.target.kind==='bus'&&entry.format!=='vst3'&&!nativeBusEffects(this.projectId,this.target.id);}
   async askBus(){
     const {kind,id}=this.target,projectId=this.projectId;if(kind!=='bus'||!id||!this.isRestMode||!this.operations.has('listBusPlugins'))return;
@@ -808,7 +810,7 @@ export class MixerToolsController {
     const hit=cached?catalogCache.get(this.catalogKey(checkHost)):null;if(hit&&Date.now()-hit.at<300000){this.askBus();this.catalog=copyData(hit.catalog);this.catalogLoaded=true;return this.catalog;}
     if(!this.isRestMode){this.catalog=pluginCatalog(this.state);return this.catalog;}if(!this.canLoadPlugin)throw unavailable('Plugin catalog');
     const [rows]=await Promise.all([this.paged('list_plugin_catalog',{kind:'effect',limit:200,...(checkHost?{project_id:this.projectId,include_presets:true}:{})}),this.askBus()]),ids=new Set();
-    this.catalog=rows.map(entry=>{if(typeof entry.id!=='string'||!entry.id||ids.has(entry.id)||entry.kind!=='effect'||!['native','vst3'].includes(entry.format)||typeof entry.name!=='string'||typeof entry.availability?.checked!=='boolean'||![true,false,null].includes(entry.availability.installed))throw new Error('The catalog returned an ambiguous plugin identity or availability.');ids.add(entry.id);return{...entry,hostGated:entry.availability.installed===false||this.busBlocks(entry)};});this.catalogLoaded=true;catalogCache.set(this.catalogKey(checkHost),{at:Date.now(),catalog:copyData(this.catalog)});return this.catalog;
+    this.catalog=rows.map(entry=>{if(typeof entry.id!=='string'||!entry.id||ids.has(entry.id)||entry.kind!=='effect'||!['native','vst3'].includes(entry.format)||typeof entry.name!=='string'||typeof entry.availability?.checked!=='boolean'||![true,false,null].includes(entry.availability.installed))throw new Error('The catalog returned an ambiguous plugin identity or availability.');ids.add(entry.id);return{...entry,hostGated:entry.availability.installed===false||this.busBlocks(entry)};}).filter(entry=>this.fitsTarget(entry));this.catalogLoaded=true;catalogCache.set(this.catalogKey(checkHost),{at:Date.now(),catalog:copyData(this.catalog)});return this.catalog;
   }
   async pluginOperation(kind,prepare,verify){
     if(this.pluginMutation?.requiresInspection)throw new Error('Inspect the previous plugin operation before submitting another one.');let receipt;

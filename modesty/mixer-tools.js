@@ -3,6 +3,7 @@ import {isInstanceMismatch} from './plugin-editor-http.js';
 import {isParameterConflict,parameterGuard,mixKey,MIX_CHANGED_NOTICE} from './mix-sync.js';
 import {bridgeFetch} from './freestyle-host-transport.js';
 import {pluginDisplayName} from './plugin-names.js';
+import {askNativeBusEffects,clipOnlyEffect,nativeBusEffects} from './native-bus.js';
 /** Cloud mixer controls. No local audio processing. */
 // Freestyle's native plug-in catalog (the live list comes from the plugins API).
 export const NATIVE_PLUGIN_CATALOG = Object.freeze([
@@ -218,13 +219,17 @@ export class MixerToolsController {
       // Master insert chain (#3): listBusPlugins gives index, instance_id, bypassed, format and hasEditor.
       // Other buses (and a backend without the route) keep the live bus metadata from the engine state.
       if(this.target.id==='master'&&this.busListSupported!==false){
-        try{const result=await this.call('listBusPlugins',{...this.context(),bus_id:'master'});this.busInfo={live:result.live!==false,masterEffectsSupported:result.masterEffectsSupported!==false,chainLatencySamples:result.chainLatencySamples??null};this.plugins=normalizeLoadedPlugins(result.plugins);return this.plugins;}
+        try{const result=await this.call('listBusPlugins',{...this.context(),bus_id:'master'});this.busInfo={live:result.live!==false,masterEffectsSupported:result.masterEffectsSupported!==false,chainLatencySamples:result.chainLatencySamples??null};askNativeBusEffects(this.projectId,'master',async()=>result);this.plugins=normalizeLoadedPlugins(result.plugins);return this.plugins;}
         catch(error){if(error.code!=='studio_operation_unsupported'&&error.code!=='invalid_operation')throw error;this.busListSupported=false;}
       }
       this.plugins=normalizeLoadedPlugins(this.targetInfo?.raw?.plugins);
     }
     return this.plugins;
   }
+  /** Ask once whether this bus runs Freestyle's own effects. A lane always does. */
+  async askBus(){const {kind,id}=this.target;if(kind==='bus'&&id)await askNativeBusEffects(this.projectId,id,()=>this.call('listBusPlugins',{...this.context(),bus_id:id}));}
+  /** The effects that can go on this lane or bus. */
+  effects(){const {kind,id}=this.target;return kind!=='bus'?this.catalog:this.catalog.filter(item=>item.format!=='native'||nativeBusEffects(this.projectId,id)&&!clipOnlyEffect(item.id));}
   async loadCatalog(){
     if(this.catalogLoaded)return this.catalog;const catalog=[],seen=new Set();let cursor;
     for(let page=0;page<100;page++){
@@ -237,7 +242,7 @@ export class MixerToolsController {
   async readPlugin(index){
     const plugin=this.plugins.find(item=>item.index===index);if(!plugin)throw new Error('Select a plugin with a live slot index.');this.selectedIndex=index;
     // The native EQ exposes no host parameters; its bands are read and written by the band editor.
-    if(this.target.kind==='lane'&&isNativeEqPlugin(plugin)){this.parameters=[];this.snapshot={};return{plugin,snapshot:this.snapshot,parameters:this.parameters};}
+    if(isNativeEqPlugin(plugin)){this.parameters=[];this.snapshot={};return{plugin,snapshot:this.snapshot,parameters:this.parameters};}
     let first,parameters=[],cursor;const seen=new Set();
     for(let page=0;page<100;page++){
       const args={...this.context(),plugin_index:index,limit:200,...cursor?{cursor}:{}};
@@ -250,7 +255,7 @@ export class MixerToolsController {
     this.snapshot=first.snapshot||first.state||first.plugin||first;this.snapshot={...this.snapshot,program_count:this.snapshot.program_count??this.snapshot.programCount,current_program_index:this.snapshot.current_program_index??this.snapshot.currentProgram?.index};this.parameters=parameters;
     return{plugin,snapshot:this.snapshot,parameters:this.parameters};
   }
-  physicalWritable(plugin,parameter){const format=String(this.snapshot?.format??plugin?.format??'').toLowerCase(),type=String(this.snapshot?.typeId??plugin?.typeId??plugin?.type_id??'');return this.target.kind==='lane'&&(format==='native'||/^native[-_:]/i.test(type))&&parameter.writeForms.includes('value');}
+  physicalWritable(plugin,parameter){const format=String(this.snapshot?.format??plugin?.format??'').toLowerCase(),type=String(this.snapshot?.typeId??plugin?.typeId??plugin?.type_id??'');return(format==='native'||/^native[-_:]/i.test(type))&&parameter.writeForms.includes('value');}
   async ensurePlugin(plugin){
     const originalIdentity=identity(plugin);
     if(this.target.kind==='bus'&&!(this.target.id==='master'&&this.busListSupported!==false)){this.state=await this.call('get_pro_state',this.context());}
@@ -332,7 +337,7 @@ export class MixerToolsController {
     return this.changed(async()=>{const current=await this.ensurePlugin(plugin);return this.invokeAction('set_lane_plugin_program',{lane_id:this.target.id,plugin_index:current.index,program:index,...instanceGuard(current)});});
   }
   loadPlugin(pluginId){
-    const entry=this.catalog.find(item=>item.id===pluginId);if(!this.catalogLoaded||!entry||entry.hostGated)return Promise.reject(new Error('Choose an available plugin id from the current Freestyle catalog.'));
+    const entry=this.effects().find(item=>item.id===pluginId);if(!this.catalogLoaded||!entry||entry.hostGated)return Promise.reject(new Error('Choose an available plugin id from the current Freestyle catalog.'));
     return this.changed(async()=>{try{return this.target.kind==='lane'?await this.invokeAction('add_lane_plugin',{lane_id:this.target.id,plugin_id:entry.id},{destructive:true}):await this.invokeAction('add_bus_plugin',{bus_id:this.target.id,plugin_id:entry.id},{destructive:true});}catch(error){if(this.target.kind==='bus'&&error.code==='plugin_not_installed_on_host')error.message='This plugin is not installed on the current audio host. Choose another catalog plugin.';throw error;}},{structural:true});
   }
   copyChain(sourceLaneId){
@@ -531,7 +536,7 @@ export async function openMixerTools(options){
     if(controller.tab==='catalog'&&!controller.catalogLoaded&&!controller.catalogError){content.innerHTML='<h3>Add a cloud plugin</h3><p class="mix-empty">Reading the Freestyle plug-in catalog…</p>';controller.ensureCatalog().then(()=>{if(generation===viewGeneration&&dialog.isConnected&&controller.tab==='catalog')renderContent();});return;}
     if(controller.tab==='catalog'){
       content.innerHTML='<h3>Add a cloud plugin</h3><input class="mix-search" placeholder="Find a plugin…" aria-label="Search cloud plugins"><p class="mix-note">Loaded plugins are available in this session. Catalog plugins are checked by Freestyle on the current audio host when loaded.</p><div class="mix-catalog"></div>';
-      const catalog=content.querySelector('.mix-catalog'),paint=()=>{const query=content.querySelector('.mix-search').value.toLowerCase();catalog.innerHTML=controller.catalog.filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(query)).map(item=>`<button class="mix-catalog-item" data-plugin-id="${esc(item.id)}" ${item.hostGated?'disabled':''}><span>${esc(item.name)}<small>${esc(item.category||item.kind||'Plugin')}</small></span><b>${item.hostGated?'NOT ON HOST':'＋ LOAD'}</b></button>`).join('')||'<p class="mix-empty">No matching catalog plugins.</p>';catalog.querySelectorAll('[data-plugin-id]').forEach(button=>button.onclick=()=>run(()=>controller.loadPlugin(button.dataset.pluginId)));};content.querySelector('.mix-search').oninput=paint;paint();return;
+      const catalog=content.querySelector('.mix-catalog'),paint=()=>{const query=content.querySelector('.mix-search').value.toLowerCase();catalog.innerHTML=controller.effects().filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(query)).map(item=>`<button class="mix-catalog-item" data-plugin-id="${esc(item.id)}" ${item.hostGated?'disabled':''}><span>${esc(item.name)}<small>${esc(item.category||item.kind||'Plugin')}</small></span><b>${item.hostGated?'NOT ON HOST':'＋ LOAD'}</b></button>`).join('')||'<p class="mix-empty">No matching catalog plugins.</p>';catalog.querySelectorAll('[data-plugin-id]').forEach(button=>button.onclick=()=>run(()=>controller.loadPlugin(button.dataset.pluginId)));};content.querySelector('.mix-search').oninput=paint;paint();const shown=controller.effects().length;controller.askBus().then(()=>{if(generation===viewGeneration&&dialog.isConnected&&controller.effects().length!==shown)paint();});return;
     }
     if(controller.tab==='routing'){
       const buses=controller.targets().filter(item=>item.kind==='bus'),runtime=controller.runtimeTrack;
@@ -563,8 +568,8 @@ export async function openMixerTools(options){
     if(!plugin){content.innerHTML='<h3>Plugin parameters</h3><p class="mix-empty">Select a loaded slot to read its parameters and programs from Freestyle.</p><p class="mix-note">Plugin load, processing and audio rendering run in the cloud.</p>';return;}
     content.innerHTML=`<h3>${esc(plugin.name)}</h3><div class="mix-plugin-meta">SLOT ${plugin.index+1} <span>${esc(plugin.format||'CLOUD PLUGIN')}</span>${options.openEditor&&controller.target.kind==='lane'&&!isNativeEqPlugin(plugin)&&plugin.hasEditor!==false?' <button class="mix-open-editor primary">Open plugin editor</button>':''}</div><div class="mix-parameters"></div><div class="mix-program"></div><div class="mix-effect-presets"></div><button class="mix-snapshot">Read saved chain state</button><span class="mix-snapshot-status"></span>`;
     const editorButton=content.querySelector('.mix-open-editor');if(editorButton)editorButton.onclick=()=>openEditor(plugin);
-    if(controller.target.kind==='lane'&&isNativeEqPlugin(plugin)){
-      const editor=new NativeEqEditor({call:controller.call,action:controller.action?(name,args,opts)=>controller.action(name,args,opts):null,projectId:controller.projectId,contextTrackId:controller.contextTrackId,laneId:controller.target.id,pluginIndex:plugin.index,instanceId:identity(plugin),cachedState:()=>controller.state});
+    if(isNativeEqPlugin(plugin)){
+      const editor=new NativeEqEditor({call:controller.call,action:controller.action?(name,args,opts)=>controller.action(name,args,opts):null,projectId:controller.projectId,contextTrackId:controller.contextTrackId,[controller.target.kind==='lane'?'laneId':'busId']:controller.target.id,pluginIndex:plugin.index,instanceId:identity(plugin),cachedState:()=>controller.state});
       dialog.nativeEq?.destroy();dialog.nativeEq=editor;editor.mount(content.querySelector('.mix-parameters'));editor.load().catch(error=>options.onError?.(error));
       content.querySelector('.mix-snapshot').onclick=async()=>{const target=content.querySelector('.mix-snapshot-status');target.textContent=' Reading…';try{const result=await controller.savedState();target.textContent=` ${list(result.plugins||result.snapshots).length} saved plugin snapshots`;}catch(error){target.textContent=` ${error.message}`;}};
       return;

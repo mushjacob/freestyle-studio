@@ -132,9 +132,10 @@ export class AudacityEffectsPanel{
    // A slot without a plug-in window (hasEditor:false: built-in effects) opens its parameters; the engine would
    // answer editor:open with a final 409 editor_not_available. The native EQ keeps its own band editor.
    const type=String(plugin.type_id??plugin.typeId??''),nativeEq=/^native[-_]eq$/i.test(type),windowed=nativeEq||AudacityEffectsPanel.hasEditor(plugin);
-   // Master slots: the hosted plug-in's own window would come from the bus editor routes; its parameters open here.
-   const done=section.kind==='track'&&this.openEditor&&windowed?this.openEditor(plugin,{laneId:section.controller.target.id,index:plugin.index}):this.openParameters?.(section.kind==='master'?{id:'master',kind:'bus',name:'Master'}:this.trackTarget(this.track),plugin);
-   this.timings.lastOpen={kind:section.kind,index:plugin.index,route:section.kind==='track'&&this.openEditor&&windowed?'editor':'parameters'};
+   // Master slots: the EQ opens its band editor; a hosted plug-in's own window would come from the bus editor routes, so its parameters open here.
+   const here=section.kind==='track'?windowed:nativeEq,{id}=section.controller.target;
+   const done=here&&this.openEditor?this.openEditor(plugin,{...section.kind==='track'?{laneId:id}:{busId:id},index:plugin.index}):this.openParameters?.(section.kind==='master'?{id:'master',kind:'bus',name:'Master'}:this.trackTarget(this.track),plugin);
+   this.timings.lastOpen={kind:section.kind,index:plugin.index,route:here&&this.openEditor?'editor':'parameters'};
    Promise.resolve(done).then(()=>{this.timings.editorMs=Math.round(this.now()-started);},error=>{this.setStatus(error?.message||String(error));this.onError(error);});
   }catch(error){this.setStatus(error.message);this.onError(error);}
  }
@@ -171,8 +172,7 @@ export class AudacityEffectsPanel{
  async addMenu(anchor,section){
   const controller=section.controller;
   if(!controller.catalogLoaded){this.setStatus('Reading the effect catalog…');await controller.ensureCatalog();this.setStatus(controller.catalogError||'');}
-  // Buses take hosted (vst3) effects only: the published addBusPlugin refuses built-in ones.
-  const groups=groupEffectCatalog(section.kind==='master'?controller.catalog.filter(item=>item.format!=='native'):controller.catalog);
+  await controller.askBus();const groups=groupEffectCatalog(controller.effects());
   if(!groups.length){this.setStatus(controller.catalogError||'Freestyle returned no effects for this project.');return null;}
   const html=`<div class="au-fx-groups">${groups.map((group,index)=>`<button type="button" role="menuitem" data-group="${index}" class="${index===0?'active':''}" aria-haspopup="menu">${esc(group.name)}<span aria-hidden="true">▸</span></button>`).join('')}</div>${groups.map((group,index)=>`<div class="au-fx-items" data-items="${index}"${index===0?'':' hidden'}>${group.items.map(item=>`<button type="button" role="menuitem" data-pick="${esc(item.id)}"${item.hostGated?' disabled title="Not installed on the current audio host"':''}>${esc(item.name)}</button>`).join('')}</div>`).join('')}`;
   const menu=this.popup(anchor,html,id=>{const item=controller.catalog.find(row=>row.id===id);if(item)this.add(section,item);});menu.classList.add('au-fx-add-menu');return menu;

@@ -31,3 +31,7 @@ test('one question at a time, a no is asked again after 30 seconds, and each bus
  time+=29000;assert.equal(await askNativeBusEffects('q','a',read(true),now),false);assert.equal(asked,1);
  time+=2000;assert.equal(await askNativeBusEffects('q','a',read(true),now),true);assert.equal(nativeBusEffects('q','a'),true);assert.equal(nativeBusEffects('q','b'),false);
 });
+test('effects that rewrite clips are offered on a track, not on a bus',async()=>{
+ const rows=[...ROWS,row('native-reverse','native'),row('native-normalize','native'),row('native-reverse-delay','native')],ids=async(kind,id)=>{const c=controller('p-clips',{kind,id},{nativeEffectsSupported:true});c.paged=async()=>structuredClone(rows);return(await c.readCatalog()).map(entry=>entry.id);};
+ assert.deepEqual(await ids('lane','l1'),rows.map(entry=>entry.id));assert.deepEqual(await ids('bus','master'),rows.map(entry=>entry.id).filter(id=>!['native-reverse','native-normalize'].includes(id)));
+});

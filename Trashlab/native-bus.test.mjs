@@ -35,3 +35,7 @@ test('the Add Effect list opens with the kept effects and has every one open aft
  const c=controller('p-picker',{kind:'bus',id:'master'},{nativeEffectsSupported:true});
  assert.deepEqual(closed(await c.currentCatalog()),['gone']);assert.deepEqual(closed(c.knownCatalog().catalog),['gone']);
 });
+test('effects that rewrite clips are offered on a track, not on a bus',async()=>{
+ const rows=[...ROWS,row('native-reverse','native'),row('native-normalize','native'),row('native-reverse-delay','native')],ids=async(kind,id)=>{const c=controller('p-clips',{kind,id},{nativeEffectsSupported:true});c.paged=async()=>structuredClone(rows);return(await c.readCatalog()).map(entry=>entry.id);};
+ assert.deepEqual(await ids('lane','l1'),rows.map(entry=>entry.id));assert.deepEqual(await ids('bus','master'),rows.map(entry=>entry.id).filter(id=>!['native-reverse','native-normalize'].includes(id)));
+});

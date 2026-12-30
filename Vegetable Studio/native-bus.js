@@ -12,3 +12,6 @@ export function askNativeBusEffects(projectId,busId,read,now=Date.now){
  const asking=(async()=>{let yes=false;try{yes=(await read())?.nativeEffectsSupported===true;}catch{}answers.set(key,{yes,at:now()});return yes;})();
  answers.set(key,{yes:false,at:now(),asking});return asking;
 }
+/** These two rewrite the clips of a track. A bus has none, so Freestyle refuses them there. */
+const CLIP_EFFECTS=new Set(['native-reverse','native-normalize']);
+export const clipOnlyEffect=id=>CLIP_EFFECTS.has(id);
