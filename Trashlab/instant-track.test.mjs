@@ -19,6 +19,10 @@ await test('an instrument track asks for the free piano patch, and a patch that 
  const {log,tracks}=fixture();await tracks.add({kind:'instrument'});const [,name,body]=log.find(entry=>entry[0]==='studio');assert.equal(name,'createInstrumentLane');assert.equal(body.instrument_id,'labs');assert.equal(body.preset,'Soft Piano');assert.equal(log.some(entry=>entry[0]==='error'),false);
  const silent=fixture({studio:{call:async()=>({laneId:'x',presetApplied:null})}});await silent.tracks.add({kind:'instrument'});assert.match(silent.log.find(entry=>entry[0]==='error')[1],/did not load/);
 });
+await test('the row is told that its track is saved before it goes, and not when it was refused',async()=>{
+ const seen=[],row=()=>({select(){},saved(){seen.push('saved');},remove(){seen.push('remove');}});await fixture({showRow:row}).tracks.add({});assert.deepEqual(seen.slice(0,2),['saved','remove']);
+ seen.length=0;await assert.rejects(fixture({showRow:row,session:{call:async()=>{throw new Error('no');}}}).tracks.add({}));assert.deepEqual(seen,['remove']);
+});
 await test('a refused creation takes its row away, says why and leaves no Undo step',async()=>{
  const {log,tracks,history}=fixture({session:{call:async()=>{throw new Error('Track limit reached.');}}});await assert.rejects(tracks.add({}),/Track limit/);assert.ok(log.some(entry=>entry[0]==='unrow'));assert.deepEqual(log.filter(entry=>entry[0]==='error'),[['error','Track limit reached.']]);assert.equal(history.finished.length,0);assert.equal(history.failed.length,1);assert.equal(tracks.busy,false);
 });

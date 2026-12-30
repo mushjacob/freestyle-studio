@@ -31,7 +31,7 @@ export class InstantTracks{
   * history()        CloudPatternHistory or null
   * flush()          save pending edits first
   * refresh()        re-read the saved project
-  * showRow(spec)    draw the row now; returns {select(),remove()}
+  * showRow(spec)    draw the row now; returns {select(),saved(),remove()}; saved(): Freestyle has the track (its lane may be drawn later)
   * onLane(id,row)   the saved lane is drawn (select it, …); row.selected: was its row still the chosen one?
   * prepare(id,spec) optional: load the lane in the running engine, after it is drawn
   * undoStep(id)     {undo,redo,previewModel}
@@ -63,7 +63,7 @@ export class InstantTracks{
    await this.flush();this.assert(scope);
    // The step opens before the write, so the reads that follow are this step and never "changed outside".
    try{token=history?.beginExternalStep({kind:'lane_create',label:'Add Track'})??null;}catch{token=null;}
-   sent=true;made=createdLane(await this.send({kind,name,scope,...options}));this.assert(scope);
+   sent=true;made=createdLane(await this.send({kind,name,scope,...options}));row?.saved?.();this.assert(scope);
    const lane={id:made.laneId,name,kind,trackType:kind,volume:1,pan:0,muted:false,solo:false,busId:'master',pluginChain:[],sends:[]};
    // Drawing the lane moves the waiting row down one, so whether it is still the chosen one is asked before.
    const asked={selected:row?.selected!==false},drawn=this.session.projectNewLane?.({lane,revision:made.revision},scope)===true;
