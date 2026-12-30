@@ -6,6 +6,7 @@
  * SVG. Sound and storage stay in Freestyle: a drag is heard while it moves, its release is one Undo step.
  */
 import {LOOKS,EQ_KNOBS,FOCUSED,PEDAL_COLORS,PATTERN_HEIGHT,ARTS,lookOf,moduleLook,placeControls,patternMarkup} from './tl-effect-looks.js';
+import {pluginArtImage,watchPluginArt} from './tl-plugin-art.js';
 import {eqCurvePath,eqDisplayFrequency,eqTypeLabel,EQ_BAND_TYPES,EQ_LIMITS} from './eq-editor.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
@@ -142,7 +143,7 @@ class EffectCard{
  async leave(){this.element.hidden=true;try{await this.panel.deps.remove(this);}finally{this.element.hidden=false;}}
  frame(){
   const name=this.plugin.name||'Effect',hue=this.look?.hue||(typeOf(this.plugin)==='native-graphic-eq'?'taupe':'');this.element.dataset.skin=hue?'pedal':'panel';this.element.dataset.hue=hue;if(hue){const [card,dots]=PEDAL_COLORS[hue];this.element.style.setProperty('--pedal',card);this.element.style.setProperty('--pedal-dots',dots);}if(this.look)this.element.style.setProperty('--w',`${this.look.width}px`);this.element.setAttribute('aria-label',name);
-  this.element.innerHTML=`<header class="tl-fxc-head"><button type="button" class="tl-fxc-collapse" aria-label="Collapse ${esc(name)}" title="Collapse">${ICON.back}</button><button type="button" class="tl-fxc-power" role="switch" aria-label="${esc(name)} on"></button><b class="tl-fxc-title" title="${esc(name)}">${esc(name)}</b><button type="button" class="tl-fxc-info" aria-label="About ${esc(name)}" title="About this effect">${ICON.info}</button><button type="button" class="tl-fxc-remove" aria-label="Remove ${esc(name)}" title="Remove">${ICON.close}</button></header><div class="tl-fxc-body"></div>`;
+  this.element.innerHTML=`<header class="tl-fxc-head"><button type="button" class="tl-fxc-collapse" aria-label="Collapse ${esc(name)}" title="Collapse">${ICON.back}</button><button type="button" class="tl-fxc-power" role="switch" aria-label="${esc(name)} on"></button><b class="tl-fxc-title" title="${esc(name)}">${pluginArtImage(this.plugin)}${esc(name)}</b><button type="button" class="tl-fxc-info" aria-label="About ${esc(name)}" title="About this effect">${ICON.info}</button><button type="button" class="tl-fxc-remove" aria-label="Remove ${esc(name)}" title="Remove">${ICON.close}</button></header><div class="tl-fxc-body"></div>`;
   this.body=this.element.querySelector('.tl-fxc-body');const on=(selector,run)=>this.element.querySelector(selector).addEventListener('click',event=>{event.stopPropagation();run(event);});
   on('.tl-fxc-collapse',()=>{this.collapsed=!this.collapsed;this.paintHead();});on('.tl-fxc-power',()=>this.panel.run(()=>this.panel.deps.bypass(this)));on('.tl-fxc-remove',()=>this.panel.run(()=>this.leave()));on('.tl-fxc-info',()=>this.toggleInfo());
   this.element.querySelector('.tl-fxc-head').addEventListener('contextmenu',event=>{event.preventDefault();event.stopPropagation();this.panel.deps.slotMenu?.(event,this);});
@@ -356,7 +357,7 @@ class EffectCard{
   if(!rows)return false;this.element.style.setProperty('--w',`${EQ_KNOBS[name].width}px`);this.element.dataset.shape='panel';
   const box=this.doc.createElement('div');box.className='tl-rows';box.innerHTML=extra;for(const row of rows){const line=this.doc.createElement('div');line.className='tl-row';line.dataset.count=String(row.length);line.append(...row);box.append(line);}this.body.append(box);this.paintEq=()=>{for(const view of views)view();};this.paintEq();return true;
  }
- renderPlugin(){this.element.dataset.shape='plugin';this.body.innerHTML=`<button type="button" class="tl-fxc-open"><span aria-hidden="true">${esc((this.plugin.name||'?').trim().slice(0,1).toUpperCase())}</span><b>${esc(this.plugin.name||'Plug-in')}</b><small>Open its window</small></button>`;this.body.firstElementChild.addEventListener('click',event=>{event.stopPropagation();this.panel.run(()=>this.panel.deps.open(this));});}
+ renderPlugin(){this.element.dataset.shape='plugin';this.body.innerHTML=`<button type="button" class="tl-fxc-open"><span aria-hidden="true">${esc((this.plugin.name||'?').trim().slice(0,1).toUpperCase())}${pluginArtImage(this.plugin)}</span><b>${esc(this.plugin.name||'Plug-in')}</b><small>Open its window</small></button>`;this.body.firstElementChild.addEventListener('click',event=>{event.stopPropagation();this.panel.run(()=>this.panel.deps.open(this));});}
  destroy(){this.gone=true;for(const parameter of this.parameters.values())clearTimeout(parameter.timer);this.element.remove();}
 }
 
@@ -370,7 +371,7 @@ class EffectCard{
  * mixer(row) → {gain,pan} each {value,known,enabled} · mix.preview / mix.commit(row,control,before,value)
  */
 export class EffectsPanel{
- constructor(deps){this.deps={fail:error=>console.error(error),log:()=>{},...deps};this.doc=deps.document||globalThis.document;this.cards=new Map();this.key=null;this.signatures=new Map();this.root=this.doc.createElement('div');this.root.className='tl-fxp';this.root.innerHTML=`<div class="tl-fxp-cards"></div><aside class="tl-fxp-mix"></aside><svg class="tl-fxp-defs" width="0" height="0" aria-hidden="true"><defs><linearGradient id="tl-knob-shade" x1="0" y1="0" x2="0" y2="1"><stop offset=".15" stop-color="#fff"/><stop offset="1" stop-color="#9a9a9a"/></linearGradient></defs></svg>`;this.list=this.root.children[0];this.mixHost=this.root.children[1];this.addButton=this.doc.createElement('button');this.addButton.type='button';this.addButton.className='tl-fxp-add';this.addButton.innerHTML=`${ICON.plus}<span>Add Effect</span>`;this.addButton.addEventListener('click',event=>{const anchor=event.currentTarget;this.run(()=>this.deps.add({currentTarget:anchor}));});}
+ constructor(deps){this.deps={fail:error=>console.error(error),log:()=>{},...deps};this.doc=deps.document||globalThis.document;this.cards=new Map();this.key=null;this.signatures=new Map();this.root=this.doc.createElement('div');this.root.className='tl-fxp';watchPluginArt(this.root);this.root.innerHTML=`<div class="tl-fxp-cards"></div><aside class="tl-fxp-mix"></aside><svg class="tl-fxp-defs" width="0" height="0" aria-hidden="true"><defs><linearGradient id="tl-knob-shade" x1="0" y1="0" x2="0" y2="1"><stop offset=".15" stop-color="#fff"/><stop offset="1" stop-color="#9a9a9a"/></linearGradient></defs></svg>`;this.list=this.root.children[0];this.mixHost=this.root.children[1];this.addButton=this.doc.createElement('button');this.addButton.type='button';this.addButton.className='tl-fxp-add';this.addButton.innerHTML=`${ICON.plus}<span>Add Effect</span>`;this.addButton.addEventListener('click',event=>{const anchor=event.currentTarget;this.run(()=>this.deps.add({currentTarget:anchor}));});}
  run(task){return Promise.resolve().then(task).catch(this.deps.fail);}
  /** The drawer is about to rewrite its HTML: keep the scroll position and the keyboard focus for the next render. */
  hold(){if(!this.root.isConnected)return;const active=this.doc.activeElement;this.held={left:this.list.scrollLeft,focus:this.root.contains(active)?active:null};}
@@ -392,7 +393,7 @@ const id=instanceOf(plugin),mark=signature(plugin);let card=this.cards.get(id);c
  }
  /** Show the end of the row, where a new card appears. */
  reveal(){this.list.scrollTo({left:this.list.scrollWidth,behavior:'smooth'});}
- placeholder(waiting){return(waiting.length?waiting:[{name:''}]).map(plugin=>{const box=this.doc.createElement('article');box.className='tl-fxc is-waiting';box.setAttribute('aria-busy','true');box.innerHTML=`<header class="tl-fxc-head"><b class="tl-fxc-title">${esc(plugin.name||'')}</b></header><div class="tl-fxc-body"></div>`;return box;});}
+ placeholder(waiting){return(waiting.length?waiting:[{name:''}]).map(plugin=>{const box=this.doc.createElement('article');box.className='tl-fxc is-waiting';box.setAttribute('aria-busy','true');box.innerHTML=`<header class="tl-fxc-head"><b class="tl-fxc-title">${pluginArtImage(plugin)}${esc(plugin.name||'')}</b></header><div class="tl-fxc-body"></div>`;return box;});}
  /** One quiet re-read after a change that did not come from this card. */
  later(card){clearTimeout(card.rereadTimer);card.rereadTimer=setTimeout(()=>card.reread(),350);card.rereadTimer?.unref?.();}
  renderMix(row){

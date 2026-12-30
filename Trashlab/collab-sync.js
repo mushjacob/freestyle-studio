@@ -5,17 +5,18 @@
  * re-read. This supervisor covers what those two do not:
  *  - a dropped session is reopened (0.5 s doubling to 15 s; at once when the browser is back online or the tab is shown);
  *  - after a reopen the project is read again, because edits made meanwhile were never announced;
- *  - while there is no session, the shown view reads the project every 2.5 s.
+ *  - while there is no session, the shown view asks every 2.5 s whether the project changed (one small read) and reads it
+ *    again only then, and every 15 s in any case.
  */
 const LIVE=new Set(['opening','connecting','authenticating','ready','resyncing']);
 /** Ends this page asked for: nothing to repair. A changed context track (interactive_scope_changed) is not one of
  * them: the session bound to the old context is gone, and only a new one hears the next edit. */
 const INTENTIONAL=new Set(['interactive_closed','interactive_superseded']);
-export const RECONNECT_MIN_MS=500,RECONNECT_MAX_MS=15000,POLL_MS=2500;
+export const RECONNECT_MIN_MS=500,RECONNECT_MAX_MS=15000,POLL_MS=2500,FULL_READ_MS=15000;
 
 export class CollabSync{
- constructor({engine,isActive=()=>true,setTimer=(run,ms)=>{const timer=globalThis.setTimeout(run,ms);timer?.unref?.();return timer;},clearTimer=id=>globalThis.clearTimeout(id),target=globalThis,log=()=>{}}={}){
-  Object.assign(this,{engine,isActive,setTimer,clearTimer,log});this.attempts=0;this.reconnectTimer=null;this.pollTimer=null;this.lost=false;this.stopped=false;
+ constructor({engine,isActive=()=>true,mark=null,now=()=>Date.now(),setTimer=(run,ms)=>{const timer=globalThis.setTimeout(run,ms);timer?.unref?.();return timer;},clearTimer=id=>globalThis.clearTimeout(id),target=globalThis,log=()=>{}}={}){
+  Object.assign(this,{engine,isActive,mark,now,setTimer,clearTimer,log});this.lastMark=null;this.lastRead=-Infinity;this.attempts=0;this.reconnectTimer=null;this.pollTimer=null;this.lost=false;this.stopped=false;
   const wake=()=>this.wake();this.off=[];
   for(const [node,type]of [[target,'online'],[target?.document,'visibilitychange']])if(typeof node?.addEventListener==='function'){node.addEventListener(type,wake);this.off.push(()=>node.removeEventListener(type,wake));}
  }
@@ -47,7 +48,15 @@ export class CollabSync{
  }
  schedulePoll(){
   if(this.pollTimer!==null||this.stopped)return;
-  this.pollTimer=this.setTimer(()=>{this.pollTimer=null;if(this.stopped||!this.lost||this.connected)return;if(this.isActive())this.changed();this.schedulePoll();},POLL_MS);
+  this.pollTimer=this.setTimer(()=>{this.pollTimer=null;if(this.stopped||!this.lost||this.connected)return;if(!this.isActive()){this.schedulePoll();return;}Promise.resolve(this.look()).catch(()=>{}).finally(()=>this.schedulePoll());},POLL_MS);
+ }
+ /** Reading and drawing a whole project every 2.5 s made a large one crawl; its revision is one small answer. */
+ async look(){
+  const at=this.now(),due=at-this.lastRead>=FULL_READ_MS;
+  if(!this.mark||due){this.lastRead=at;this.changed();if(!this.mark)return;}
+  const scope=this.engine.projectId,mark=await this.mark(),before=this.lastMark;if(scope!==this.engine.projectId||this.stopped||!this.lost)return;
+  this.lastMark={scope,mark};if(due||before?.scope!==scope||mark==null||before.mark===mark)return;
+  this.lastRead=this.now();this.changed();
  }
  /** Back online, or the tab is visible again: try now instead of waiting out the pause. */
  wake(){if(this.stopped||!this.lost||globalThis.document?.hidden)return;this.attempts=0;this.stopReconnect();this.reconnect();}

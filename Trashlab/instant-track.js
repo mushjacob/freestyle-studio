@@ -32,7 +32,7 @@ export class InstantTracks{
   * flush()          save pending edits first
   * refresh()        re-read the saved project
   * showRow(spec)    draw the row now; returns {select(),remove()}
-  * onLane(id,row)   the saved lane is drawn (select it, …)
+  * onLane(id,row)   the saved lane is drawn (select it, …); row.selected: was its row still the chosen one?
   * prepare(id,spec) optional: load the lane in the running engine, after it is drawn
   * undoStep(id)     {undo,redo,previewModel}
   */
@@ -65,12 +65,13 @@ export class InstantTracks{
    try{token=history?.beginExternalStep({kind:'lane_create',label:'Add Track'})??null;}catch{token=null;}
    sent=true;made=createdLane(await this.send({kind,name,scope,...options}));this.assert(scope);
    const lane={id:made.laneId,name,kind,trackType:kind,volume:1,pan:0,muted:false,solo:false,busId:'master',pluginChain:[],sends:[]};
-   const drawn=this.session.projectNewLane?.({lane,revision:made.revision},scope)===true;
-   if(drawn){row?.remove?.();this.onLane(made.laneId,row);}
+   // Drawing the lane moves the waiting row down one, so whether it is still the chosen one is asked before.
+   const asked={selected:row?.selected!==false},drawn=this.session.projectNewLane?.({lane,revision:made.revision},scope)===true;
+   if(drawn){row?.remove?.();this.onLane(made.laneId,asked);}
    this.log('instant-track',{kind,laneId:made.laneId,drawn,ms:Math.round(performance.now()-started)});
    // Saved and usable from here on: a failed read only delays the details.
    await this.refresh().catch(error=>this.log('instant-track-read',{laneId:made.laneId,message:String(error?.message||error).slice(0,160)}));this.assert(scope);
-   if(!drawn){row?.remove?.();this.onLane(made.laneId,row);}
+   if(!drawn){row?.remove?.();this.onLane(made.laneId,asked);}
    if(token){const step=this.undoStep?.(made.laneId,{kind,name});if(step)history.finishExternalStep(token,{detail:{laneId:made.laneId,kind},...step});else history.failExternalStep(token,{operationUncertain:true});token=null;}
    if(made.presetApplied===null&&(options.preset||kind==='instrument'&&!options.instrumentId))this.onError(failure(`${name} was added, but its sound did not load. Open the instrument and choose a patch.`,{operationCommitted:true}));
    await Promise.resolve(this.prepare?.(made.laneId,{kind,name})).catch(error=>this.log('instant-track-prepare',{laneId:made.laneId,message:String(error?.message||error).slice(0,160)}));

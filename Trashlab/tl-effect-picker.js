@@ -4,6 +4,7 @@
  * loads the chosen one. The last catalog is kept, so the list opens filled.
  */
 import {TYPE_LOOKS,thumbnail} from './tl-effect-looks.js';
+import {pluginArtImage} from './tl-plugin-art.js';
 import {pluginDisplayName} from './plugin-names.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 /** Category order, and the line under each title. */
@@ -38,7 +39,7 @@ export const effectId=item=>String(item?.id??item?.type??'');
 export function describeEffect(item){
  const id=effectId(item),own=OWN[id],name=pluginDisplayName({type_id:id,name:item?.name??item?.label},id),category=typeof item?.category==='string'?item.category.trim():'',by=text=>WORDS.find(([words])=>words.test(text.toLowerCase()))?.[1];
  const type=id==='native-graphic-eq'?'faders':/^native-(automated-)?eq$/.test(id)?'eq':id==='native-multiband-compressor'?'multiband':id==='native-effects'?'modules':TYPE_LOOKS[id]||'';
- return{id,name,look:typeof item?.look==='string'&&item.look?item.look:type,about:item?.description||own?.[0]||(category&&category!=='Native'?`${category} plug-in with its own window.`:'A plug-in with its own window.'),categories:own?own.slice(1):[by(category==='Native'?name:category)||by(name)||'Utility'],pro:item?.requiresPro===true,disabled:!!item?.hostGated};
+ return{id,name,look:typeof item?.look==='string'&&item.look?item.look:type,about:item?.description||own?.[0]||(category&&category!=='Native'?`${category} plug-in with its own window.`:'A plug-in with its own window.'),categories:own?own.slice(1):[by(category==='Native'?name:category)||by(name)||'Utility'],pro:item?.requiresPro===true,disabled:!!item?.hostGated,iconUrl:item?.iconUrl};
 }
 /** [{name,about,items}] in category order, without the empty ones. */
 export function effectSections(catalog,favorites=new Set()){
@@ -51,11 +52,12 @@ const STAR='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 4 2.45 5 5.
 const STORE='trashlab-effect-favorites';
 /**
  * @param {object} deps
+ * known() → catalog rows|null      what is known now; the list opens with it in the same frame
  * load() → Promise<catalog rows>   the catalog for the track the list was opened on
  * fail(error)
  */
 export class EffectPicker{
- constructor({document:doc=globalThis.document,load,fail=error=>console.error(error),storage=null}){Object.assign(this,{doc,load,fail});this.catalogs=new Map();try{this.storage=storage||globalThis.localStorage;this.favorites=new Set(JSON.parse(this.storage.getItem(STORE)||'[]'));}catch{this.storage=null;this.favorites=new Set();}}
+ constructor({document:doc=globalThis.document,known=()=>null,load,fail=error=>console.error(error),storage=null}){Object.assign(this,{doc,known,load,fail});this.catalogs=new Map();try{this.storage=storage||globalThis.localStorage;this.favorites=new Set(JSON.parse(this.storage.getItem(STORE)||'[]'));}catch{this.storage=null;this.favorites=new Set();}}
  get isOpen(){return !!this.root;}
  /** Read the catalog before it is asked for. `kind` separates tracks from buses (a bus takes fewer effects). */
  async warm(kind){const rows=await this.load();this.catalogs.set(kind,rows);return rows;}
@@ -68,14 +70,16 @@ export class EffectPicker{
   [this.nav,this.list]=[root.children[1],root.children[2]];this.input=root.querySelector('input');doc.body.append(root);this.place();
   this.input.addEventListener('input',()=>{this.query=this.input.value.trim();this.paint();});
   this.nav.addEventListener('click',event=>{const name=event.target.closest('button')?.dataset.category;if(!name)return;if(this.query){this.query=this.input.value='';this.paint();}const section=[...this.list.children].find(node=>node.dataset.category===name);if(section){this.held=name;this.list.scrollTop=section.offsetTop;this.mark(name);}});
+  this.list.addEventListener('error',event=>{const art=event.target.closest?.('.tl-adder-art');if(art)art.innerHTML=thumbnail(art.dataset.look);},true);
   this.list.addEventListener('scroll',()=>this.follow(),{passive:true});this.list.addEventListener('wheel',()=>{this.held=null;},{passive:true});
   this.list.addEventListener('click',event=>{const row=event.target.closest('.tl-adder-row');if(!row)return;if(event.target.closest('.tl-adder-star'))return this.star(row.dataset.effect);this.choose(row.dataset.effect);});
   root.addEventListener('keydown',event=>this.key(event));
   const view=doc.defaultView,outside=event=>{if(!root.contains(event.target)&&!anchor?.contains?.(event.target))this.close();},place=()=>this.place();view.addEventListener('pointerdown',outside,true);view.addEventListener('resize',place);// Cards that finish loading push the + button along: stay over it until the pointer is on the list.
   let still=false,frame=0,seen=anchor?.getBoundingClientRect?.().left;root.addEventListener('pointerenter',()=>{still=true;},{once:true});const track=()=>{if(this.root!==root)return;const left=anchor?.isConnected?anchor.getBoundingClientRect().left:seen;if(!still&&left!==seen){seen=left;this.place();}frame=view.requestAnimationFrame(track);};if(view.requestAnimationFrame)frame=view.requestAnimationFrame(track);
   this.off=()=>{view.cancelAnimationFrame?.(frame);view.removeEventListener('pointerdown',outside,true);view.removeEventListener('resize',place);};
-  this.paint();this.input.focus({preventScroll:true});
-  this.warm(kind).then(()=>{if(this.root===root)this.paint(true);},error=>{if(this.root===root&&!this.catalogs.has(kind))this.message(`The effects could not be read. ${error?.message||''}`.trim(),true);});
+  try{const now=this.known();if(now?.length)this.catalogs.set(kind,now);}catch{}
+  this.paint();this.input.focus({preventScroll:true});const shown=JSON.stringify(this.catalogs.get(kind)??null);
+  this.warm(kind).then(rows=>{if(this.root===root&&JSON.stringify(rows)!==shown)this.paint(true);},error=>{if(this.root===root&&!this.catalogs.has(kind))this.message(`The effects could not be read. ${error?.message||''}`.trim(),true);});
  }
  close(){if(!this.root)return;this.off?.();const had=this.root.contains(this.doc.activeElement);this.root.remove();this.root=null;if(had&&this.back?.isConnected)this.back.focus?.({preventScroll:true});}
  /** Over the button, its arrow pointing at it; beside the edges it stays inside the window. */
@@ -84,7 +88,7 @@ export class EffectPicker{
   const add=this.anchor?.classList?.contains('tl-fxp-add'),point=add?box.top+box.height/2-32:box.top-8,above=point-8,below=view.innerHeight-box.bottom-16,over=above>=Math.min(420,below),height=Math.max(220,Math.min(576,over?above:below));
   this.root.style.cssText=`left:${Math.round(left)}px;width:${W}px;height:${Math.round(height)}px;top:${Math.round(over?point-height:box.bottom+8)}px;--arrow:${Math.round(Math.max(20,Math.min(W-20,middle-left)))}px`;this.root.dataset.side=over?'over':'under';
  }
- row({id,name,about,look,pro,disabled}){const star=this.favorites.has(id);return`<div class="tl-adder-row" data-effect="${esc(id)}" role="button" tabindex="-1"${disabled?' aria-disabled="true"':''}><span class="tl-adder-art">${thumbnail(look)}</span><span class="tl-adder-text"><b>${pro?CROWN:''}${esc(name)}</b><small>${esc(disabled?'Not available on this track.':about)}</small></span><button type="button" class="tl-adder-star" tabindex="-1" aria-pressed="${star}" aria-label="${star?'Remove from':'Add to'} favorites">${STAR}</button></div>`;}
+ row({id,name,about,look,pro,disabled,iconUrl}){const star=this.favorites.has(id);return`<div class="tl-adder-row" data-effect="${esc(id)}" role="button" tabindex="-1"${disabled?' aria-disabled="true"':''}><span class="tl-adder-art" data-look="${esc(look)}">${pluginArtImage({id,iconUrl})||thumbnail(look)}</span><span class="tl-adder-text"><b>${pro?CROWN:''}${esc(name)}</b><small>${esc(disabled?'Not available on this track.':about)}</small></span><button type="button" class="tl-adder-star" tabindex="-1" aria-pressed="${star}" aria-label="${star?'Remove from':'Add to'} favorites">${STAR}</button></div>`;}
  paint(keep=false){
   const catalog=this.catalogs.get(this.kind);if(!catalog)return this.message('Reading the effects…');const top=this.list.scrollTop,focused=keep?this.doc.activeElement?.closest?.('.tl-adder-row')?.dataset.effect:null;
   const sections=effectSections(catalog,this.favorites);this.nav.innerHTML=sections.map(({name})=>`<button type="button" data-category="${esc(name)}">${esc(name)}</button>`).join('');

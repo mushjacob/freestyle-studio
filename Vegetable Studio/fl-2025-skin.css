@@ -97,19 +97,25 @@
 #mixer .mixer-strip .mixer-pan,#mixer .mixer-strip .placeholder-knob {border:1px solid #20272b !important;background:radial-gradient(circle at 50% 30%,#575e64,#41484e 45%,#30363b 80%,#2b3035) !important;
  box-shadow:0 0 0 2px #2a3236,0 0 0 3px #222a2e,0 0 0 4.5px #343c41,0 2px 3px #0000004d,inset 0 1px #6c737980 !important;}
 #mixer .mixer-strip .mixer-pan::after,#mixer .mixer-strip .placeholder-knob::after {background:#c9d0d4;}
-/* Fader: thin dark slot, metal cap (light top, dark grip line, dark-to-light concave bottom). */
-#mixer .mixer-strip .fader-track {background:linear-gradient(90deg,transparent 6.5px,#252e33 6.5px,#252e33 9.5px,#3a434880 9.5px,#3a434880 10.5px,transparent 10.5px);}
-#mixer .mixer-strip.selected .fader-track {background:linear-gradient(90deg,transparent 6.5px,#252e33 6.5px,#252e33 9.5px,#a0dd4899 9.5px,#a0dd4899 10.5px,transparent 10.5px);}
-#mixer .fader-tick {background:#5b646a;}
-#mixer .fader-tick.major {background:#6c757b;}
-#mixer .fader-tick.unity {background:#aab2b7;}
-#mixer .fader-tick-label {color:#8d9396;}
-#mixer .fader-track input::-webkit-slider-thumb {border:1px solid #23282c;border-radius:3px;
- background:linear-gradient(#e1e4e7 0%,#c9cdd1 10%,#d7dadd 34%,#b9bdc1 43%,#17191b 45%,#17191b 49%,#b3b7bb 51%,#a6aaaf 60%,#3b4046 62%,#4b5056 74%,#80858a 90%,#a3a7ab 100%);
- box-shadow:0 2px 2px #0b0f12b3,inset 0 1px #f4f6f7b3;}
-#mixer .selected .fader-track input::-webkit-slider-thumb {border-color:#2c4a12;
- background:linear-gradient(#cdf38a 0%,#a4d651 10%,#c3ec7c 34%,#94c946 43%,#1a2a0c 45%,#1a2a0c 49%,#9ccc48 51%,#8cc341 60%,#2f6a0a 62%,#3e7a14 74%,#66a224 90%,#7bb52d 100%);
- box-shadow:0 2px 2px #0b0f12b3,inset 0 1px #e9ffc4b3;}
+/* Fader, sampled from FL at 2x: a 4 px slot (dark edges, 2 px inside), a cap whose two halves lighten downwards around one
+   dark line, and on the selected strip the inside of the slot is green from the cap to the bottom. The green belongs to the
+   cap itself (a border image that hangs below it, cut off by the input's edge), so it follows every move without any script. */
+#mixer .mixer-strip .fader-track,#mixer .mixer-strip.selected .fader-track {background:linear-gradient(90deg,transparent 6px,#283237 6px,#283237 7px,#353f44 7px,#353f44 9px,#283237 9px,#283237 10px,transparent 10px);}
+#mixer .mixer-strip:not(.selected) .fader-track {background:linear-gradient(90deg,transparent 6px,#242d32 6px,#242d32 7px,#30393e 7px,#30393e 9px,#242d32 9px,#242d32 10px,transparent 10px);}
+#mixer .mixer-strip .fader-track input {left:0;width:16px;overflow:hidden;}
+#mixer .fader-track input::-webkit-slider-thumb {box-sizing:border-box;width:14px;height:25px;border:0 solid transparent;border-radius:2.5px;
+ background:linear-gradient(#aeb1ba 1px,#8c8f98 1px,#c6c9d2 8px,#d6d9e2 8px,#d6d9e2 9px,#afb2bb 9px,#9fa2ab 12px,#2f3032 12px,#2f3032 13px,#8f929b 13px,#7f828b 16px,#454851 16px,#2e313a 17px,#777a83 24px,#9598a1 24px);
+ box-shadow:0 0 0 1px #23292d,inset 1px 0 #ffffff24,inset -1px 0 #ffffff24;}
+#mixer .selected .fader-track input::-webkit-slider-thumb {
+ background:linear-gradient(#b8ea6b 1px,#90c243 1px,#d4ff86 8px,#e6ff98 8px,#e6ff98 9px,#b9ea6b 9px,#a6d859 12px,#314018 12px,#314018 13px,#94c646 13px,#82b434 16px,#3f7100 16px,#255600 17px,#79aa2b 24px,#9bcd4d 24px);
+ border-image:linear-gradient(90deg,transparent 6px,#8dbc4a 6px,#8dbc4a 8px,transparent 8px) 0 0 100% 0/0 0 1200px 0/0 0 1200px 0;
+ box-shadow:0 0 0 1px #262d31,inset 1px 0 #ffffff24,inset -1px 0 #ffffff24;}
+/* FL marks 0, −6, −12 and −18 dB with faint grooves on both sides of the slot; the numbers are on the scale at the far left. */
+#mixer .mixer-strip .fader-scale {left:0;width:16px;}
+#mixer .mixer-strip .fader-tick,#mixer .mixer-strip .fader-tick.major,#mixer .mixer-strip .fader-tick.unity {display:none;}
+#mixer .mixer-strip .fader-tick:is([data-decibels="0"],[data-decibels="-6"],[data-decibels="-12"],[data-decibels="-18"]) {display:block;left:0;right:0;width:auto;height:1px;
+ background:linear-gradient(90deg,#29323790 4px,transparent 4px,transparent 12px,#29323790 12px);}
+#mixer .mixer-strip .fader-tick-label {display:none;}
 #mixer .mixer-strip .strip-db,#mixer .mixer-strip button.strip-db {color:#9aa1a5;}
 #mixer .mixer-strip button.strip-db:hover {color:#e8ecee;}
 #mixer .mixer-strip .strip-controls button {border-color:#252e33;background:#2f373c;color:#9aa1a5;}

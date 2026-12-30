@@ -72,11 +72,11 @@ export function startEmbeddedStudio({engine,stop=noop,pause=stop,releaseInput=no
   try{if(taking||!keepRolling&&(engine.playing||engine.previewing||engine.playAttempt))Promise.resolve(pause()).catch(()=>{});}catch{}
   try{releaseInput();}catch{}try{engine.releaseNotes?.();}catch{}
   try{engine.monitor.silence?.();}catch{}
-  engine.monitor.suspended=true;pauseTicking();firstTrack.pause();
+  engine.monitor.suspended=true;engine.interactiveLease?.hidden();pauseTicking();firstTrack.pause();
   if(was)log('embedded-view',{active:false});
  }
  function activate(){
-  if(active)return;active=true;if(root)root.dataset.illogicActive='true';engine.monitor.suspended=false;
+  if(active)return;active=true;if(root)root.dataset.illogicActive='true';engine.monitor.suspended=false;engine.interactiveLease?.shown();
   log('embedded-view',{active:true});
   let hostProject='';try{hostProject=String(host.getProjectId()||'');}catch{}
   if(hostProject!==wanted||hostProject&&(engine.projectId!==hostProject||firstTrack.waitsFor(hostProject))&&!engine.loading){load(hostProject);return;}

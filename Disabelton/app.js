@@ -717,24 +717,32 @@ function rackGestureCommit(result,initial=rackStepFrozen?.rows){
  for(const change of changes){if(!next.has(change.rowId))next.set(change.rowId,rackQueuedSteps(change.rowId,pattern().steps[change.rowId]||Array(length).fill(false)).slice());next.get(change.rowId)[change.index]=change.value;}
  return commitRackSteps({...result,stepsByChannel:next});
 }
+/** Is the saved step what was entered? A plain "on" is at whatever strength Freestyle gives a new step. */
+const rackStepLevel=value=>value===true?.85:Number.isFinite(value)?Math.max(0,Math.min(1,value)):0,sameRackStep=(saved,entered)=>entered===true?rackStepLevel(saved)>0:Math.abs(rackStepLevel(saved)-rackStepLevel(entered))<.01;
 async function commitRackSteps(result){
  if(rackMembershipBusy)return queueRackSteps(result,'source-registration');
  const changed=[...result.stepsByChannel],rows=rackDisplayRows(),missing=changed.map(([id])=>rows.find(row=>row.id===id&&!row.channel)).filter(Boolean);
  clientLog('rack-step-commit',{rows:changed.map(([id,steps])=>[id,steps.map(value=>value?1:0).join('')]),missing:missing.map(row=>row.id),pending:!!engine.pending,inFlight:!!engine.inFlight});
  if(!missing.length){if(result.label)engine.patternHistory?.hintLabel?.(result.label,{kind:'pattern'});const applied=rackEdit(()=>{for(const [id,steps]of changed)pattern().steps[id]=steps;});if(!applied&&result.label)engine.patternHistory?.hintLabel?.(null);if(!applied)clientLog('rack-step-dropped',{reason:'edit-refused',blockers:cloudBlockerReasons()});return applied;}
  if(!rackBaseEditable()||engine.interacting){clientLog('rack-step-dropped',{reason:'membership-not-editable',refusal:rackStepRefusal()});return false;}
- const context=rackMembershipScope(),before=clone(pattern()),templates=new Map(missing.map(row=>[row.id,rackMissingStepTemplate(row)])),attempts=[];
+ const context=rackMembershipScope(),was=clone(pattern().steps||{}),templates=new Map(missing.map(row=>[row.id,rackMissingStepTemplate(row)])),attempts=[],missingIds=new Set(missing.map(row=>row.id));
  for(const template of templates.values())if(!template.source)throw new Error(template.reason);
  rackMembershipBusy=true;rackMembershipOverlay=rackStepDeltas(result);applyRackStepOverlay();
  try{
-  await engine.flush();if(JSON.stringify(context)!==JSON.stringify(rackMembershipScope())||JSON.stringify(pattern())!==JSON.stringify(before))throw new Error('The pattern changed before step entry finished. Try the current row again.');
-  const currentRows=rackDisplayRows(),prepared=clone(project),target=prepared.patterns.find(item=>item.id===context.pattern),sourceForRow=new Map();
+  await engine.flush();if(JSON.stringify(context)!==JSON.stringify(rackMembershipScope()))throw new Error('The project or pattern changed before these steps were entered. Click them again.');
+  // Saving what was clicked before may have renewed the pattern: only the clicked cells are written, onto the rows as they are now.
+  const currentRows=rackDisplayRows(),prepared=clone(project),target=prepared.patterns.find(item=>item.id===context.pattern),write=(id,steps)=>{const row=(target.steps[id]||Array(steps.length).fill(false)).slice(),prior=was[id]||[];steps.forEach((value,index)=>{if(missingIds.has(id)||(value===true?.85:value)!==(prior[index]===true?.85:prior[index]??false))row[index]=value;});return row;};
+  target.steps||={};const written=new Map();
   for(const row of missing){
-   const current=currentRows.find(item=>item.id===row.id),template=rackMissingStepTemplate(current);if(current?.channel||!template.source||JSON.stringify(template)!==JSON.stringify(templates.get(row.id)))throw new Error('The channel settings changed. Choose the current channel before entering steps.');
+   const current=currentRows.find(item=>item.id===row.id),template=rackMissingStepTemplate(current),clicked=result.stepsByChannel.get(row.id);
+   // Somebody (or an earlier click) brought this row into the pattern meanwhile: add the clicked steps to it.
+   if(current?.channel){const id=current.channel.id,steps=(target.steps[id]||Array(clicked.length).fill(false)).slice();clicked.forEach((value,index)=>{if(value)steps[index]=value;});written.set(id,steps);continue;}
+   if(!template.source)throw new Error(template.reason||'The channel settings changed. Choose the current channel before entering steps.');
    const attemptKey=JSON.stringify([context.project,context.pattern,row.id]),prior=rackMembershipAttempts.get(attemptKey),source=emptyRackSource(current,{id:prior?.source?.id||crypto.randomUUID()}),added=attachPatternSource(prepared,target,source);
-   sourceForRow.set(row.id,added.id);rackMembershipIds.set(row.id,added.id);attempts.push({key:attemptKey,rowId:row.id,source:clone(source),status:'prepared',readSequence:engine.session.canonicalProjectReadRequested||0,steps:clone(result.stepsByChannel.get(row.id))});
+   written.set(added.id,clone(clicked));rackMembershipIds.set(row.id,added.id);attempts.push({key:attemptKey,rowId:row.id,source:clone(source),status:'prepared',readSequence:engine.session.canonicalProjectReadRequested||0,steps:clone(clicked)});
   }
-  for(const [id,steps]of changed){const targetId=sourceForRow.get(id)||id;if(!prepared.channels.some(channel=>channel.id===targetId&&String(channel.patternId)===String(target.id)&&channel.patternSource))throw new Error('The step row has no exact current-pattern source.');target.steps[targetId]=clone(steps);}
+  for(const [id,steps]of changed)if(!missingIds.has(id)){if(!prepared.channels.some(channel=>channel.id===id&&String(channel.patternId)===String(target.id)&&channel.patternSource))throw new Error('The step row has no exact current-pattern source.');written.set(id,write(id,steps));}
+  for(const [id,steps]of written)target.steps[id]=steps;
   const existing=new Set(project.channels.map(channel=>channel.id));let applied;
   // A channel-menu Fill names its step (one Undo step with the registrations).
   if(result.label)engine.patternHistory?.hintLabel?.(result.label,{kind:'pattern'});
@@ -748,7 +756,11 @@ async function commitRackSteps(result){
   // flush() skips adopting the saved model while a click is held; adopt it now.
   engine.settleLocalModel?.();
   if(JSON.stringify(context)!==JSON.stringify(rackMembershipScope()))throw new Error('The cloud project changed while the new step score was saved.');
-  for(const attempt of attempts){const confirmed=rackDisplayRows().find(row=>row.id===attempt.rowId),steps=confirmed?.channel&&pattern().steps[confirmed.channel.id];if(!confirmed?.channel||confirmed.model?.current?.membership?.sourceId!==attempt.source.id||!Array.isArray(steps)||steps.length!==attempt.steps.length||steps.some((value,index)=>(value===true?100/128:value)!==(attempt.steps[index]===true?100/128:attempt.steps[index])))/* `true` = the writer's default 100/128, which the read returns as a number */throw new Error('Freestyle has not confirmed the new channel steps. Reload before trying this row again.');attempt.status='confirmed';}
+  // Freestyle saves for a moment longer now and then: read the project again before saying a row is not there.
+  const saved=attempt=>{const confirmed=rackDisplayRows().find(row=>row.id===attempt.rowId),steps=confirmed?.channel&&pattern().steps[confirmed.channel.id];return !!confirmed?.channel&&confirmed.model?.current?.membership?.sourceId===attempt.source.id&&Array.isArray(steps)&&steps.length===attempt.steps.length&&steps.every((value,index)=>sameRackStep(value,attempt.steps[index]));};
+  for(let read=0;read<4&&!attempts.every(saved);read++){await new Promise(resolve=>setTimeout(resolve,250*read));if(JSON.stringify(context)!==JSON.stringify(rackMembershipScope()))break;await engine.refresh().catch(()=>{});}
+  for(const attempt of attempts)if(!saved(attempt)){const row=rackDisplayRows().find(row=>row.id===attempt.rowId),steps=row?.channel&&pattern().steps[row.channel.id];clientLog('rack-step-unconfirmed',{row:!!row,channel:row?.channel?.id??null,source:attempt.source.id,membership:row?.model?.current?.membership?.sourceId??null,length:[steps?.length,attempt.steps.length],values:[(steps||[]).slice(0,16),attempt.steps.slice(0,16)]});}
+  for(const attempt of attempts){if(!saved(attempt))throw new Error('Freestyle has not confirmed the new channel steps. Reload before trying this row again.');attempt.status='confirmed';}
   return true;
  }catch(error){for(const attempt of attempts)if(attempt.status==='sending'){attempt.status='uncertain';attempt.error=error.message;}throw error;}
  finally{rackMembershipBusy=false;rackMembershipOverlay=[];renderRack();if(rackStepQueue.length)queueMicrotask(()=>replayRackSteps().catch(fail));}

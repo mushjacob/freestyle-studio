@@ -1,0 +1,48 @@
+/* Drum Machine: small square steps in the track's colour on a dark grid, a ruler on top, numbered patterns in the header. */
+.tl-app #rack.logic-editor-pane{--dm-accent:#36c95a;--dm-surface:rgba(194,215,242,.08);--dm-surface-2:rgba(194,215,242,.12);--dm-dim:rgba(194,215,242,.64);background:#101214!important}
+.tl-app #rack.logic-editor-pane>.panel-heading.logic-step-header{height:48px!important;min-height:48px!important;padding:0 12px!important;gap:8px!important;background:#101214!important;border:0!important}
+.tl-app #rack>.panel-heading>.rack-title,.tl-app #rack .logic-step-page{display:none!important}
+.tl-app #rack.logic-editor-pane>.panel-heading>#rack-menu{order:0;display:grid!important;place-items:center;flex:0 0 32px;width:32px!important;height:32px!important;min-height:32px!important;padding:0!important;margin:0 4px 0 0!important;border-radius:50%!important;background:#fff!important;color:#000!important}
+.tl-app #rack>.panel-heading>#rack-menu::before{content:none!important}
+.tl-app #rack>.panel-heading>#rack-menu:hover{background:#d9dee5!important;color:#000!important}
+.tl-app #rack>.panel-heading>#rack-menu[aria-pressed=true]{background:var(--dm-accent)!important}
+#rack-menu svg{width:16px;height:16px;fill:currentColor}#rack-menu .tl-dm-stop,#rack-menu[aria-pressed=true] .tl-dm-play{display:none}#rack-menu[aria-pressed=true] .tl-dm-stop{display:block}
+.tl-dm-patterns,.tl-dm-pages{display:flex;align-items:center;gap:4px;min-width:0}.tl-dm-patterns{flex:0 1 auto;overflow-x:auto;scrollbar-width:none}.tl-dm-pages[hidden]{display:none}
+.tl-app #rack>.panel-heading :is(.tl-dm-patterns,.tl-dm-pages) button{display:grid;place-items:center;flex:0 0 32px;width:32px;height:32px!important;min-height:32px!important;padding:0!important;border-radius:4px!important;background:var(--dm-surface)!important;color:#fff!important;font:500 14px/20px var(--tl-font)!important}
+.tl-app #rack>.panel-heading .tl-dm-pages button{flex-basis:24px;width:24px;height:24px!important;min-height:24px!important;font-size:12px!important;color:var(--dm-dim)!important}
+.tl-app #rack>.panel-heading :is(.tl-dm-patterns,.tl-dm-pages) button:hover{background:var(--dm-surface-2)!important}
+.tl-app #rack>.panel-heading :is(.tl-dm-patterns,.tl-dm-pages) button[aria-checked=true]{background:#fff!important;color:#000!important}
+.tl-dm-patterns .tl-dm-add svg{width:16px;height:16px}
+.tl-app #rack>.panel-heading .logic-step-field{gap:8px;color:var(--dm-dim)!important;font:500 14px/20px var(--tl-font)!important;margin-left:8px!important}
+.tl-app #rack>.panel-heading :is(#rack-steps,#rack-graph-toggle){height:32px!important;min-height:32px!important;border-radius:8px!important;background:var(--dm-surface)!important;font:500 14px/20px var(--tl-font)!important}
+.tl-app #rack>.panel-heading #rack-graph-toggle[aria-pressed=true]{background:#fff!important;color:#000!important}
+.tl-app #rack>.panel-heading .panel-actions{margin-left:auto!important;display:flex;gap:4px}.tl-app #rack .tl-dm-more svg{width:16px;height:16px}
+/* The label column and the steps line up with the ruler. */
+.tl-app #rack .tl-dm-ruler{display:grid;grid-template-columns:repeat(4,1fr);flex:0 0 30px;height:30px;padding:0 12px 0 232px;align-items:center;background:#101214;color:var(--dm-dim);font:400 12px/16px var(--tl-font)}
+.tl-app #rack .tl-dm-ruler span{padding-left:2px}.tl-app #rack .tl-dm-ruler span:first-child{color:var(--dm-accent);font-weight:500}
+.tl-app #rack #rack-channels{background:#101214!important;padding:0 12px 8px!important;display:block!important}
+.tl-app #rack .rack-channel{height:24px!important;min-height:24px!important;margin:0 0 2px!important;padding:0!important;gap:0!important;border-radius:0;background:none!important;box-shadow:none!important}
+.tl-app #rack .rack-channel>.channel-name{flex:0 0 160px!important;width:160px!important;max-width:160px!important;height:24px!important;min-height:24px!important;padding:0 8px 0 10px!important;border-left:2px solid transparent!important;border-radius:2px!important;background:var(--dm-surface)!important;color:#fff!important;font:500 12px/16px var(--tl-font)!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl-app #rack .rack-channel>.channel-name::before{content:none!important}
+.tl-app #rack .rack-channel:is(.selected,:hover)>.channel-name{border-left-color:var(--dm-accent)!important;background:color-mix(in srgb,var(--dm-accent) 20%,transparent)!important;color:color-mix(in srgb,var(--dm-accent) 70%,#fff)!important}
+.tl-app #rack .rack-channel>:is(.channel-enable,.step-solo){flex:0 0 24px!important;width:24px!important;min-width:24px!important;max-width:24px!important;height:24px!important;min-height:24px!important;margin:0 0 0 2px!important;border:0!important;border-radius:2px!important;background:var(--dm-surface)!important;color:var(--dm-dim)!important;font:500 11px/1 var(--tl-font)!important}
+.tl-app #rack .rack-channel>.step-solo{margin-right:8px!important}
+.tl-app #rack .rack-channel>:is(.channel-enable,.step-solo):hover{background:var(--dm-surface-2)!important;color:#fff!important}
+.tl-app #rack .rack-channel>.channel-enable.off{background:#ff3b4e!important;color:#fff!important}
+.tl-app #rack .rack-channel>.step-solo.on{background:#f5c518!important;color:#000!important}
+.tl-app #rack .rack-channel .steps{height:24px!important;gap:0 2px!important;column-gap:2px!important}
+.tl-app #rack .rack-channel .step,.tl-app #rack .rack-channel .step:nth-child(n){position:relative;height:24px!important;min-height:24px!important;margin:0!important;border:0!important;border-radius:2px!important;background:var(--dm-surface)!important;box-shadow:none!important;opacity:1;overflow:hidden}
+.tl-app #rack .rack-channel .step:is(:nth-child(8n+5),:nth-child(8n+6),:nth-child(8n+7),:nth-child(8n+8)){background:rgba(194,215,242,.04)!important}
+.tl-app #rack .rack-channel .step:hover:not(:disabled){background:rgba(194,215,242,.2)!important}
+.tl-app #rack .rack-channel .step.on::before{content:"";position:absolute;inset:0;border-radius:2px;background:var(--dm-accent);opacity:var(--level,.85);box-shadow:none}
+.tl-app #rack .rack-channel .step.on{box-shadow:inset 0 0 0 1px var(--dm-accent)!important}
+.tl-app #rack .rack-channel .step.current::after{content:""!important;position:absolute!important;inset:0!important;width:auto!important;height:auto!important;background:#fff!important;opacity:.22;border-radius:2px}
+.tl-app #rack .rack-channel .note-preview{height:24px!important;border:0!important;border-radius:2px;background:color-mix(in srgb,var(--dm-accent) 20%,transparent)!important;color:var(--dm-accent)}
+.tl-app #rack .rack-channel .note-preview svg{height:20px!important}
+.tl-app #rack .rack-missing{opacity:1!important}.tl-app #rack .rack-missing .steps{opacity:.45}.tl-app #rack .rack-missing>.channel-name{color:var(--dm-dim)!important}
+.tl-app #rack .rack-missing .rack-use-score:not(.rack-use-settings){height:24px!important;min-height:24px!important;border:0!important;border-radius:2px!important;background:rgba(194,215,242,.04)!important;color:var(--dm-dim)!important;font:400 12px/16px var(--tl-font)!important}
+.tl-app #rack .rack-missing .rack-use-score:not(.rack-use-settings):hover{background:var(--dm-surface-2)!important;color:#fff!important}
+.tl-app #rack .logic-step-add-row{background:#101214!important;padding:0 12px 8px!important}
+.tl-app #rack .logic-step-add-row button{height:32px!important;min-height:32px!important;padding:0 12px!important;border-radius:16px!important;background:var(--dm-surface)!important;color:#fff!important;font:500 13px/20px var(--tl-font)!important}
+.tl-app #rack .logic-step-add-row button:hover{background:var(--dm-surface-2)!important}
+@media (max-width:900px){.tl-app #rack .rack-channel>.channel-name{flex-basis:96px!important;width:96px!important}.tl-app #rack .tl-dm-ruler{padding-left:168px}}

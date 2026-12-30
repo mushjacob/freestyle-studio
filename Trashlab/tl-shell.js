@@ -20,6 +20,7 @@ export const TL_ICONS=Object.freeze({
  window:svg('<rect x="3.500" y="5" width="17" height="14" rx="2"/><path d="M3.500 9.500h17"/>'),
  freestyle:svg('<path d="M7 18.500a4.500 4.500 0 0 1-.6-8.960A6 6 0 0 1 18 10.600a4 4 0 0 1-.5 7.900z"/>'),
  help:svg('<circle cx="12" cy="12" r="9"/><path d="M9.500 9.500a2.600 2.600 0 1 1 3.700 2.400c-.8.400-1.200 1-1.200 1.900"/><path d="M12 17h.01" stroke-width="2.400"/>'),
+ plus:svg('<path d="M12 5v14M5 12h14"/>'),
  kebab:svg('<circle cx="12" cy="5.500" r="1.500" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.500" fill="currentColor" stroke="none"/><circle cx="12" cy="18.500" r="1.500" fill="currentColor" stroke="none"/>'),
  chevron:svg('<path d="m7 10 5 5 5-5"/>'),
  close:svg('<path d="M6 6l12 12M18 6 6 18"/>'),
@@ -162,11 +163,13 @@ export function installTrashlabShell(api){
  const editorOpen=()=>doc.body.classList.contains('editors-open');
  const soundsOpen=()=>!!(shell?.state?.panes?.loops||shell?.state?.panes?.browser);
  function paintDrawers(){
-  for(const [selector,open]of [['#tl-fx',fxOpen()],['#tl-editor',editorOpen()],['#tl-sounds',soundsOpen()]]){const button=$(selector);if(!button)continue;if(button.getAttribute('aria-pressed')!==String(open))button.setAttribute('aria-pressed',String(open));setClass(button,'on',open);}
-  setClass(doc.body,'tl-fx-open',fxOpen());setClass(doc.body,'tl-sounds-open',soundsOpen());
+  const keys=$('#tl-keys');if(keys){const none=!api.instrument?.available?.();if(keys.hidden!==none)keys.hidden=none;}const editorLabel=$('#tl-editor>span'),name=api.editorName?.()||'Editor';if(editorLabel&&editorLabel.textContent!==name)editorLabel.textContent=name;
+  for(const [selector,open]of [['#tl-keys',!!api.instrument?.open?.()],['#tl-fx',fxOpen()],['#tl-editor',editorOpen()],['#tl-sounds',soundsOpen()]]){const button=$(selector);if(!button)continue;if(button.getAttribute('aria-pressed')!==String(open))button.setAttribute('aria-pressed',String(open));setClass(button,'on',open);}
+  setClass(doc.body,'tl-fx-open',fxOpen());setClass(doc.body,'tl-sounds-open',soundsOpen());paintTyping();
  }
  function toggleFx(force){const next=typeof force==='boolean'?force:!fxOpen();if(next&&editorOpen())closeEditor();api.toggleMixer(next);paintDrawers();return next;}
  function trackEffects(row){if(Number.isInteger(row))shell?.selectTrack(row);return toggleFx(true);}
+ on($('#tl-keys'),'click',safe(()=>{api.instrument?.toggle?.();paintDrawers();}));
  // The button is the selected track's chain (the first track when none is chosen yet); Mastering opens the Master's.
  on($('#tl-fx'),'click',safe(()=>{if(fxOpen())return toggleFx(false);const lanes=api.getProject?.()?.cloud?.timelineLaneIds||[],chosen=shell?.state?.selectedTrack,row=Number.isInteger(chosen)&&lanes[chosen]?chosen:lanes.findIndex(Boolean);return row>=0?trackEffects(row):toggleFx(true);}));
  // Editor: the MIDI editor for an instrument track, the Drum Machine for a step pattern, the audio editor for the rest.
@@ -227,8 +230,8 @@ export function installTrashlabShell(api){
  // The fork's own "New Tracks…" entry points (menu, ⌥⌘N, double-click below the tracks) open these cards too.
 
  // ── Musical Typing button, metronome options, Automation and Track view buttons
+ function paintTyping(){const typing=$('#musical-typing'),midiButton=$('#tl-midi');if(!midiButton)return;const open=!!api.instrument?.typing?.()||!!typing&&!typing.classList.contains('hidden');midiButton.setAttribute('aria-pressed',String(open));midiButton.classList.toggle('on',open);}
  const typing=$('#musical-typing'),midiButton=$('#tl-midi');
- const paintTyping=()=>{if(!midiButton)return;const open=!!typing&&!typing.classList.contains('hidden');midiButton.setAttribute('aria-pressed',String(open));midiButton.classList.toggle('on',open);};
  on(midiButton,'click',safe(()=>{toggleMusicalTyping();paintTyping();}));
  observe(typing,{attributes:true,attributeFilter:['class']},paintTyping);paintTyping();
  const metronome=$('#metronome'),metroMenu=$('#tl-metro-menu');
@@ -262,7 +265,7 @@ export function installTrashlabShell(api){
    fill(volumeInput);
    if(label.querySelector('.tl-track-menu'))continue;
    label.insertAdjacentHTML('beforeend',`<button type="button" class="tl-track-menu" title="Track options" aria-label="Track options" aria-haspopup="menu">${TL_ICONS.kebab}</button><button type="button" class="tl-track-expand" title="Expand tracks" aria-label="Expand tracks" aria-pressed="${state.expanded}">${TL_ICONS.chevron}</button><button type="button" class="tl-track-fx" title="Effects for this track">+ Fx</button><span class="tl-pan-l" aria-hidden="true">L</span><span class="tl-pan-r" aria-hidden="true">R</span>`);
-   const icon=label.querySelector('.logic-track-icon'),kind=label.dataset.trackKind;if(icon)icon.innerHTML=TL_ICONS[kind==='audio'?'mic':kind==='pattern'?'drums':'keys'];
+   const icon=label.querySelector('.logic-track-icon'),kind=label.dataset.trackKind;if(icon)icon.innerHTML=TL_ICONS[kind==='audio'||kind==='vocal'?'mic':kind==='pattern'?'drums':'keys'];
    const stop=element=>{for(const type of ['pointerdown','dblclick'])element.addEventListener(type,event=>event.stopPropagation());};
    const menu=label.querySelector('.tl-track-menu'),expand=label.querySelector('.tl-track-expand'),fx=label.querySelector('.tl-track-fx');
    for(const element of [menu,expand,fx])stop(element);
@@ -295,7 +298,7 @@ export function installTrashlabShell(api){
 
  // ── Hooks: run after the fork's own track / mixer decoration
  const wrapped={};
- for(const name of ['afterTracks','mixer']){const inherited=logicShellHooks[name];wrapped[name]=inherited;logicShellHooks[name]=(...args)=>{let result;try{result=inherited?.(...args);}finally{try{decorateTracks();paintVolume();paintSave();paintDrawers();paintAutomation();}catch{}}return result;};}
+ for(const name of ['afterTracks','mixer']){const inherited=logicShellHooks[name];wrapped[name]=inherited;logicShellHooks[name]=(...args)=>{let result;try{result=inherited?.(...args);}finally{try{api.instrument?.follow?.();decorateTracks();paintVolume();paintSave();paintDrawers();paintAutomation();}catch{}}return result;};}
  disposers.push(()=>{for(const name of Object.keys(wrapped))if(wrapped[name])logicShellHooks[name]=wrapped[name];});
  const timer=win.setInterval(()=>{paintVolume();paintSave();},1000);disposers.push(()=>win.clearInterval(timer));
  // The Inspector and the Library belong to the forked layout; this shell has neither.
@@ -305,5 +308,5 @@ export function installTrashlabShell(api){
  try{const view=api.view();if(viewport?.clientWidth>0&&view&&Math.abs(view.scale-30)<.01)api.applyView({...view,scale:76.75});}catch{}
  paintTime();paintSignature();paintKey();paintVolume();paintSave();paintDrawers();decorateTracks();
  doc.body.classList.add('tl-ready');
- return{state,openAppMenu,openAddTrack,toggleFx,trackEffects,openNotes,closeNotes,decorateTracks,paintTime,paintSave,paintVolume,destroy(){for(const dispose of disposers.splice(0))try{dispose();}catch{}closeNotes();}};
+ return{state,openAppMenu,openAddTrack,paintDrawers,paintTyping,toggleFx,trackEffects,openNotes,closeNotes,decorateTracks,paintTime,paintSave,paintVolume,destroy(){for(const dispose of disposers.splice(0))try{dispose();}catch{}closeNotes();}};
 }

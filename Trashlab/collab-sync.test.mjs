@@ -35,6 +35,13 @@ await test('without a session the shown view reads every 2.5 s; a hidden one doe
  await f.fire(POLL_MS);await f.fire(POLL_MS);assert.equal(f.refreshes,2);
  f.active=false;await f.fire(POLL_MS);assert.equal(f.refreshes,2);f.active=true;await f.fire(POLL_MS);assert.equal(f.refreshes,3);
 });
+await test('with a way to ask for the revision, the project is read again only when it changed, and now and then in any case',async()=>{
+ const f=fixture();let mark='a',clock=0,asked=0;f.sync.mark=async()=>{asked++;return mark;};f.sync.now=()=>clock;f.engine.projectId='p';
+ f.sync.status({status:'error',errorCode:'too_many_sessions'});const tick=async()=>{clock+=POLL_MS;await f.fire(POLL_MS);};
+ await tick();assert.equal(f.refreshes,1,'edits from before the drop');await tick();await tick();assert.equal(f.refreshes,1);assert.equal(asked,3);
+ mark='b';await tick();assert.equal(f.refreshes,2);await tick();assert.equal(f.refreshes,2);
+ for(let n=0;n<5;n++)await tick();assert.equal(f.refreshes,3,'a full read about every 15 s');
+});
 await test('a changed context track loses the session too; closing on purpose does not',async()=>{
  const f=fixture();f.sync.status({status:'closed',errorCode:'interactive_closed'});f.sync.status({status:'closed',errorCode:'interactive_superseded'});assert.equal(f.timers.size,0);
  f.sync.status({status:'closed',errorCode:'interactive_scope_changed'});await f.fire(500);assert.equal(f.connects,1);

@@ -266,7 +266,7 @@ export function openLogicPluginMenu(document,{anchor,rect:anchorRect=null,entrie
  let rows=null,closed=false,openCategory=null;
  const close=()=>{if(closed)return;closed=true;menu.remove();document.removeEventListener('pointerdown',outside,true);document.removeEventListener('keydown',keys,true);try{onClose?.();}catch{}};
  const pick=entry=>{if(entry.disabled)return;close();onPick?.(entry);};
- const item=(entry,label=entry.name)=>{const button=document.createElement('button');button.type='button';button.className='logic-plugin-menu-item';button.setAttribute('role','menuitem');button.textContent=label;button.dataset.pluginId=entry.id;button.disabled=!!entry.disabled;if(entry.title)button.title=entry.title;button.onclick=event=>{event.stopPropagation();pick(entry);};return button;};
+ const item=(entry,label=entry.name)=>{const button=document.createElement('button');button.type='button';button.className='logic-plugin-menu-item';button.setAttribute('role','menuitem');button.textContent=label;if(entry.art)button.insertAdjacentHTML('afterbegin',entry.art);button.dataset.pluginId=entry.id;button.disabled=!!entry.disabled;if(entry.title)button.title=entry.title;button.onclick=event=>{event.stopPropagation();pick(entry);};return button;};
  const paint=()=>{
   list.replaceChildren();
   if(!rows){const note=document.createElement('p');note.className='logic-plugin-menu-note';note.textContent='Loading plug-ins…';list.append(note);return;}
