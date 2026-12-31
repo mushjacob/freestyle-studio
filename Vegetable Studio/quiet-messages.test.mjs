@@ -13,3 +13,7 @@ test('a failure, a refusal and a question are always shown',()=>{
   'HTTP 500','Something unexpected','The microphone is not available.','Freestyle has not confirmed the new channel score. Reload before adding it again.','Undo: Move clip was not applied','3 clip(s) crossing the range end could not be trimmed and were left in place.','1 audio file saved at the drop position; live loading is unconfirmed for 1. Inspect the saved clips before importing again.',''])
   assert.equal(isConfirmation(text),false,text);
 });
+test('what did not happen is no confirmation, whatever word it ends with',()=>{
+ for(const text of ['Nothing was recorded.','The take ended early, nothing was recorded','Another project was opened before the sound was placed.','The project was closed before the notes were saved.'])assert.equal(isConfirmation(text),false,text);
+ assert.equal(isConfirmation('Nothing to undo'),true);
+});

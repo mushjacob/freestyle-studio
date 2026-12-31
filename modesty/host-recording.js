@@ -20,12 +20,39 @@ export function keepKeyboard(view=globalThis){
 export const TAKE_LANDS_MS=120000;
 const cancelled=()=>Object.assign(new Error('Recording was cancelled.'),{name:'AbortError'});
 
+const number=value=>typeof value==='number'&&Number.isFinite(value)?value:null;
+const gap=(a,b)=>number(a)===null||number(b)===null?0:Math.abs(a-b);
+/** Which saved clip belongs to which take. Freestyle names the clip when Stop returns or, when saving takes longer, later
+ * ("recording-take"); a clip that is new on the take's track, at its start, can be it as well. A clip belongs to one take only. */
+export class TakeClips{
+ constructor(){this.entries=[];}
+ /** A take was stopped, its clip is still to come. `known`: the clips that were there before it; `heardSec`: how long it ran. */
+ add(take,{known=new Set(),heardSec=null,projectId=null}={}){const entry={take,known,heardSec,projectId,landed:false};this.entries.push(entry);return entry;}
+ drop(entry){this.entries=this.entries.filter(item=>item!==entry);}
+ /** Freestyle answered this take's Stop with its clip: that counts more than what was taken for another one's. */
+ name(entry,id){for(const {take,landed} of this.entries)if(take!==entry.take&&!landed&&String(take.clipId)===String(id))Object.assign(take,{clipId:null,saving:true});entry.take.clipId=id;}
+ /** The take `clip` belongs to: the one that has it, else the waiting one it fits best (the oldest of equals), or null.
+  * `named`: Freestyle says that it is the clip of a take. */
+ give({id,laneId=null,startSec=null,durationSec=null},named=false){
+  const owner=this.entries.find(({take})=>take.clipId!=null&&String(take.clipId)===String(id));if(owner)return owner;
+  const open=this.entries.filter(({take,known})=>take.clipId==null&&!known.has(String(id))&&(named&&(!take.laneId||!laneId)||String(take.laneId)===String(laneId)));
+  let fit=open.filter(({take})=>gap(take.startSec,startSec)<=1);if(!fit.length&&named&&open.length===1)fit=open;
+  const best=fit.sort((a,b)=>gap(a.heardSec,durationSec)-gap(b.heardSec,durationSec))[0]||null;if(!best)return null;
+  best.take.clipId=id;if(named)Object.assign(best.take,{startSec:number(startSec)??best.take.startSec,durationSec:number(durationSec)??best.take.durationSec,saving:false});return best;
+ }
+}
 export class HostRecorder extends EventTarget{
  constructor(recording,{on,mode='freestyle'}={}){
-  super();Object.assign(this,{api:recording,mode,state:'idle',generation:0,target:null,attempt:null,input:{deviceId:''},studio:null});
-  on?.('recording',detail=>this.follow(detail));on?.('recording-take',take=>{if(take)this.finished=take;});
+  super();Object.assign(this,{api:recording,mode,state:'idle',generation:0,target:null,attempt:null,input:{deviceId:''},studio:null,clips:new TakeClips(),early:null});
+  on?.('recording',detail=>this.follow(detail));on?.('recording-take',take=>this.finished(take));
  }
  get recording(){return this.state==='recording';}
+ /** Freestyle saved a take: this one's, or an earlier one that took longer. */
+ finished(take){
+  if(take?.trackId==null)return;const clip={id:take.trackId,laneId:take.laneId,startSec:take.startSec,durationSec:take.durationSec};
+  // A take that Freestyle ended itself can be saved before this view asks for its end.
+  if(!this.clips.give(clip,true)&&this.ended)this.early=clip;
+ }
  set(state,detail={}){this.state=state;this.dispatchEvent(new CustomEvent('state',{detail:{state,takeId:this.target?.takeId,laneId:this.target?.laneId,...detail}}));}
  setInput(input={}){this.input={...this.input,...input};}
  // Freestyle's own recorder state: its count-in, and a take it ended itself.
@@ -34,10 +61,10 @@ export class HostRecorder extends EventTarget{
   if(this.state==='connecting'){
    if(detail.laneId&&detail.laneId!==this.target.laneId){this.target.laneId=detail.laneId;this.dispatchEvent(new CustomEvent('lane',{detail:{laneId:detail.laneId}}));}
    if(detail.countInAtMs&&detail.countInAtMs!==this.countInAt){this.countInAt=detail.countInAtMs;this.dispatchEvent(new CustomEvent('state',{detail:{state:'counting-in',countInBeats:detail.countInBeats}}));}
-  }else if(this.state==='recording'&&detail.phase!=='recording')this.dispatchEvent(new CustomEvent('host-ended'));
+  }else if(this.state==='recording'&&detail.phase!=='recording'&&(this.ended=true))this.dispatchEvent(new CustomEvent('host-ended'));
  }
  async start({laneId,startSec,countInBeats}={}){
-  this.finished=null;const keyboard=keepKeyboard();
+  this.early=null;this.ended=false;const keyboard=keepKeyboard();
   const generation=++this.generation,takeId=`host-${Date.now()}-${generation}`;this.target={takeId,laneId:laneId||null,startSec};this.countInAt=0;
   // The host call stays inside the click: the microphone needs it.
   const starting=this.api.start({source:this.input.mode==='instrument'?'guitar':'microphone',laneId,startSec,countInBeats,micDeviceId:this.input.deviceId||''});this.set('connecting');
@@ -45,19 +72,23 @@ export class HostRecorder extends EventTarget{
    const live=await starting;if(generation!==this.generation)throw cancelled();
    Object.assign(this.target,{laneId:live.laneId||laneId||null,startSec:live.startSec,countIn:live.countInBeats?{beats:live.countInBeats}:null});
    this.dispatchEvent(new CustomEvent('timing',{detail:{phase:'start',takeId,songStartSec:live.startSec}}));
-   this.set('recording');return{...this.target,mode:this.mode};
+   this.recordingAt=Date.now();this.set('recording');return{...this.target,mode:this.mode};
   }catch(error){if(generation===this.generation){this.target=null;this.set(error?.name==='AbortError'?'idle':'error',{message:error?.message});}throw error;}
   finally{setTimeout(keyboard,500);}
  }
  async cancel(){this.generation++;this.target=null;const done=this.api.stop();this.set('idle');await done;}
- async stop(){
+ /** `known`, `projectId`: the clips that were in the project before the take, and that project. */
+ async stop({known,projectId}={}){
   const target=this.target;if(!target)throw new Error('No take is being recorded.');
-  const keyboard=keepKeyboard();this.set('stopping');
+  const keyboard=keepKeyboard(),take={...target,clipId:null,durationSec:undefined,projectId:null,mode:this.mode,saving:true};
+  const entry=this.last=this.clips.add(take,{known,projectId,heardSec:(Date.now()-this.recordingAt)/1000});if(this.early){this.clips.give(this.early,true);this.early=null;}
+  this.set('stopping');
   try{
-   const saved=await this.api.stop(),done=saved?.status==='saved';
-   const take={...target,clipId:done?saved.trackId:null,laneId:saved?.laneId||target.laneId,startSec:done?saved.startSec:target.startSec,durationSec:saved?.durationSec,projectId:saved?.projectId||null,mode:this.mode,saving:!done};
+   const saved=await this.api.stop();
+   Object.assign(take,{laneId:saved?.laneId||take.laneId,durationSec:saved?.durationSec??take.durationSec,projectId:saved?.projectId||null});
+   if(saved?.status==='saved'){this.clips.name(entry,saved.trackId);Object.assign(take,{startSec:saved.startSec,saving:false});}
    this.target=null;this.set('stopped',{clipId:take.clipId,laneId:take.laneId});return take;
-  }catch(error){this.target=null;this.set('error',{message:error?.message});throw error;}
+  }catch(error){this.clips.drop(entry);this.target=null;this.set('error',{message:error?.message});throw error;}
   finally{setTimeout(keyboard,500);}
  }
  /** How loud the input is, as the height of its waveform 0..1, null before the first audio. The recorder answers an average;
@@ -90,7 +121,7 @@ export function installHostRecording(engine,{host,mode,request=options=>({laneId
   // Over a rolling song the take punches in where the song is.
   const startSec=rolling?undefined:Number.isFinite(wanted.startSec)?wanted.startSec:seconds();
   const context={known:new Set((engine.session.rawProject?.clips||[]).map(clip=>String(clip.id))),projectId:engine.projectId,contextTrackId:engine.session.trackId,state:'starting',laneId:wanted.laneId||null,bpm:Number(engine.project?.bpm)||120,songStartSec:startSec??seconds()};
-  engine.recordingContext=context;
+  engine.recordingContext=context;recorder.clips.entries=recorder.clips.entries.filter(entry=>entry.projectId===engine.projectId);
   try{
    const live=await recorder.start({laneId:wanted.laneId,startSec,countInBeats:rolling?0:wanted.countInBeats||0});
    if(engine.recordingContext!==context)throw cancelled();
@@ -111,16 +142,14 @@ export function installHostRecording(engine,{host,mode,request=options=>({laneId
  engine.markNoteTake=()=>{engine.noteTaking=true;};
  engine.finishNoteTake=()=>{if(engine.noteTaking){engine.noteTaking=false;api.endNotes?.();}};
  const clips=()=>engine.session.rawProject?.clips||[],clipOf=id=>id==null?null:clips().find(clip=>String(clip.id)===String(id))||null;
- /** The take's clip in this view's project. Freestyle may still be saving when Stop returns: it names the clip later
-  * ("recording-take"), and a clip on the take's track that was not there before it is the take as well. The project is read
-  * until the clip is in it: at once, then less and less often. */
- const land=async(take,context,current)=>{
-  const until=Date.now()+TAKE_LANDS_MS;let wait=250;
+ /** The take's clip in this view's project (`TakeClips`). Freestyle may still be saving when Stop returns: the project is read until
+  * the clip is in it: at once, then less and less often. */
+ const land=async(entry,current)=>{
+  const {take}=entry,until=Date.now()+TAKE_LANDS_MS;let wait=250;
   for(;;){
    await engine.session.refresh().catch(()=>{});if(!current())return null;
-   const done=recorder.finished;if(!take.clipId&&done?.trackId&&(!take.laneId||!done.laneId||done.laneId===take.laneId))Object.assign(take,{clipId:done.trackId,startSec:done.startSec??take.startSec,durationSec:done.durationSec??take.durationSec,saving:false});
-   const clip=clipOf(take.clipId)||(take.clipId?null:clips().find(item=>!context.known.has(String(item.id))&&String(item.laneId??item.lane_id??'')===String(take.laneId)))||null;
-   if(clip){if(!take.clipId)take.clipId=clip.id;return clip;}
+   for(const clip of clips()){if(take.clipId!=null)break;if(!entry.known.has(String(clip.id)))recorder.clips.give({id:clip.id,laneId:clip.laneId??clip.lane_id??null,startSec:number(clip.startMs)===null?null:clip.startMs/1000,durationSec:clip.durationSec});}
+   const clip=clipOf(take.clipId);if(clip){entry.landed=true;return clip;}
    if(Date.now()>until)return null;await new Promise(next=>setTimeout(next,wait));wait=Math.min(3000,wait*1.4);
   }
  };
@@ -139,12 +168,12 @@ export function installHostRecording(engine,{host,mode,request=options=>({laneId
   context.state='stopping';
   return landing=context.stopPromise=(async()=>{
    try{
-    const take=await recorder.stop(),current=()=>engine.projectId===context.projectId;
+    const take=await recorder.stop({known:context.known,projectId:context.projectId}),entry=recorder.last,current=()=>engine.projectId===context.projectId;
     engine.lastTake={...take,persisted:true};
     // Freestyle has the take: the next one can start while this view reads it back.
     if(engine.recordingContext===context)engine.recordingContext=null;
     if(take.clipId)try{engine.onTakePlaced?.({...take,saved:true,projectId:context.projectId});}catch{}
-    const clip=current()?await land(take,context,current):null;
+    const clip=current()?await land(entry,current):null;
     return{persisted:true,savePending:take.saving,saving:take.saving,native:true,finalized:take.clipId?{clipId:take.clipId}:null,take,clipId:take.clipId,laneId:take.laneId,canonicalClip:clip,projectId:context.projectId,currentProject:current()};
    }finally{if(engine.recordingContext===context)engine.recordingContext=null;}
   })();

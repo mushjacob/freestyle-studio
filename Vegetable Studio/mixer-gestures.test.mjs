@@ -30,3 +30,11 @@ test('a step that keeps its place enters the Undo list where it was made',()=>{
  history.recordExternalStep(step('a'));const first=history.mark(),second=history.mark();history.recordExternalStep(step('later'));
  history.recordExternalStep({...step('effect 1'),place:first});history.recordExternalStep({...step('effect 2'),place:second});assert.deepEqual(kinds(),['a','effect 1','effect 2','later']);assert.equal(history.index,4);
 });
+test('0.5, then 0.7, and 0.7 is refused: neither is an Undo step, the saved value shows, and Undo of either knows it',async()=>{
+ const engine={projectId:'p',ready:true,update(){}},held=new HeldEdits({engine,blocked:()=>false,rebase:local=>local});held.show({id:'p',n:0});const shown=new Map(),steps=[];
+ const mixer=createMixerGestures({act:(run,options)=>held.act(run,options),keyOf:change=>change.control,show:changes=>{for(const change of changes)shown.set(change.control,change.value);},clear:changes=>{for(const change of changes)shown.delete(change.control);}});
+ const set=(value,save)=>mixer.save([{control:'gain',value}],[{control:'gain',value:1}],({replaced,later})=>{const saving=replaced?later:save();saving.then(()=>steps.push(value),()=>{});return replaced?null:saving;});
+ let free;const first=held.act(()=>new Promise(done=>{free=done;}));set(.5);const last=set(.7,async()=>{throw new Error('refused');}),one=held.undo(),two=held.undo();await tick();free();await first;await assert.rejects(last,/refused/);await tick();
+ assert.deepEqual(steps,[]);assert.deepEqual([one.refused(),two.refused()],[true,true]);one();two();assert.equal(shown.size,0);
+ set(.5);set(.6);await set(.7,async()=>{});await tick();await tick();assert.deepEqual([...steps].sort(),[.5,.6,.7],'saved: each of the three can be undone');
+});

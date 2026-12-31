@@ -66,3 +66,8 @@ test('opening a sample window connects and loads the sample silently, once',asyn
  assert.equal(await audition.prime(channel),true);assert.deepEqual(calls,['connect']);assert.equal(sent.length,1);assert.equal(sent[0].gain,0);assert.equal(sent[0].audio_file_id,'kick');
  assert.equal(await audition.prime(channel),true);assert.equal(sent.length,1);assert.equal(await audition.prime({cloudRaw:{}}),false);
 });
+test('the play cursor starts when the sample is heard, also when the engine figure has been counting while nothing played',async()=>{
+ const {readFileSync}=await import('node:fs'),text=readFileSync(new URL('./app.js',import.meta.url),'utf8'),start=text.indexOf('heardLag:()=>'),source=text.slice(start+'heardLag:'.length,text.indexOf(',hint:text',start));assert.ok(start>0);
+ const {CloudEngine}=await import('./cloud-engine.js'),lag=(producerLagSec,before)=>{const engine={heardLagSec:before,session:{producerLagSec,positionAt:()=>({})},monitor:{stats:{receiverLagSec:null,playoutLagSec:null}},displayClockAt:at=>at,positionAt(...all){try{return CloudEngine.prototype.positionAt.apply(this,all);}catch{return{};}}};return new Function('engine','return('+source+')()')(engine);};
+ assert.equal(lag(8.2),.18);assert.equal(lag(8.2,.25),.25,'the last delay that was measured while playing');assert.ok(Math.abs(lag(.1)-.16)<1e-9);assert.equal(lag(null),.18);
+});

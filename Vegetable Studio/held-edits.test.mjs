@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {HeldEdits,editKind} from './held-edits.js';
+import {HeldEdits,editKind,movedElsewhere} from './held-edits.js';
 import {rebaseLocalEdits} from './cloud-edit-rebase.js';
 import {CloudEngine} from './cloud-engine.js';
 
@@ -63,7 +63,7 @@ test('a refused save keeps the edits made after it',async()=>{
 });
 
 test('all mixer views share the same modules',()=>{
- for(const file of ['held-edits.js','quiet-messages.js','effect-edits.js','action-previews.js']){
+ for(const file of ['held-edits.js','quiet-messages.js','effect-edits.js','action-previews.js','mixer-gestures.js','repeat-writes.js','leave-guard.js','slow-takes.js','host-recording.js']){
   const own=readFileSync(new URL('./'+file,import.meta.url),'utf8');
   for(const view of ['Trashlab','Illogic Amateur','Illogic Amateur Classic','Street Band','Disabelton'])assert.equal(readFileSync(new URL(`../${encodeURIComponent(view)}/${file}`,import.meta.url),'utf8'),own,view+' '+file);
  }
@@ -118,4 +118,48 @@ test('edits put onto a newer project keep its order, a new row keeps its place, 
  const rows=(...ids)=>ids.map(id=>({id,volume:1})),ids=p=>p.channels.map(c=>c.id).join(''),base=project([],{channels:rows('a','b','c')}),saved=project([],{channels:rows('c','a','b','d')});
  const local=clone(base);local.channels[0].volume=.5;local.channels.splice(1,0,{id:'n',volume:1});const merged=rebaseLocalEdits(local,base,saved,{});assert.equal(ids(merged),'canbd');assert.equal(merged.channels[1].volume,.5);
  const moved=clone(base);moved.channels.reverse();assert.equal(ids(rebaseLocalEdits(moved,base,saved,{})),'cbad');
+});
+
+/** Review of PR 58 */
+test('Undo of an edit that Freestyle then refuses knows it: there is nothing to undo, for an edit in the engine as for one that waited',async()=>{
+ const batches=[{refused:true},{refused:false}],r=actionRig();r.engine.pending=clone(r.state.shown);r.engine.pending.clips[0].start=8;r.engine.pendingBatch=batches[0];r.engine.sending=clone(r.state.shown);r.engine.sending.clips[0].start=4;r.engine.sendingBatch=batches[1];
+ r.repaint();assert.equal(r.starts()[0][1],8);const first=r.held.undo();assert.equal(r.starts()[0][1],4);const second=r.held.undo();assert.equal(r.starts()[0][1],0,'the press after it shows its step at once as well');assert.equal(r.held.undo(),null);
+ assert.equal(first.refused(),true);assert.equal(second.refused(),false);
+ const t=actionRig(),act=t.held.act(async()=>{throw new Error('refused');},{change:model=>{model.clips[0].start=8;return true;}}),end=t.held.undo();assert.equal(end.refused(),false);await assert.rejects(act,/refused/);assert.equal(end.refused(),true);end();
+ const u=actionRig();u.state.blocked=true;u.engine.pendingBatch=null;u.edit(p=>{p.clips[0].start=8;});const waited=u.held.undo();const update=u.engine.update;u.engine.update=(...args)=>{update(...args);u.engine.pendingBatch={refused:true};};u.state.blocked=false;while(u.held.layers[0]?.project)await task();assert.equal(waited.refused(),true);
+});
+test('an engine batch is refused or not, and what is queued behind a refused one keeps its own',async()=>{
+ globalThis.document||={body:{classList:{add(){},remove(){},toggle(){}}}};const base=project();let answer;
+ const engine=Object.assign(Object.create(CloudEngine.prototype),{ready:true,projectId:'p',editSeq:0,pending:null,snapshot:clone(base),_interacting:false,scheduleIdleFlush(){},sendRealtimeChanges(){},
+  session:Object.assign(new EventTarget(),{project:clone(base),projectId:'p',lastApplyIdMap:{patterns:{},placements:{}},applyProject:()=>new Promise((done,fail)=>{answer=fail;}),refresh:async()=>{}}),
+  patternHistory:{captureEdit:()=>({}),invalidate(){},blocked:null},drawn:[],accept(saved,shown=saved){this.drawn.push([clone(shown),!!this.pending]);this.localBase=null;},onStatus(){},onEditSettled(){},onEditRejected(){}});
+ const move=clone(base);move.clips[0].start=8;engine.update(move);const first=engine.pendingBatch,done=engine.flush();assert.equal(engine.sendingBatch,first);assert.equal(engine.pendingBatch,null);
+ const later=clone(move);later.clips.push({id:'new',start:12,length:4,track:0});engine.update(later);const second=engine.pendingBatch;assert.notEqual(second,first);
+ answer(Object.assign(new Error('refused'),{status:400,explicitRejection:true}));await done.catch(()=>{});
+ assert.equal(first.refused,true);assert.notEqual(second.refused,true);assert.equal(engine.pendingBatch,second);
+ const [shown,pending]=engine.drawn.at(-1);assert.deepEqual(shown.clips.map(clip=>[clip.id,clip.start]),[['a',0],['new',12]]);assert.equal(pending,true,'the new clip counts as unsaved while it is drawn, or the next edit would add it again');
+});
+test('somebody else moved the clip while a move of it waited: theirs stays and it is said once',()=>{
+ const r=rig();r.engine.snapshot=project();r.state.blocked=true;r.edit(p=>{p.clips[0].start=8;});
+ const theirs=project([{id:'a',name:'Vocal',start:16,length:4,track:0}]);r.engine.snapshot=theirs;r.show(theirs);
+ assert.equal(r.state.shown.clips[0].start,16);assert.equal(r.held.any,false);assert.match(r.state.dropped[0],/Vocal.*somebody else/s);
+ const t=rig();t.engine.snapshot=project();t.state.blocked=true;t.edit(p=>{p.clips[0].start=8;});const longer=project([{id:'a',start:0,length:2,track:0}]);t.engine.snapshot=longer;t.show(longer);
+ assert.deepEqual([t.state.shown.clips[0].start,t.state.shown.clips[0].length],[8,2],'another part of it: both stay');assert.deepEqual(t.state.dropped,[]);
+});
+test('a change of one\'s own that arrives meanwhile is no conflict, nor is a track that only got another number',()=>{
+ const at=(start,track=0,lanes=['x','y'])=>project([{id:'a',start,length:4,track}],{cloud:{projectId:'p',timelineLaneIds:lanes}});
+ assert.equal(movedElsewhere(at(12),at(8),at(0),at(8)),null,'moved to 8, that is being saved, then moved to 12');assert.equal(movedElsewhere(at(12),at(8),at(0),at(8.5)),null);
+ assert.equal(movedElsewhere(at(8),at(0),at(0),at(0,1,['new','x','y'])),null);assert.equal(movedElsewhere(at(0,1),at(0,0),at(0,0),at(0,2,['x','y','z'])).id,'a');assert.equal(movedElsewhere(at(8),at(0),at(0),at(8)),null,'the same place');
+});
+
+test('what was done last is known while Undo takes newer steps back',async()=>{
+ const r=rig(),{held,engine}=r;let go;engine.snapshot=project();engine.update=value=>{engine.pending=clone(value);engine.pendingBatch||={};held.sent(engine.pending);};
+ r.edit(p=>{p.clips[0].start=8;});assert.equal(held.last,1);
+ const running=held.act(()=>new Promise(done=>{go=done;}),{change:p=>{p.bpm=90;}});assert.equal(held.last,2);
+ const place=held.act(async()=>{},{label:'effect',step:false}),effect=held.clock;r.state.blocked=true;assert.equal(held.last,effect);
+ held.act(async()=>{},{change:p=>{p.bpm=80;}});r.edit(p=>{p.clips[0].start=12;});r.state.shown=null;assert.equal(held.last,effect+2);
+ assert.ok(held.undo());assert.ok(held.undo());assert.equal(held.last,effect,'the effect is next');held.undone(effect);
+ assert.ok(held.undo());assert.equal(held.last,1);assert.ok(held.undo(),'the edit that is being sent');assert.equal(held.last,0);
+ held.act(async()=>{},{label:'effect',step:false});assert.equal(held.last,held.clock,'a new edit is the last one again');held.undone();assert.equal(held.last,0,'Redo: not known');
+ void running;void place;void go;
 });

@@ -33,8 +33,19 @@ export class RecordingTakeHistory{
   try{const history=this.history();this.token=(typeof history?.beginRecording==='function'?history.beginRecording(this.controller):history?.beginAudioImport?.(this.controller,{source:'recording'}))??null;if(!this.token)this.reason='Edit history is unavailable.';}catch(error){this.reason=error?.message||'Edit history is busy.';this.token=null;}
   return !!this.token;
  }
- async commit(clipId){
-  if(!this.token)return{undoable:false,reason:this.reason};const token=this.token;this.token=null;
+ /** The take needs longer: the Undo list is free for other edits, the take's step follows with commit(). */
+ release(){if(!this.token||this.late)return false;this.late=this.history()?.releaseExternalCreation?.(this.token)===true;return this.late;}
+ /** After release(): reads nothing itself, other edits can be on their way. `newest()`: the step goes on top of the list. */
+ async commitLate(clipId,{newest=()=>false,limitMs=20000,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
+  const token=this.token,until=Date.now()+limitMs;this.token=null;
+  try{
+   const history=this.history(),there=()=>(this.getProject()?.cloud?.rawProject?.clips||[]).some(clip=>clip?.id===clipId);
+   while(history.busy||history.externalPending||history.reserved?.length||!there()){if(Date.now()>until)throw new Error('The saved take could not enter the Undo list.');await sleep(50);}
+   this.controller.adopt({after:this.getProject(),clipId});history.finishReleasedCreation(token,{newest:newest()===true});return{undoable:true,late:true};
+  }catch(error){return{undoable:false,reason:error?.message||'The recorded region is saved, but its undo step could not be confirmed.'};}
+ }
+ async commit(clipId,options){
+  if(!this.token)return{undoable:false,reason:this.reason};if(this.late)return this.commitLate(clipId,options);const token=this.token;this.token=null;
   try{await this.controller.fresh();this.controller.adopt({after:this.getProject(),clipId});this.history().finishAudioImport(token);return{undoable:true};}
   catch(error){try{this.controller.failImport({attempted:true,committed:true,uncertain:false,error});this.history().failAudioImport(token,error);}catch{}return{undoable:false,reason:error?.message||'The recorded region is saved, but its undo step could not be confirmed.'};}
  }

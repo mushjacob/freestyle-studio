@@ -60,7 +60,7 @@ test('a track chosen while the new one is saved stays chosen',()=>{const t=track
 
 test('an Undo that waited is not applied to a project opened meanwhile',async()=>{
  const applied=[],log=[],scope={projectId:'p1'};let waiting=true,release;
- const queue=new Function('applied','log','scope','wait','waits',`let historyQueue=Promise.resolve(),historyQueueDepth=0,historyQueueEpoch=0,lastHistoryPress=null,lastOperationError=null;const HISTORY_QUEUE_LIMIT=32,duplicateQueueDepth=0,duplicateQueue=Promise.resolve(),engine={patternHistory:null},effectEdits={hideLast:()=>false},document={activeElement:null};
+ const queue=new Function('applied','log','scope','wait','waits',`let historyQueue=Promise.resolve(),historyQueueDepth=0,historyQueueEpoch=0,historyPressCount=0,historyPressNow=0,lastHistoryPress=null,lastOperationError=null;const HISTORY_QUEUE_LIMIT=32,rackEditsQueued=[],duplicateQueueDepth=0,duplicateQueue=Promise.resolve(),engine={patternHistory:null},effectEdits={hideLast:()=>false},historyPresses=[],slowTakes={press:()=>false},document={activeElement:null};
   const tempoAdaptBlocked=()=>false,reserveHistoryPress=()=>null,fileImportScope=()=>scope,clientLog=(name,data)=>log.push(data.event+':'+(data.reason||'')),workspaceBusy=()=>false,historyRouteOwner=()=>null,historyRouteApplied=()=>{},historyStepWaits=waits,waitForMixerSaves=wait,undoStep=()=>applied.push(scope.projectId),redoStep=undoStep,$=()=>null,historyFeedbackBusy=()=>true,paintHistoryFeedback=()=>{};
   ${cut('function queueHistoryStep(','// A Mixer gesture, pattern slice')}
   return queueHistoryStep;`)(applied,log,scope,()=>new Promise(resolve=>{release=()=>{waiting=false;resolve();};}),()=>waiting);

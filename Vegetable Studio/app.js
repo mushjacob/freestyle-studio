@@ -3,6 +3,9 @@ import {HeldEdits,editKind} from './held-edits.js';import {unlinkedInstruments} 
 import {drawIncomingAudio} from './incoming-audio.js';
 import {createMixerGestures} from './mixer-gestures.js';
 import {isConfirmation} from './quiet-messages.js';
+import {askBeforeLeaving} from './leave-guard.js';
+import {createSlowTakes} from './slow-takes.js';
+import {writesRepeating} from './repeat-writes.js';
 import {rebaseLocalEdits} from './cloud-edit-rebase.js';
 import {installHostRecording} from './host-recording.js';
 import {keepClicks} from './keep-clicks.js';
@@ -247,6 +250,7 @@ automationStore.addEventListener('change',()=>paintAutomationClips());
 // A saved (or deleted) plug-in parameter envelope changes what that plug-in shows: an open GUI window redraws from a fresh frame.
 automationStore.addEventListener('change',event=>{const detail=event.detail||{},target=detail.saved?.target??(detail.deleted?automationStore.confirmed?.get?.(detail.key)?.target:null);if((detail.saved||detail.deleted)&&target?.kind==='plugin_parameter'&&target.pluginInstanceId)refreshPluginWindows({projectId:engine.projectId,instanceId:target.pluginInstanceId});});
 const libraryDragDiagnostics=new LibraryDragDiagnostics({document});
+askBeforeLeaving(()=>engine.held?.any||engine.pending||engine.sending||mixerQueue?.busy||effectEdits?.busy||writesRepeating());
 window.addEventListener('beforeunload',()=>libraryDragDiagnostics.destroy(),{once:true});
 const monitorVolumeControl=mountMonitorVolumeControl($('#monitor-volume'),{monitor:engine.monitor,onStatus:message=>{$('#hint').textContent=message;}});
 let sampleEditor=null,timingMap=null,timingDialog=null,regionEffects=null,tempoLane=null,timingGridFetch=null;
@@ -365,9 +369,12 @@ const channel=()=>project.channels.find(c=>c.id===selectedChannel)||project.chan
 // Hardware MIDI input (assigned after the typing audition below) and FL's
 // Piano roll "preview notes" helper, which is on by default.
 let midiInput=null,pianoPreviewNotes=true;
-function queueRackControlSync(){if(rackControlSyncTimer!==null)return;rackControlSyncTimer=setTimeout(()=>{rackControlSyncTimer=null;for(const widget of rackControlWidgets)widget.sync();try{syncRackSwing();}catch{}},0);}
-function toast(message){queueRackControlSync();if(isConfirmation(message)){const text=message,hint=$('#hint');if(hint)hint.textContent=text;$('#status-message').textContent=filePickerFeedbackMessage(playClockReadFeedback(message));return;}$('#toast').textContent=message;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),3500);$('#status-message').textContent=filePickerFeedbackMessage(playClockReadFeedback(message));}
-function fail(e){if(e?.name==='AbortError'||e?.cause?.name==='AbortError'||e?.rollbackShown)return;/* a refused save is shown once, by engine.onEditRejected */if(isMixRevisionConflict(e)){e.message=MIX_CONFLICT_NOTICE;noteMixConflict(e);}lastOperationError={message:e.message||String(e),code:e.code||'',status:e.status||'',at:Date.now()};try{clientLog('operation-error',{message:String(lastOperationError.message).slice(0,200),code:lastOperationError.code||null,stack:String(e?.stack||'').split('\n').slice(1,4).join(' | ').slice(0,300)});}catch{}if(historyUiOperation)historyUiOperation.error=lastOperationError.message;if(audioImportFeedback?.active&&sameFileScope(audioImportFeedback.scope))audioImportFeedback.error=lastOperationError.message;const reading=currentPlayClockRead();if(reading)reading.error=lastOperationError.message;console.error(e);toast(lastOperationError.message);}
+/** The project behind the rack was exchanged while only something else was painted: its knobs belong to the old one. They are drawn again, not locked. */
+let rackDrawnFor=null;
+function rackIsBehind(){if(!rackDrawnFor||rackDrawnFor===project)return false;if(!activeRackCancel)renderRack();return rackDrawnFor!==project;}
+function queueRackControlSync(){if(rackControlSyncTimer!==null)return;rackControlSyncTimer=setTimeout(()=>{rackControlSyncTimer=null;if(rackIsBehind())return;for(const widget of rackControlWidgets)widget.sync();try{syncRackSwing();}catch{}},0);}
+function toast(message,{failed=false}={}){queueRackControlSync();if(!failed&&isConfirmation(message)){const text=message,hint=$('#hint');if(hint)hint.textContent=text;$('#status-message').textContent=filePickerFeedbackMessage(playClockReadFeedback(message));return;}$('#toast').textContent=message;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),3500);$('#status-message').textContent=filePickerFeedbackMessage(playClockReadFeedback(message));}
+function fail(e){if(e?.name==='AbortError'||e?.cause?.name==='AbortError'||e?.rollbackShown)return;/* a refused save is shown once, by engine.onEditRejected */if(isMixRevisionConflict(e)){e.message=MIX_CONFLICT_NOTICE;noteMixConflict(e);}lastOperationError={message:e.message||String(e),code:e.code||'',status:e.status||'',at:Date.now()};try{clientLog('operation-error',{message:String(lastOperationError.message).slice(0,200),code:lastOperationError.code||null,stack:String(e?.stack||'').split('\n').slice(1,4).join(' | ').slice(0,300)});}catch{}if(historyUiOperation)historyUiOperation.error=lastOperationError.message;if(audioImportFeedback?.active&&sameFileScope(audioImportFeedback.scope))audioImportFeedback.error=lastOperationError.message;const reading=currentPlayClockRead();if(reading)reading.error=lastOperationError.message;console.error(e);toast(lastOperationError.message,{failed:true});}
 function checkpoint(){}
 function changed(render=true,onAccepted,own=false){
  syncProjectStepPiano(project);audioRangeRevision++;dirty=true;
@@ -644,7 +651,7 @@ function historyJournalRoute(direction){
 // of the presses before it; the guarded saved writes then run in order below.
 let lastHistoryPress=null;
 function reserveHistoryPress(direction){
- const history=engine.patternHistory;if(typeof history?.reserve!=='function')return null;
+ const history=engine.patternHistory;if(typeof history?.reserve!=='function'||slowTakes.any)return null;
  const chained=historyQueueDepth>0;if(chained?!(lastHistoryPress?.token&&lastHistoryPress.epoch===historyQueueEpoch&&(lastHistoryPress.token.consumed||history.reserved.includes(lastHistoryPress.token))):!historyJournalRoute(direction))return null;
  let token=null;try{token=history.reserve(direction);}catch{token=null;}
  if(token){const message=`${direction==='redo'?'Redo':'Undo'}: ${token.label}`;toast(message);$('#hint').textContent=message;}
@@ -654,13 +661,20 @@ function reserveHistoryPress(direction){
 // queued and run strictly in order, each through the complete guarded step
 // below (never concurrently). A step that fails cancels the presses queued
 // behind it, and a project/context change discards them.
-const HISTORY_QUEUE_LIMIT=32;let historyQueue=Promise.resolve(),historyQueueDepth=0,historyQueueEpoch=0;
+const HISTORY_QUEUE_LIMIT=32;let historyQueue=Promise.resolve(),historyQueueDepth=0,historyQueueEpoch=0,historyPressCount=0,historyPressNow=0;let historyPressesDone=0;
+// The presses since the queue was empty. False: an Undo of something Freestyle then refused. It undid nothing, and its Redo has
+// nothing to bring back.
+const historyPresses=[];
+const slowTakes=createSlowTakes({top:()=>[engine.patternHistory?.entries?.[engine.patternHistory.index-1]??null,historyLine.done.length],undo:()=>undo()});
 function queueHistoryStep(direction){
  if(historyQueueDepth>=HISTORY_QUEUE_LIMIT){clientLog('undo-queue',{event:'dropped_limit',direction,depth:historyQueueDepth});paintHistoryFeedback();return Promise.resolve();}
- const effectLast=direction==='undo'&&effectEdits.hideLast(engine.held?.clock??null);
- const waiting=engine.held?.any?engine.held.idle():null,token=waiting?null:reserveHistoryPress(direction),shownAgain=!token&&!effectLast&&direction==='undo'?engine.held?.undo():null,epoch=historyQueueEpoch,scope=JSON.stringify(fileImportScope()),queuedAt=Date.now();lastHistoryPress={token,epoch};historyQueueDepth++;clientLog('undo-queue',{event:'queued',direction,depth:historyQueueDepth,optimistic:!!token,focus:document.activeElement?.tagName||null,inDialog:!!document.activeElement?.closest?.('dialog[open]')});
- const step=()=>{if(epoch!==historyQueueEpoch||!sameFileScope(scope)){clientLog('undo-queue',{event:'cancelled',direction,reason:epoch!==historyQueueEpoch?'earlier_step_failed':'project_changed'});if(token&&engine.patternHistory.reserved?.includes(token))engine.patternHistory.rollbackReserved('cancelled');return;}const before=lastOperationError,started=Date.now(),journal=engine.patternHistory?.snapshot?.();clientLog('undo-queue',{event:'start',direction,waitedMs:started-queuedAt,depth:historyQueueDepth,journal:journal?{hasJournal:journal.hasJournal,canUndo:journal.canUndo,canRedo:journal.canRedo,index:journal.index,entries:journal.entryCount,undoKind:journal.undoKind,redoKind:journal.redoKind,blocked:journal.blocked}:null,workspaceBusy:workspaceBusy()});let owner=null;const run=()=>{if(!sameFileScope(scope)){/* another project was opened during the wait */clientLog('undo-queue',{event:'cancelled',direction,reason:'project_changed'});return;}owner=historyRouteOwner(direction);return direction==='redo'?redoStep(owner):undoStep(owner);};return Promise.resolve(historyStepWaits()?waitForMixerSaves().then(run):run()).then(()=>{let failed=lastOperationError!==before;if(token&&!token.consumed&&engine.patternHistory.reserved?.includes(token)){engine.patternHistory.rollbackReserved('not_applied');failed=true;}if(!failed)historyRouteApplied(direction,owner);clientLog('undo-queue',{event:failed?'failed':'done',optimistic:!!token,direction,ms:Date.now()-started,error:failed?String(lastOperationError?.message||'').slice(0,240):null,status:String($('#status-message')?.textContent||'').slice(0,160),toast:String($('#toast')?.textContent||'').slice(0,160)});if(failed)historyQueueEpoch++;});};
- const run=(historyQueueDepth===1?waiting?waiting.then(step):new Promise(resolve=>resolve(step())):historyQueue.then(()=>waiting).then(step)).finally(()=>{historyQueueDepth--;shownAgain?.();});
+ const effectLast=direction==='undo'&&effectEdits.hideLast(engine.held?.last??null);
+ // A step that is saved already may only be taken back at once when no newer change of an effect is still on its way.
+ const waiting=engine.held?.any?engine.held.idle():null,token=waiting||effectEdits.busy||rackEditsQueued.length?null:reserveHistoryPress(direction),shownAgain=!token&&!effectLast&&direction==='undo'?engine.held?.undo():null,epoch=historyQueueEpoch,scope=JSON.stringify(fileImportScope()),queuedAt=Date.now();if(!shownAgain)engine.held?.undone(effectLast?.at);lastHistoryPress={token,epoch};const press=++historyPressCount;if(!historyQueueDepth)historyPresses.length=0;historyQueueDepth++;const refused=effectLast?()=>effectLast.refused===true:shownAgain?.refused||null;let skipped=null;clientLog('undo-queue',{event:'queued',direction,depth:historyQueueDepth,optimistic:!!token,focus:document.activeElement?.tagName||null,inDialog:!!document.activeElement?.closest?.('dialog[open]')});
+ const step=()=>{historyPressNow=press;if(epoch!==historyQueueEpoch||!sameFileScope(scope)){clientLog('undo-queue',{event:'cancelled',direction,reason:epoch!==historyQueueEpoch?'earlier_step_failed':'project_changed'});if(token&&engine.patternHistory.reserved?.includes(token))engine.patternHistory.rollbackReserved('cancelled');return;}const before=lastOperationError,started=Date.now(),journal=engine.patternHistory?.snapshot?.();clientLog('undo-queue',{event:'start',direction,waitedMs:started-queuedAt,depth:historyQueueDepth,journal:journal?{hasJournal:journal.hasJournal,canUndo:journal.canUndo,canRedo:journal.canRedo,index:journal.index,entries:journal.entryCount,undoKind:journal.undoKind,redoKind:journal.redoKind,blocked:journal.blocked}:null,workspaceBusy:workspaceBusy()});let owner=null;const run=()=>{if(!sameFileScope(scope)){/* another project was opened during the wait */clientLog('undo-queue',{event:'cancelled',direction,reason:'project_changed'});return;}const skip=reason=>{skipped=reason;clientLog('undo-queue',{event:'cancelled',direction,reason});},go=()=>{if(direction==='redo'&&historyPresses.pop()===false)return skip('nothing_to_redo');if(direction==='undo')historyPresses.push(true);if(slowTakes.press(direction))return skip('take_being_saved');owner=historyRouteOwner(direction);return direction==='redo'?redoStep(owner):undoStep(owner);};
+  // Pressed before the edit was saved: when Freestyle refused it, the step before it stays.
+  return refused?engine.flush().catch(error=>{if(!error?.editRejectionReported)fail(error);}).then(()=>{if(!sameFileScope(scope))return skip('project_changed');if(!refused())return go();historyPresses.push(false);return skip('edit_refused');}):go();};return Promise.resolve(historyStepWaits()?waitForMixerSaves().then(run):run()).then(()=>{let failed=!skipped&&lastOperationError!==before;if(token&&!token.consumed&&engine.patternHistory.reserved?.includes(token)){engine.patternHistory.rollbackReserved('not_applied');failed=true;}if(!failed)historyRouteApplied(direction,owner);clientLog('undo-queue',{event:failed?'failed':'done',optimistic:!!token,direction,ms:Date.now()-started,error:failed?String(lastOperationError?.message||'').slice(0,240):null,status:String($('#status-message')?.textContent||'').slice(0,160),toast:String($('#toast')?.textContent||'').slice(0,160)});if(failed)historyQueueEpoch++;});};
+ const run=(historyQueueDepth===1?waiting?waiting.then(step):new Promise(resolve=>resolve(step())):historyQueue.then(()=>waiting).then(step)).finally(()=>{historyQueueDepth--;historyPressNow=0;historyPressesDone=press;shownAgain?.();});
  historyQueue=run.catch(()=>{});return run;
 }
 // A Mixer gesture, pattern slice, Insert track or other cloud edit released
@@ -668,7 +682,7 @@ function queueHistoryStep(direction){
 // step this Undo reverts instead of a busy refusal (FL queues every press).
 // Journaled creations (Insert track, drops/imports, clones) finish first; owners with
 // their own receipt history (audio slice, clipboard, region effects) keep their guards.
-function historyStepWaits(){return !!(effectEdits.busy||mixerQueue?.busy||restMixer?.busy||sliceBusy()||engine.patternHistory?.externalPending||(engine.patternHistory?.busy&&!engine.historyPending)||laneMoveBusy||laneCreate?.busy||laneCreateDialog?.busy||fileDrop?.busy||audioImportBusy||playlistClonePending||historyEditInFlight());}
+function historyStepWaits(){return !!(effectEdits.busyBefore(historyPressNow)||rackEditBefore(historyPressNow)||mixerQueue?.busy||restMixer?.busy||sliceBusy()||engine.patternHistory?.externalPending||(engine.patternHistory?.busy&&!engine.historyPending)||laneMoveBusy||laneCreate?.busy||laneCreateDialog?.busy||fileDrop?.busy||audioImportBusy||playlistClonePending||historyEditInFlight());}
 // Round 9: any other in-flight cloud edit also settles first, so a queued
 // Cmd+Z applies after it lands instead of a "Wait for…" refusal that drops it.
 // Owners with their own receipt history (Playlist clipboard, audio slice, clip
@@ -682,7 +696,7 @@ function historyEditSettled(){const waiters=historySettleWaiters;historySettleWa
 function nextHistorySettle(){return new Promise(resolve=>historySettleWaiters.push(resolve));}
 // Longest an Undo/Redo waits behind a saving step before giving up (tunable for diagnostics/tests).
 let historyStepWaitMs=15000;
-async function waitForMixerSaves(limitMs=historyStepWaitMs){for(let turn=0;turn<200&&historyStepWaits();turn++)await Promise.resolve();if(!historyStepWaits())return;const started=Date.now();while(historyStepWaits()&&Date.now()-started<limitMs)await Promise.race([nextHistorySettle(),new Promise(resolve=>setTimeout(resolve,25))]);await new Promise(resolve=>setTimeout(resolve,0));}
+async function waitForMixerSaves(limitMs=historyStepWaitMs){for(let turn=0;turn<200&&historyStepWaits();turn++)await Promise.resolve();if(!historyStepWaits())return;const started=Date.now();while(historyStepWaits()&&(Date.now()-started<limitMs||writesRepeating()))await Promise.race([nextHistorySettle(),new Promise(resolve=>setTimeout(resolve,25))]);await new Promise(resolve=>setTimeout(resolve,0));}
 // Round 14: FL keeps ONE ordered history. Owners keep their own guarded
 // stacks (journal: pattern/placement/rack/mixer/automation/plugin steps;
 // 'audio': clipboard, audio slice, clip mute, gated by audioRangeRevision),
@@ -696,7 +710,7 @@ function historyNewStep(owner){
  if(owner!=='audio'){for(const record of playlistClipboardRecords)if(!record.applied&&!record.abandoned&&record.controller.snapshot().status==='undone')record.abandoned=true;for(const entry of audioSlices)if(entry.controller.snapshot().status==='undone')entry.revision=null;const mute=audioClipMutes.entries.at(-1);if(mute?.status==='undone')audioClipMutes.entries.pop();}
  clientLog('history-order',{event:'new',owner,done:historyLine.done.length,droppedRedo:dropped});
 }
-function historyJournalObserved(){const history=engine.patternHistory,top=history?.entries?.[history.index-1];if(!top||historySeenJournal.has(top))return;for(const entry of history.entries)historySeenJournal.add(entry);historyNewStep('journal');}
+function historyJournalObserved(){const history=engine.patternHistory,top=history?.entries?.[history.index-1];if(!top)return;if(historySeenJournal.has(top)){/* saved later than what was done after it: its place is below that */historyLineScope();for(let at=0;at<history.index-1;at++){const entry=history.entries[at];if(historySeenJournal.has(entry))continue;historySeenJournal.add(entry);let above=history.index-1-at,to=historyLine.done.length;while(above>0&&to>0)if(historyLine.done[--to]==='journal')above--;historyLine.done.splice(to,0,'journal');}return;}for(const entry of history.entries)historySeenJournal.add(entry);historyNewStep('journal');}
 /** The owner that holds the step this press applies, or null (no ordered
  * knowledge: the legacy owner routing below decides). */
 function historyRouteOwner(direction){
@@ -943,6 +957,8 @@ function flBrowserChannels(fl){let rows=[];try{rows=rackDisplayRows();}catch{row
  *  rows, so the folder keeps its rows while the rack is between two states (a pattern just made on the page). */
 function flBrowserAutomation(fl){if(!fl)return[];let rows=[];try{rows=rackDisplayRows();}catch{rows=[];}return fl.channels.filter(entry=>entry.kind==='automation').map(entry=>{const row=rows.find(item=>item.model?.fl?.channel===entry.channel);return{id:row?.id??`fl:${entry.channel}`,name:entry.name||row?.model?.fl?.name||'Automation'};});}
 function rackDisplayRows(){const view=currentProjectRack();if(!view)return rackPatternChannels().map(channel=>({id:channel.id,channel,model:null}));const made=waitingPattern(pattern());return view.rows.map(row=>({id:row.id,channel:row.current.status==='bound'?project.channels.find(channel=>channel.id===row.current.membership.channelId):made?rackHomeChannel(row):null,model:row}));}
+/** Whether the rack shows this channel now: in a pattern that is still being saved, also one the pattern does not have yet. */
+function rackLists(id){try{return rackDisplayRows().some(row=>row.channel?.id===id);}catch{return false;}}
 function syncRackFocus(){const row=currentProjectRack()?.rows.find(row=>row.id===selectedRackRow);if(row?.current.status==='bound'&&row.current.membership.channelId)selectedChannel=row.current.membership.channelId;}
 function rackRowForChannel(id){return rackRowIdFor(rackDisplayRows(),id);}
 function rackFocusedRow(){const rows=rackDisplayRows();return rows.some(row=>row.id===selectedRackRow)?selectedRackRow:rows.find(row=>row.channel?.id===selectedChannel)?.id??null;}
@@ -1415,7 +1431,7 @@ mixerButton.textContent=flInsertNumber(rowModel)??rackMixerNumber(mixerTarget);m
 function openRackChannelWindow(c){if(!(c.type==='sample'&&c.audioFileId&&channelSettings?.open(c.id)))togglePluginWindow(c.id);}
 /** The LED and the two knobs of a channel. */
 function rackStripMarkup(c){return `<span class="channel-enable ${(flChannelStripValue(c,'mute')??rackLevel(c,'muted'))?'off':''} ${(flChannelRoomSolo(c)??flChannelStripValue(c,'solo')??rackLevel(c,'solo'))?'solo':''}" title="Mute ${esc(c.name)} · right-click to ${rackLevel(c,'solo')?'unsolo':'solo'}"></span><button class="small-knob pan" style="--rotation:${rackLevel(c,'pan')*130}deg" title="Pan: ${panKnobText(rackLevel(c,'pan'))}"></button><button class="small-knob volume" style="--rotation:${c.volume*250-125}deg" title="Volume: ${Math.round(c.volume*100)}%"></button>`;}
-function renderRack(){if(rackStepGesture.active){rackRenderDeferred=true;return;}if(rackKnobHeld()){afterRackKnob(renderRack);return;}activeRackCancel?.();for(const widget of rackControlWidgets)widget.destroy();rackControlWidgets.length=0;lastTickKey='';lastTickStep=-1;const rackBeats=patternLengthBeats(pattern()),rackSteps=Math.ceil(rackBeats*4),rackBars=rackBeats/4;rackGrid=gridView({...rackGrid,steps:rackSteps});rackGridRows.clear();let displayRows=rackDisplayRows();const filter=$('#channel-filter').value;
+function renderRack(){if(rackStepGesture.active){rackRenderDeferred=true;return;}if(rackKnobHeld()){afterRackKnob(renderRack);return;}rackDrawnFor=project;activeRackCancel?.();for(const widget of rackControlWidgets)widget.destroy();rackControlWidgets.length=0;lastTickKey='';lastTickStep=-1;const rackBeats=patternLengthBeats(pattern()),rackSteps=Math.ceil(rackBeats*4),rackBars=rackBeats/4;rackGrid=gridView({...rackGrid,steps:rackSteps});rackGridRows.clear();let displayRows=rackDisplayRows();const filter=$('#channel-filter').value;
  // FL lists channels: rows with a source in some pattern. Instrument tracks no pattern uses yet are
  // listed with the rest (their "Use in this pattern" stays one click away; Select unused channels finds them).
  const laneOnly=row=>!row.channel&&row.model&&Array.isArray(row.model.memberships)&&row.model.memberships.length===0;
@@ -1590,7 +1606,7 @@ async function writeTempoLane(points,label){if(mustWait())return whenFree('write
  if(!timingDocument()||timingMap.map.revision<(project?.cloud?.rawProject?.timingMap?.revision??0))await timingMap.inspect();
  await timingMap.write('set_timing_map',{tempo});historyNewStep('tempo');toast(`${label} saved in the project timing map.`);
 }
-async function undoTempoEdit(){if(mustWait())return whenFree('undo tempo edit',()=>undoTempoEdit(...arguments));
+async function undoTempoEdit(){if(!historyPressNow/* a press has waited already, and what was done after it waits for the press */&&mustWait())return whenFree('undo tempo edit',()=>undoTempoEdit(...arguments));
  if(workspaceBusy()){toast('Wait for the current cloud operation to finish.');return;}
  if(!timingDocument())await timingMap.inspect();
  if(timingMap.map?.undo?.available!==true){toast('There is no tempo edit to undo.');return;}
@@ -2330,7 +2346,7 @@ function mixerCascade(changes){
 // FL-style Undo history names: what changed, then the channel ("Volume – Engine context").
 const MIXER_CONTROL_LABELS={gain:'Volume',pan:'Pan',mute:'Mute',solo:'Solo',separation:'Stereo separation',polarity:'Phase invert',swap:'Swap L-R'};
 function mixerStepLabel(kind,name){return `${kind} – ${name||'Mixer'}`;}
-function retainMixerHistory(saved,{target,rowKey,control,before,after,label=null}){
+function retainMixerHistory(saved,{target,rowKey,control,before,after,label=null,place=null}){
  // Bus/master pan (338, live only, not saved with the project) is undoable too; its guard is the live mix.
  if(target.kind!=='lane'&&!(target.kind==='bus'&&(control==='pan'||STEREO_CONTROLS.includes(control)))||!MIXER_HISTORY_CONTROLS.has(control)||before===undefined||before===null||sameMixerValue(before,after))return;
  const scope=engine.patternHistory.context();
@@ -2342,7 +2358,7 @@ function retainMixerHistory(saved,{target,rowKey,control,before,after,label=null
    try{const result=await restMixer.setControl(target,control,to,{expected:from});holdMixerValues([change]);const row=currentMixerModel().rows.find(item=>item.key===rowKey);if(row)sendLiveMixerFinal(row,control,to);mixerChanged();scheduleMixerRefresh();return{target,control,value:to,status:result.receipt?.status??null};}
    catch(error){if(error?.studioMixerReceipt?.attempted===false||['studio_mixer_busy','studio_mixer_scope_changed','studio_mixer_history_conflict'].includes(error?.code))error.dispatched=false;if(isMixRevisionConflict(error)){error.historyNotApplied=true;noteMixConflict(error);}rollbackMixerPending([change],[{target,control,value:from}],error);throw error;}
   };
-  engine.patternHistory.recordExternalStep({kind:'mixer',label:label||'Mixer',scope,detail:{laneId:target.id,control,before,after},cascade:mixerCascade([{target,control,value:after,before}]),undo:()=>apply(after,before),redo:()=>apply(before,after)});
+  engine.patternHistory.recordExternalStep({kind:'mixer',label:label||'Mixer',scope,place,detail:{laneId:target.id,control,before,after},cascade:mixerCascade([{target,control,value:after,before}]),undo:()=>apply(after,before),redo:()=>apply(before,after)});
  },()=>{});
 }
 // `confirmed`: the value Freestyle has SAVED when the caller shows that instead of the heard one (FL channel strips);
@@ -2359,9 +2375,9 @@ async function mixerControl({row,before,value,scope,wait=false,reset=false,confi
  if(flTarget&&control==='solo'){if(!flTrackMuteLive())throw new Error('Solo on an FL Studio insert needs the live session.');flLive.send(flInsertSoloOps(Number(flTarget.id),value===true));clientLog('mixer-click',{control,flInsert:Number(flTarget.id),value,before,room:true});mixerChanged();return wait?Promise.resolve(null):undefined;}
  if(flTarget){previewFlInsert(actual,control,value);const saved=mixerQueue.set(flTarget,control,value,{scope:mixerScope(),before:confirmed!==undefined?confirmed:actual.values[control].persisted?.reported?actual.values[control].value:undefined});clientLog('mixer-click',{control,flInsert:Number(flTarget.id),value,before});return wait?saved:undefined;}
  if(actual.kind==='bus'&&actual.id==='master'&&control==='gain')previewFlInsert(actual,control,value);
- if(restMixer?.isRestMode){const target={kind:actual.kind,id:actual.id},cascade=mixerCascade([{target,control,value}]),live=sendLiveMixerFinal(actual,control,value);if(control!=='gain'&&control!=='pan')clientLog('mixer-click',{control,laneId:actual.id,kind:actual.kind,value,before,liveSent:live,liveStatus:engine.liveControl?.stats?.last?.status??null,queued:mixerQueue.entries.size,inFlight:restMixer.busy});const gestureBefore=before??actual.values[control].value,known=confirmed!==undefined?confirmed:actual.values[control].value,saved=mixerGestures.save([{target,control,value}],[{target,control,value:gestureBefore}],({replaced,behind})=>{
-   const step=saving=>retainMixerHistory(saving,{target,rowKey:actual.key,control,before:gestureBefore,after:value,label:mixerStepLabel(reset?'Reset':MIXER_CONTROL_LABELS[control]||'Mixer',actual.name)});
-   if(replaced){step(Promise.resolve());return null;}
+ if(restMixer?.isRestMode){const target={kind:actual.kind,id:actual.id},cascade=mixerCascade([{target,control,value}]),live=sendLiveMixerFinal(actual,control,value);if(control!=='gain'&&control!=='pan')clientLog('mixer-click',{control,laneId:actual.id,kind:actual.kind,value,before,liveSent:live,liveStatus:engine.liveControl?.stats?.last?.status??null,queued:mixerQueue.entries.size,inFlight:restMixer.busy});const gestureBefore=before??actual.values[control].value,known=confirmed!==undefined?confirmed:actual.values[control].value,saved=mixerGestures.save([{target,control,value}],[{target,control,value:gestureBefore}],({replaced,behind,later})=>{
+   const step=(saving,place=null)=>retainMixerHistory(saving,{target,place,rowKey:actual.key,control,before:gestureBefore,after:value,label:mixerStepLabel(reset?'Reset':MIXER_CONTROL_LABELS[control]||'Mixer',actual.name)});
+   if(replaced){step(later,engine.patternHistory.mark());return null;}
    if(cascade)engine.patternHistory?.expectCascade?.(cascade.after);const saving=mixerQueue.set(target,control,value,{scope:mixerScope(),before:behind?undefined:known});step(saving);return saving;
   },{label:'mixer '+control});return wait?saved:undefined;}
  if(!sameMixerValue(actual.values[control].value,before))throw new Error('Reload the current mixer control before changing it.');
@@ -2562,10 +2578,10 @@ $('#mixer-refresh').onclick=()=>refreshMixer().catch(fail);$('#mixer-buses').onc
 let mixerFxRereadTimer=null;
 function rereadMixerFx(detail=null){clearTimeout(mixerFxRereadTimer);let tries=0;const tick=()=>{mixerFxRereadTimer=null;if((workspaceBusy()||engine.interacting)&&tries++<200){mixerFxRereadTimer=setTimeout(tick,25);return;}const row=detail?.laneId?currentMixerModel().rows.find(item=>item.kind==='lane'&&item.id===detail.laneId):currentMixerRow();if(row?.kind!=='lane')return;const key=mixerFxKey(row);if(effectEdits.changing(row))return;
  if(Array.isArray(detail?.plugins)){const scope=JSON.stringify(mixerScope());mixerFxStates.set(key,{plugins:detail.plugins,savedOnly:Array.isArray(detail.savedOnly)?detail.savedOnly:[],knownBypass:new Set(detail.plugins.filter(plugin=>typeof plugin.bypassed==='boolean').map(plugin=>plugin.index)),readScope:scope,acceptedProject:project,requestScope:scope,requestProject:project});renderEffects();clientLog('mixer-fx-adopted',{laneId:row.id,slots:detail.plugins.length});return;}
- mixerFxStates.delete(key);readMixerFxSlots(mixerRowChannel(row),row,JSON.stringify(mixerScope())).catch(()=>{});};mixerFxRereadTimer=setTimeout(tick,0);}
+ readMixerFxSlots(mixerRowChannel(row),row,JSON.stringify(mixerScope())).catch(()=>{});};mixerFxRereadTimer=setTimeout(tick,0);}
 /** ⌘Z/⌘⇧Z on a plug-in step: repaint the FX rack with the expected chain at the keypress; the revert restores it if the step fails. */
 function previewMixerChain({laneId,transform}){
- const row=currentMixerRow();if(row?.kind!=='lane'||row.id!==laneId||activeEditor()!=='mixer')return null;
+ const row=currentMixerModel().rows.find(item=>item.kind==='lane'&&item.id===laneId);if(!row)return null;
  const key=mixerFxKey(row),prior=mixerFxStates.get(key),scope=JSON.stringify(mixerScope()),expected=transform(effectEdits.shown(row,mixerRowChannel(row)));if(!expected)return null;
  const started=performance.now();mixerFxStates.set(key,{...(prior||{}),savedText:undefined,plugins:expected,knownBypass:new Set(),readScope:scope,acceptedProject:project,requestScope:scope,requestProject:project,preview:true,reading:false,busy:false});renderEffects();clientLog('mixer-fx-preview',{laneId,slots:expected.length,ms:Math.round(performance.now()-started)});
  return()=>{if(!mixerFxStates.get(key)?.preview)return;if(prior)mixerFxStates.set(key,prior);else mixerFxStates.delete(key);renderEffects();};
@@ -2579,7 +2595,7 @@ const effectEdits=createEffectEdits({states:mixerFxStates,keyOf:mixerFxKey,
  stamp:()=>{const scope=JSON.stringify(mixerScope());return{readScope:scope,acceptedProject:project,requestScope:scope,requestProject:project};},
  ready:async()=>{if(engine.inFlight)await engine.inFlight.catch(()=>{});},
  // Its place in the Undo list is the one it was made in, however long the plug-in takes; edits made meanwhile do not wait for it.
- place:change=>engine.held.act(async()=>{await engine.flush();change.place=engine.patternHistory.mark();},{label:'effect',step:false}),clock:()=>engine.held.clock,
+ place:change=>{const undoing=historyQueue;return engine.held.act(async()=>{await undoing;await engine.flush();change.place=engine.patternHistory.mark();},{label:'effect',step:false});},clock:()=>engine.held.clock,presses:()=>historyPressCount,
  paint:row=>{if(row.key===currentMixerRow()?.key)renderEffects();},refresh:()=>engine.refresh(),fail,log:clientLog,settled:historyEditSettled});
 const mixerShown=()=>!$('#mixer').classList.contains('hidden'),mixerFxReadable=()=>engine.ready&&!engine.interacting&&!workspaceBusy()&&!rangeBusy();
 /** The selected strip of a visible Mixer gets its live slots without a click on it: after the project opened, and when the
@@ -2675,9 +2691,10 @@ function mixerChannelTarget(c){if(c?.patternSource){const model=currentMixerMode
  * another open project ends it. */
 function scopedMixerOptions(c,{historyStep=false,background=false}={}){
  const current=project,projectId=current.cloud?.projectId||current.id,trackId=current.cloud?.trackId,version=engine.loadVersion;
- // A history Undo/Redo step runs while the journal is busy by design; every other guard stays.
+ // An Undo/Redo step and an edit sent in the background only need their project to be open still: another save that starts
+ // meanwhile does not make Freestyle's answer to them wrong.
  // assertCurrent: the open project only (displaying loaded controls); assertScope adds the idle-workspace guard for reads/writes.
- const assertCurrent=()=>{if(!engine.ready||engine.loading||engine.loadVersion!==version||engine.projectId!==projectId||engine.session.projectId!==projectId||engine.session.trackId!==trackId)throw new Error('The cloud project changed. Reopen its plugin controls before editing.');},sameProject=()=>{if(engine.projectId!==projectId||engine.session.projectId!==projectId)throw Object.assign(new Error('Another project was opened.'),{name:'AbortError'});},assertScope=background?sameProject:()=>{assertRangeIdle({ignorePatternHistory:historyStep});assertCurrent();};
+ const assertCurrent=()=>{if(!engine.ready||engine.loading||engine.loadVersion!==version||engine.projectId!==projectId||engine.session.projectId!==projectId||engine.session.trackId!==trackId)throw new Error('The cloud project changed. Reopen its plugin controls before editing.');},sameProject=()=>{if(engine.projectId!==projectId||engine.session.projectId!==projectId)throw Object.assign(new Error('Another project was opened.'),{name:'AbortError'});},assertScope=background||historyStep?sameProject:()=>{assertRangeIdle();assertCurrent();};
  const guarded=async task=>{assertScope();const result=await task();/* answered: something else being saved by now does not make the answer wrong */sameProject();return result;};
  assertScope();return{project:current,channel:mixerChannelTarget(c),assertScope,assertCurrent,...(historyStep?{onChainChanged:detail=>rereadMixerFx(detail)}:{chainPreview:previewMixerChain,history:engine.patternHistory,historyController:()=>new MixerToolsController(scopedMixerOptions(c,{historyStep:true}))}),inventory:{cache:pluginInventory,scope:()=>({projectId,trackId,loadVersion:version})},liveLaneIds:()=>{const mix=mixRevision?.projectId===projectId?mixRevision.mix:null;return Array.isArray(mix?.tracks)?new Set(mix.tracks.map(track=>track?.db_track_id).filter(id=>typeof id==='string'&&id)):null;},liveControl:engine.liveControl,call:(name,args,options)=>guarded(()=>engine.session.call(name,args,options)),fetch:(...args)=>guarded(()=>hostFetch(...args)),onChanged:background?undefined:()=>guarded(()=>engine.refresh()),onRoute:({laneId})=>{assertScope();return mixerRoutingDialog.open({laneId});},onError:background?()=>{}:fail};
 }
@@ -3725,11 +3742,17 @@ function rackStepOperation(ids,label,transform){
  },()=>{release();renderRack();});
 }
 function rackHistorySaving(){return historyQueueDepth>0||!!engine.historyPending||!!engine.patternHistory?.busy||!!engine.patternHistory?.optimisticPending;}
-async function rackHistoryIdle(limitMs=30000){const started=Date.now();while(rackHistorySaving()&&Date.now()-started<limitMs)await Promise.race([historyQueue,nextHistorySettle(),new Promise(resolve=>setTimeout(resolve,25))]);await new Promise(resolve=>setTimeout(resolve,0));if(rackHistorySaving())throw new Error('Undo/Redo is still saving');}
+/** Rack edits that wait their turn, each with the Undo and Redo presses made before it (`after`): it waits for those, and a later press waits for it. */
+const rackEditsQueued=[];
+function rackEditBefore(press){return rackEditsQueued.some(edit=>!press||edit.after<press);}
+async function rackHistoryIdle(after,limitMs=30000){
+ const started=Date.now(),saving=()=>historyPressesDone<after||!!engine.historyPending||!!engine.patternHistory?.busy||!!engine.patternHistory?.optimisticPending;
+ while(saving()&&Date.now()-started<limitMs)await Promise.race([nextHistorySettle(),new Promise(resolve=>setTimeout(resolve,25))]);await new Promise(resolve=>setTimeout(resolve,0));if(saving())throw new Error('Undo/Redo is still saving');
+}
 /** Run a rack edit now, or in order after the saving Undo/Redo and earlier queued rack edits. */
 function queueRackEdit(run,rollback=()=>{}){
  if(!rackEditQueueDepth&&!rackHistorySaving())return Promise.resolve().then(run);
- rackEditQueueDepth++;const next=rackEditQueue.then(()=>rackHistoryIdle()).then(run,error=>{rollback();toast(`The rack edit was not applied: ${error.message}.`);return false;}).finally(()=>{rackEditQueueDepth--;});
+ rackEditQueueDepth++;const edit={after:historyPressCount};rackEditsQueued.push(edit);const next=rackEditQueue.then(()=>rackHistoryIdle(edit.after)).then(run,error=>{rollback();toast(`The rack edit was not applied: ${error.message}.`);return false;}).finally(()=>{rackEditQueueDepth--;rackEditsQueued.splice(rackEditsQueued.indexOf(edit),1);historyEditSettled();});
  rackEditQueue=next.catch(()=>{});return next;
 }
 function fillRackChannel(id,every){return rackStepOperation(rackStepChannelIds(id),`Fill each ${every} steps`,(row,beats)=>fillEachSteps(row,every,beats));}
@@ -3879,7 +3902,8 @@ channelSettings=new ChannelSettingsView({
  getChannel:id=>project.channels.find(c=>c.id===id)||null,getProjectId:()=>engine.projectId,waveforms:samplerWaveforms,roughWaveform:(projectId,fileId)=>rackWaveforms.peek(projectId,fileId),
  lanes:()=>(engine.session.rawProject?.lanes||[]).filter(lane=>lane?.kind==='instrument'&&typeof lane.id==='string'),editable:c=>channelOpsReady(c),update:(c,fields,label)=>updateRackChannel(c,fields,label),mixerNumber:c=>rackMixerNumber(rackMixerTarget(c)),
  menu:(event,items)=>menu(event,items),channelMenu:(event,id)=>channelMenu(event,id),audition:channel=>engine.auditionSampleStep(channel).catch(()=>false),prime:channel=>engine.sampleAudition.prime(channel),sound:channel=>sampleSounds.get(engine.projectId,channel),
- heardLag:()=>{const stats=engine.monitor.stats||{},part=(value,rest)=>Number(value)>=0&&value!==null?Number(value):rest;return part(engine.session.producerLagSec,.03)+part(stats.receiverLagSec,.03)+part(stats.playoutLagSec,.02);},hint:text=>{$('#hint').textContent=text;},capability:()=>freestyleHost()?.capabilities?.channelSampler,
+ // The delay the song cursor uses: Freestyle's own figure keeps counting while nothing plays, and the engine leaves such values out.
+ heardLag:()=>{engine.positionAt();return engine.heardLagSec??.18;},hint:text=>{$('#hint').textContent=text;},capability:()=>freestyleHost()?.capabilities?.channelSampler,
  samples:c=>replacementSamples(c),useSample:(c,sample)=>loadChannelSample(c,sample),uploadSample:async(c,file)=>{if(!rackUploadSupported())throw new Error('Loading a file needs a Freestyle Studio project.');await engine.flush();const{sample,audioFileId}=await rackSampleUpload.upload(file);if(!await loadChannelSample(c,{...sample,audioFileId}))throw new Error('The sample was uploaded, but the channel was not changed.');},
  live:sendLiveChannel,tempo:()=>({bpm:Number(project.bpm)||120,beatsPerBar:project.beatsPerBar||4}),freeCutGroup:c=>freeCutGroup(savedPatternSources(c.patternId)||[],c.sourceId),askName:(title,run)=>textDialog(title,'Name','',run),
  presets:{load(kind){try{const list=JSON.parse(localStorage.getItem(`vegetable:sampler-presets:${kind}`)||'[]');return Array.isArray(list)?list.filter(item=>typeof item?.name==='string'&&item.values&&typeof item.values==='object'):[];}catch{return[];}},save(kind,list){try{localStorage.setItem(`vegetable:sampler-presets:${kind}`,JSON.stringify(list));}catch{toast('The preset could not be saved in this browser.');}}},
@@ -4003,6 +4027,11 @@ async function replaceChannelInstrument(c,item){
   model.cloud.rawProject={...model.cloud.rawProject,lanes:model.cloud.rawProject.lanes.map(other=>other===lane?{...lane,pluginChain:[{...chain[0],type:item.id,name:item.name,displayName:item.name},...chain.slice(1)]}:other)};return true;
  });
 }
+/** The engine said no (for example "Sign in to use this instrument."): nothing changed, so older steps stay usable, and its own words say why. */
+function refusedByEngine(error,name){
+ const status=Number(error?.engineStatus??error?.details?.engineStatus);if(!(status>=400&&status<500&&status!==408))return error;const reason=error.details?.engineReason;
+ return Object.assign(new Error(reason?`${name}: ${reason}`:error.message,{cause:error}),{code:error.code,status:error.status,dispatched:false});
+}
 async function replaceChannelInstrumentNow(c,item,laneId){
  const projectId=engine.projectId,client=new StudioApiClient();
  const actions=new LaneInstrumentReplace({projectId,laneId,revision:async()=>playlistTrackActions.headers(await savedRaw()).ifMatch,send:(body,ifMatch)=>client.call('replaceLaneInstrument',{path:{project_id:projectId,lane_id:laneId},body},{ifMatch}).then(result=>result.data)});
@@ -4017,9 +4046,10 @@ async function replaceChannelInstrumentNow(c,item,laneId){
   const redo=async()=>{const result=await actions.apply(redoBody);undoBody=result.undoBody;await engine.refresh().catch(()=>{});renderAll();return result.receipt;};
   engine.patternHistory.finishExternalStep(pending,{detail:{laneId,from:first.receipt.previousInstrument?.id??null,to:item.id},undo,redo});pending=null;
   toast(`${c.name} now plays ${first.receipt.instrument?.name||item.name} (was ${previous}). Undo restores it.`);return first.receipt;
- }catch(error){if(pending)engine.patternHistory.failExternalStep(pending,error);pending=null;await engine.refresh().catch(()=>{});renderAll();throw error;}
+ }catch(failed){const error=refusedByEngine(failed,item.name);if(pending)engine.patternHistory.failExternalStep(pending,error);pending=null;await engine.refresh().catch(()=>{});renderAll();throw error;}
 }
 function channelMenu(e,id){const c=project.channels.find(c=>c.id===id);if(!c)return;
+ const at={clientX:e.clientX,clientY:e.clientY};pluginCatalogs.reopen=()=>channelMenu(at,id);
  // FL selects the channel you right-click unless it is already in the selection.
  const rowId=rackDisplayRows().find(row=>row.channel?.id===id)?.id;if(rowId&&!rackSelector.ids.has(rowId))rackSelector.focus(rowId);
  const steps=rackStepRow(id),off=(label,reason,extra={})=>({label,disabled:true,title:CHANNEL_MENU_UNSUPPORTED[reason],...extra}),stepItem=(label,run,shortcut='')=>({label,shortcut,run,disabled:!steps,title:steps?'':'Step operations need a sample (step sequencer) channel; edit this instrument in the Piano roll.'});
@@ -4665,7 +4695,7 @@ async function toggleRecord({transportStop=false,punchStop=null,go=false,ask=fal
   flRecord.wait(false);go=true;
  }
  if(soon&&!await recordingTurn())return;
- let taken=null,history=null;
+ let taken=null,history=null,slow=null;
  try{
   if(engine.recordingContext?.state==='starting'||engine.recorder.state==='connecting'){
    Promise.resolve(engine.cancelRecording()).catch(fail);liveRecordingClip.remove();paintRecordingButton();return;
@@ -4690,16 +4720,18 @@ async function toggleRecord({transportStop=false,punchStop=null,go=false,ask=fal
   else{const punching=activePunch;if(punching){clearInterval(punching.timer);activePunch=null;}taken=takeNoteRecording();finishAutomationRecording().catch(fail);liveRecordingClip.freeze();
    // The Undo step opens before the take is stopped: its new clip and track are this step, not a change from outside.
    history=takeHistory;takeHistory=null;const opened=history?.beginNow()??false,shown=liveRecordingClip.take,stopping=engine.stopRecording(punchStop||{}),ready=opened?null:history?.begin();paintRecordingButton();
+   if(history)slow=slowTakes.watch(history,()=>{if(liveRecordingClip.take===shown)liveRecordingClip.remove();});
+   // The saved clip takes over the live one's place and waveform in the same frame. A next take may be running by now.
+   const swap=clipId=>{if(liveRecordingClip.take===shown){liveRecordingClip.handOver(clipId);renderPlaylist();}};
    // The notes of the same take are saved now, not after the audio.
    if(taken){commitRecordedNotes(taken);taken=null;}
    const result=await stopping,clipId=result.canonicalClip?.id||null;
-   if(history){const own=history;await ready;history=null;if(clipId&&result.currentProject!==false){const undo=await own.commit(clipId);audioRangeRevision++;clientLog('recording-history',{outcome:undo.undoable?'recorded':'not-recorded',reason:undo.undoable?null:String(undo.reason||'').slice(0,160)});}else own.abort(new Error('Freestyle has not finished saving this take.'),{saved:true});}
-   // The saved clip takes over the live one's place and waveform in the same frame. A next take may be running by now.
-   if(liveRecordingClip.take===shown){liveRecordingClip.handOver(clipId);renderPlaylist();}
+   if(history){const own=history;await ready;history=null;if(own.late)swap(clipId);if(clipId&&result.currentProject!==false){const undo=await slowTakes.land(slow,clipId);audioRangeRevision++;clientLog('recording-history',{outcome:undo.undoable?'recorded':'not-recorded',reason:undo.undoable?null:String(undo.reason||'').slice(0,160)});}else {slowTakes.drop(slow);own.abort(new Error('Freestyle has not finished saving this take.'),{saved:true});}}
+   swap(clipId);
    await finishLoopTakes(result);await finishPunchTake(punching?.range,result);
    if(result.currentProject!==false&&!clipId&&hostRecords)toast('Freestyle has not finished saving this take yet. It appears on its track as soon as it is saved.');}
  }catch(error){
-  history?.abort(error,{saved:error.operationCommitted===true,uncertain:error.operationUncertain===true});
+  slowTakes.drop(slow);history?.abort(error,{saved:error.operationCommitted===true,uncertain:error.operationUncertain===true});
   if(error.name!=='AbortError'){
    fail(error);
    if(engine.lastTake?.file&&!engine.lastTake.persisted){const take=engine.lastTake,d=dialog('Captured take',`<p>${esc(error.message)}</p><p>The microphone take remains in memory. Save a copy before closing this tab.</p><button id="recover-take">Save captured audio</button>`);d.querySelector('#recover-take').onclick=()=>download(take.file,take.file.name);}
@@ -5512,18 +5544,18 @@ function linkInstruments(){
   actInTurn('instrument track',()=>channelOps().link(patternId,channelId,laneId).then(linked=>clientLog('instrument-linked',{channelId,laneId,linked}),error=>clientLog('instrument-linked',{channelId,laneId,code:error?.code??null,status:error?.status??null}))).catch(()=>{});
  }
 }
-function applyProjectUi(next){next=showWithHeldEdits(next);clearTimeout(linkTimer);linkTimer=setTimeout(linkInstruments,0);if(activeRackCancel)rackCancelWhy='project-update';activeRackCancel?.();activePlaylistCancel?.();activePianoCancel?.();const id=next.cloud?.projectId||next.id||'',previousId=project?.cloud?.projectId||project?.id||'',sameProject=!!id&&id===previousId,shownIds=new Set([...(next.clips||[]),...(next.audioClips||[])].map(clip=>clip.id)),shownId=id=>shownIds.has(savedClipId(id))?savedClipId(id):id,remappedSelection=sameProject?[...playlistSelection.ids].map(shownId):[];if(sameProject&&selectedClip)selectedClip=shownId(selectedClip);if(!sameProject){cancelFlSelection();flSelectionIntent.clear();pendingPlacementIds.clear();madeClipIds.clear();madeLaneIds.clear();selectedClip=null;playlistZoomPrevious=null;pianoZoomPrevious=null;}if(id!==cursorProjectId){cursorProjectId=id;editCursorBeat=Math.max(0,Number(engine.session.positionAt?.().beat)||0);}project=next;if(mixRevision?.projectId&&mixRevision.projectId!==(engine.ready?engine.projectId:null))mixRevision.stop();timingDialog?.syncScope();playlistSelection.sync(project);playlistSelection.select(remappedSelection);for(const [localId,savedId]of pendingPlacementIds)if(project.clips.some(clip=>clip.id===savedId)){madeClipIds.set(localId,savedId);pendingPlacementIds.delete(localId);}if(!project.channels.length)project.channels=[{id:'empty',name:'Add a cloud channel',type:'cloud',volume:1,pan:0,effects:{}}];if(!project.patterns.length)project.patterns=[{id:'empty',name:'New pattern',bars:1,steps:{},notes:{}}];const sourceIds=Object.keys(pattern().cloudSources||{});selectedChannel=sourceIds.includes(selectedChannel)?selectedChannel:sourceIds[0]||project.channels[0].id;syncRackFocus();renderAll();animate();if(pendingFlSelection&&flSelectionTimer===null)flSelectionTimer=setTimeout(applyFlSelection,0);publishNumberedFlSelection();}
+function applyProjectUi(next){next=showWithHeldEdits(next);clearTimeout(linkTimer);linkTimer=setTimeout(linkInstruments,0);if(activeRackCancel)rackCancelWhy='project-update';activeRackCancel?.();activePlaylistCancel?.();activePianoCancel?.();const id=next.cloud?.projectId||next.id||'',previousId=project?.cloud?.projectId||project?.id||'',sameProject=!!id&&id===previousId,shownIds=new Set([...(next.clips||[]),...(next.audioClips||[])].map(clip=>clip.id)),shownId=id=>shownIds.has(savedClipId(id))?savedClipId(id):id,remappedSelection=sameProject?[...playlistSelection.ids].map(shownId):[];if(sameProject&&selectedClip)selectedClip=shownId(selectedClip);if(!sameProject){cancelFlSelection();flSelectionIntent.clear();pendingPlacementIds.clear();madeClipIds.clear();madeLaneIds.clear();selectedClip=null;playlistZoomPrevious=null;pianoZoomPrevious=null;}if(id!==cursorProjectId){cursorProjectId=id;editCursorBeat=Math.max(0,Number(engine.session.positionAt?.().beat)||0);}project=next;if(mixRevision?.projectId&&mixRevision.projectId!==(engine.ready?engine.projectId:null))mixRevision.stop();timingDialog?.syncScope();playlistSelection.sync(project);playlistSelection.select(remappedSelection);for(const [localId,savedId]of pendingPlacementIds)if(project.clips.some(clip=>clip.id===savedId)){madeClipIds.set(localId,savedId);pendingPlacementIds.delete(localId);}if(!project.channels.length)project.channels=[{id:'empty',name:'Add a cloud channel',type:'cloud',volume:1,pan:0,effects:{}}];if(!project.patterns.length)project.patterns=[{id:'empty',name:'New pattern',bars:1,steps:{},notes:{}}];const sourceIds=Object.keys(pattern().cloudSources||{});selectedChannel=sourceIds.includes(selectedChannel)||rackLists(selectedChannel)?selectedChannel:sourceIds[0]||project.channels[0].id;syncRackFocus();renderAll();animate();if(pendingFlSelection&&flSelectionTimer===null)flSelectionTimer=setTimeout(applyFlSelection,0);publishNumberedFlSelection();}
 engine.session.addEventListener('placement-created',event=>{const value=event.detail;if(value.projectId===engine.projectId&&value.trackId===engine.session.trackId&&value.contextVersion===(engine.session.contextVersion||0)){pendingPlacementIds.set(value.localId,value.placementId);madeClipIds.set(value.localId,value.placementId);}});
 engine.onInteractionEnd=()=>setTimeout(showQueuedProject,0);
 engine.held=new HeldEdits({engine,kind:editKind,blocked:editsWait,before:showQueuedProject,log:clientLog,repaint:()=>{if(engine.projectId&&!engine.patternHistory?.optimisticPending)engine.onProject(structuredClone(engine.pending||engine.sending||engine.localBase||engine.snapshot));},rebase:(local,base,saved)=>rebaseLocalEdits(local,base,saved,{patterns:engine.savedPatternIds||{},placements:Object.fromEntries([...pendingPlacementIds,...madeClipIds])}),
  dropped:error=>fail(Object.assign(error,{message:`Not saved: ${error.message}`}))});
 /** The saved project with the edits on top that still wait. */
-function showWithHeldEdits(next,{saved=true}={}){return engine.held?engine.held.show(next,saved&&!engine.pending?engine.snapshot:null):next;}
+function showWithHeldEdits(next,{saved=true}={}){return engine.held?engine.held.show(next,saved&&!engine.pending&&!engine.sending?engine.snapshot:null):next;}
 engine.onProject=next=>{for(const item of unanswered)takeArrived(item);const same=(next.cloud?.projectId||next.id)===(project?.cloud?.projectId||project?.id);if(windows.dragging||same&&(rackKnobHeld()||engine.interacting)){queuedProject=next;afterRackKnob(showQueuedProject);return;}queuedProject=null;applyProjectUi(next);};
 // Optimistic history previews: same project, only the areas the step changes
 // are repainted (a full renderAll per rapid ⌘Z press cost ~110 ms). The
 // confirmed model renders everything through onProject when the chain settles.
-engine.onProjectPreview=(next,areas=['playlist'])=>{if(windows.dragging||engine.interacting){queuedProject=next;return;}if((next.cloud?.projectId||next.id)!==(project?.cloud?.projectId||project?.id)){applyProjectUi(next);return;}next=showWithHeldEdits(next,{saved:false});activePlaylistCancel?.();if(areas.includes('rack'))activeRackCancel?.();if(areas.includes('piano'))activePianoCancel?.();const selection=[...playlistSelection.ids];project=next;if(!project.channels.length)project.channels=[{id:'empty',name:'Add a cloud channel',type:'cloud',volume:1,pan:0,effects:{}}];if(!project.patterns.length)project.patterns=[{id:'empty',name:'New pattern',bars:1,steps:{},notes:{}}];if(!project.channels.find(c=>c.id===selectedChannel))selectedChannel=project.channels[0].id;playlistSelection.sync(project);playlistSelection.select(selection);if(areas.includes('patterns'))renderPatterns();if(areas.includes('rack')){renderRack();channelSettings?.sync();}if(areas.includes('piano'))renderPiano();if(areas.includes('mixer'))renderMixer();renderPlaylist();};
+engine.onProjectPreview=(next,areas=['playlist'])=>{if(windows.dragging||engine.interacting){queuedProject=next;return;}if((next.cloud?.projectId||next.id)!==(project?.cloud?.projectId||project?.id)){applyProjectUi(next);return;}next=showWithHeldEdits(next,{saved:false});activePlaylistCancel?.();if(areas.includes('rack'))activeRackCancel?.();if(areas.includes('piano'))activePianoCancel?.();const selection=[...playlistSelection.ids];project=next;if(!project.channels.length)project.channels=[{id:'empty',name:'Add a cloud channel',type:'cloud',volume:1,pan:0,effects:{}}];if(!project.patterns.length)project.patterns=[{id:'empty',name:'New pattern',bars:1,steps:{},notes:{}}];if(!project.channels.find(c=>c.id===selectedChannel))selectedChannel=project.channels[0].id;playlistSelection.sync(project);playlistSelection.select(selection);if(areas.includes('patterns'))renderPatterns();if(areas.includes('rack')){renderRack();channelSettings?.sync();}if(areas.includes('piano'))renderPiano();if(areas.includes('mixer'))renderMixer();renderPlaylist();if(!areas.includes('rack'))queueRackControlSync();};
 // A transport command this page sent the engine itself: the host tells the live room at once (optional host API).
 engine.onTransportCommand=command=>{try{freestyleHost()?.dawRoom?.nudgeEngine?.();}catch{}clientLog('engine-transport-sent',{command});};
 engine.onProjectLoaded=()=>{try{traceRoomReceive(freestyleHost()?.dawRoom);}catch{}try{bindRoomTransport();roomTransport.reset();}catch{}try{flScoreFollow.reset();}catch{}try{sessionBanner?.clearAlerts();paintSessionBanner();}catch{}syncMixRevision();mirrorUi?.syncProject();flLive?.sync();mirrorUi?.repaint();flSelectionRoomChanged({reset:true});addLeftTakes();};
@@ -5532,7 +5564,7 @@ engine.onTakePlaced=info=>{if(info.projectId!==engine.projectId)return;if(liveRe
 // Issue #4: the background half of a placed take. A refusal means Freestyle removed the placed clip.
 engine.onTakeSaved=info=>{if(info.projectId!==engine.projectId)return;if(!info.saved){renderAll();toast(`Freestyle did not keep the take: ${info.message}`);}};
 // Plug-in catalogs are read on pointer intent (hovering the rack +, the Add menu or the insert slots), so the lists are ready by the click.
-for(const [selector,options]of [['#add-channel',{effects:false}],['#main-menu',{effects:false}],['#effect-rack',{instruments:false}]])$(selector)?.addEventListener('pointerenter',()=>{try{warmPluginCatalogs(options);}catch{}},{passive:true});engine.monitor.addEventListener('connected',()=>syncMixRevision());window.addEventListener('online',()=>syncMixRevision());
+for(const [selector,options]of [['#rack',{effects:false}],['#add-channel',{effects:false}],['#main-menu',{effects:false}],['#effect-rack',{instruments:false}]])$(selector)?.addEventListener('pointerenter',()=>{try{warmPluginCatalogs(options);}catch{}},{passive:true});engine.monitor.addEventListener('connected',()=>syncMixRevision());window.addEventListener('online',()=>syncMixRevision());
 engine.onEditSettled=()=>{renderMixer();if(!engine.interacting)renderRack();requestMixerInspection();queueCloudWaveforms();};
 engine.onMetronome=renderMetronome;engine.onError=fail;
 // QA round 18: every refused save (rack steps, fills, rotate, paste, Piano notes…)

@@ -94,7 +94,9 @@ export function jumpTarget(list,tick,direction){
  if(direction<0){for(let i=stops.length-1;i>=0;i--)if(stops[i]<tick-margin)return stops[i];return null;}
  return stops.find(stop=>stop>tick+margin)??null;
 }
-export const sameMarkers=(a,b)=>JSON.stringify(normalizeMarkers(a))===JSON.stringify(normalizeMarkers(b));
+/** The same list, whatever order the fields of a marker come back in. */
+const listKey=list=>JSON.stringify(normalizeMarkers(list).map(marker=>Object.keys(marker).sort().map(key=>[key,marker[key]])));
+export const sameMarkers=(a,b)=>listKey(a)===listKey(b);
 
 /** Retained Undo/Redo for marker edits: each entry holds the whole list before and after. An
  * entry only applies while the saved list still equals what the entry recorded, so an edit made

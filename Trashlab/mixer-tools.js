@@ -175,7 +175,7 @@ async function defaultCall(name,args,options={}){
 export function chainTransform(plugins,{op,id,type,name,index,to,bypassed}={}){
   const rows=normalizeLoadedPlugins(plugins).filter(plugin=>Number.isInteger(plugin.index)).map(plugin=>({...plugin}));const at=rows.findIndex(plugin=>identity(plugin)===id);
   if(op==='remove'){if(at<0)return null;rows.splice(at,1);}
-  else if(op==='insert'){rows.splice(Math.max(0,Math.min(Number.isInteger(index)?index:rows.length,rows.length)),0,{instance_id:`pending-${type}`,type_id:type,name:name||type,bypassed:bypassed===true,adding:true});}
+  else if(op==='insert'){rows.splice(Math.max(0,Math.min(Number.isInteger(index)?index:rows.length,rows.length)),0,{instance_id:id||`pending-${type}`,type_id:type,name:name||type,bypassed:bypassed===true,adding:true});}
   else if(op==='move'){if(at<0||!Number.isInteger(to))return null;const [moved]=rows.splice(at,1);rows.splice(Math.max(0,Math.min(to,rows.length)),0,moved);}
   else if(op==='bypass'){if(at<0)return null;rows[at].bypassed=bypassed===true;}
   else if(op==='swap'){if(at<0)return null;rows[at]={instance_id:`pending-${type}`,type_id:type,name:name||type,bypassed:false,adding:true};}
@@ -303,7 +303,9 @@ export class MixerToolsController {
     this.history=history&&typeof history.beginExternalStep==='function'?history:null;this.historyController=typeof historyController==='function'?historyController:null;this.historyDepth=0;this.onChainChanged=typeof onChainChanged==='function'?onChainChanged:null;this.chainPreview=typeof chainPreview==='function'?chainPreview:null;
     this.project=project;this.liveLaneIds=typeof liveLaneIds==='function'?liveLaneIds:null;this.inventory=inventory&&typeof inventory.scope==='function'&&inventory.cache?inventory:null;this.projectId=project?.cloud?.projectId||project?.id;this.contextTrackId=project?.cloud?.trackId;
     if(!this.projectId||!this.contextTrackId)throw new Error('Load a Freestyle project before opening its mixer tools.');
-    this.assertScope=assertScope;this.assertCurrent=typeof assertCurrent==='function'?assertCurrent:null;this.rawCall=async(name,args,options)=>{this.assertScope();const result=await call(name,args,options);this.assertScope();return result;};this.call=async(name,args,options)=>unpackMixerResult(await this.rawCall(name,args,options));this.action=action;this.onChanged=onChanged;this.onError=onError;this.fetch=fetchImpl;this.liveControl=liveControl;this.parameterWrites={pending:new Map(),inflight:new Map(),chain:Promise.resolve()};
+    this.assertScope=assertScope;this.assertCurrent=typeof assertCurrent==='function'?assertCurrent:null;this.rawCall=async(name,args,options)=>{this.assertScope();const result=await call(name,args,options);this.assertScope();return result;};this.call=async(name,args,options)=>unpackMixerResult(await this.rawCall(name,args,options));
+    // For a read that others join: whether its reader still wants the answer is not their concern.
+    this.sharedCall=async(name,args)=>{this.assertScope();return unpackMixerResult(await call(name,args));};this.action=action;this.onChanged=onChanged;this.onError=onError;this.fetch=fetchImpl;this.liveControl=liveControl;this.parameterWrites={pending:new Map(),inflight:new Map(),chain:Promise.resolve()};
     this.state=project.cloud.rawState||{};this.channel=channel;this.target=channel?.id==='master'||channel?.type==='bus'||channel?.kind==='bus'||!channel?{kind:'bus',id:channel?.busId||channel?.bus_id||channel?.id||'master'}:{kind:'lane',id:channel?.laneId||channel?.cloudTrackId||(!channel?.patternSource?channel?.id:'')};
     this.operations=new Set(operations instanceof Set?operations:Object.keys(operations));this.mutationJournal=mutationJournal;this.pluginMutation=mutationJournal.get(copyKey(this.projectId,this.target.id))||null;this.catalogLoaded=false;this.copyJournal=copyJournal;this.copySources=null;this.copyReview=null;this.copyReceipt=copyJournal.get(copyKey(this.projectId,this.target.id))||null;
     this.parameterRetryMs=PARAMETER_READ_RETRY_MS;this.plugins=[];this.parameters=[];this.catalog=pluginCatalog(this.state);this.selectedIndex=null;this.readGeneration=0;this.parameterGeneration=0;this.parameterState=null;this.parameterPending=null;this.pluginListGeneration=0;this.busy=false;this.tab='slots';if(chain)this.trust(chain);
@@ -348,10 +350,10 @@ export class MixerToolsController {
   listLanePlugins(laneId,{cached=false}={}){
     // 339: listLanePlugins answers within 250 ms; when it had to answer from the
     // engine's last known chain it says stale:true (top level or in the response).
-    const args={...this.context(),lane_id:laneId},load=()=>this.call('list_plugins',args),cache=this.inventory?.cache;
-    if(!this.isRestMode||!cache)return load();
+    const args={...this.context(),lane_id:laneId},cache=this.inventory?.cache;
+    if(!this.isRestMode||!cache)return this.call('list_plugins',args);
     const lane=list(this.savedProject?.lanes||this.project?.cloud?.rawProject?.lanes).find(item=>item?.id===laneId);
-    return cache.read({...this.inventory.scope(),laneId,chain:lane?.pluginChain},load,{fresh:!cached}).then(result=>{this.assertScope();return result;});
+    return cache.read({...this.inventory.scope(),laneId,chain:lane?.pluginChain},()=>this.sharedCall('list_plugins',args),{fresh:!cached}).then(result=>{this.assertScope();return result;});
   }
   async refresh({readParameters=true,cached=false}={}){
     const selected=identity(this.plugins.find(plugin=>plugin.index===this.selectedIndex)),target={...this.target},generation=++this.readGeneration;
@@ -1004,7 +1006,7 @@ export class MixerToolsController {
       const added=typeof instance==='string'?this.plugins.filter(plugin=>identity(plugin)===instance):this.plugins.filter(plugin=>!before.has(identity(plugin)));if(added.length!==1)return null;
       const original=identity(added[0]),index=added[0].index;let restore=null;
       return{detail:{laneId:this.target.id,op:'add',type:id,index,instanceId:original},
-        previewUi:direction=>this.preview(direction==='undo'?{op:'remove',id:original}:{op:'insert',type:id,name,index})(),
+        previewUi:direction=>this.preview(direction==='undo'?{op:'remove',id:original}:{op:'insert',id:original,type:id,name,index})(),
         // Redo brings the plug-in back as Undo removed it (its saved state and instance id, when Freestyle returned them).
         undo:()=>this.historyRun(async controller=>{const current=this.resolveInstance(original);await MixerToolsController.removeById(controller,current,name);restore=lanePluginRestoreArguments(controller.pluginMutation?.result,id);return{removed:current};},{read:false}),
         redo:()=>this.historyRun(async controller=>{const created=await MixerToolsController.addAt(controller,id,index,false,restore);this.aliasInstance(this.resolveInstance(original),created);return{added:created};},{read:false})};
@@ -1020,7 +1022,7 @@ export class MixerToolsController {
       // type at the same slot with its bypass, default settings.
       let restore=lanePluginRestoreArguments(this.pluginMutation?.result,type);
       return{detail:{laneId:this.target.id,op:'delete',type,index,bypassed,instanceId:original,restoresState:!!restore?.state},
-        previewUi:direction=>this.preview(direction==='undo'?{op:'insert',type,name,index:restore?.position??index,bypassed:restore?.bypassed??bypassed}:{op:'remove',id:original})(),
+        previewUi:direction=>this.preview(direction==='undo'?{op:'insert',id:original,type,name,index:restore?.position??index,bypassed:restore?.bypassed??bypassed}:{op:'remove',id:original})(),
         undo:()=>this.historyRun(async controller=>{const created=await MixerToolsController.addAt(controller,type,restore?.position??index,restore?.bypassed??bypassed,restore);this.aliasInstance(this.resolveInstance(original),created);return{added:created,restoredState:controller.pluginMutation?.result?.restoredState===true};},{read:false}),
         redo:()=>this.historyRun(async controller=>{const current=this.resolveInstance(original);await MixerToolsController.removeById(controller,current,name);restore=lanePluginRestoreArguments(controller.pluginMutation?.result,type)??restore;return{removed:current};},{read:false})};
     });
@@ -1077,13 +1079,15 @@ export class MixerToolsController {
       const local=(payload,raw)=>{
         // removed:{instanceId,live,saved} is Freestyle's own receipt for both chains (top level of the action result).
         const removed=raw?.removed??payload?.removed;if(removed?.instanceId!==instanceId||removed.saved!==true&&saved||live&&removed.live!==true)return false;
+        const known=this.liveChainRead===laneId||this.plugins.some(plugin=>identity(plugin)===instanceId);
         this.plugins=normalizeLoadedPlugins(this.plugins.filter(plugin=>identity(plugin)!==instanceId).map((plugin,index)=>({...plugin,index})));
         // FL: the removed plug-in's window closes (the receipt is the chain read; no refresh follows).
         // Only that exact instance's windows: this controller may not have read the whole chain.
         closePluginWindowsFor({projectId:this.projectId,laneId,instanceId,reason:'removed'});
         // Mirrors Freestyle's own dense renumbering of the saved positions (338).
         const lane=list(this.savedProject?.lanes).find(item=>item?.id===laneId);if(lane&&Array.isArray(lane.pluginChain))lane.pluginChain=lane.pluginChain.filter(row=>row?.pluginKey!==instanceId).map((row,position)=>({...row,position}));
-        this.liveChainRead=laneId;return true;
+        // Undo and Redo delete without reading the chain first: what is left of it is not known here then.
+        if(known)this.liveChainRead=laneId;return true;
       };
       return{studio:lanePluginInstanceDeleteRequest({projectId:this.projectId,laneId,instanceId,trackId:track}),review:{instanceId,live,saved},local};
     },()=>!this.plugins.some(current=>identity(current)===instanceId)&&!list(savedLaneChain(this.savedProject,laneId)).some(row=>row?.pluginKey===instanceId));

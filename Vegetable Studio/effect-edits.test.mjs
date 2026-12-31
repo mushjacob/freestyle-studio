@@ -8,7 +8,7 @@ const chain=()=>[{index:0,instance_id:'a',name:'Reverb',bypassed:false,mix:1},{i
 const names=rows=>rows.map(row=>`${row.index}:${row.name}${row.bypassed?'(off)':''}@${row.mix}`);
 
 /** A Freestyle whose answers are held back until `open()`; `calls` is what arrived there, in order. */
-function setup({kind='lane',refuse=null,plugins=chain()}={}){
+function setup({kind='lane',refuse=null,plugins=chain(),presses=()=>0}={}){
  const server={plugins,calls:[],reads:0},states=new Map(),fails=[],paints=[],row={key:'r',kind,id:'t1'};let gate=Promise.resolve(),release=()=>{},refreshed=0,next=0;
  const hold=()=>{gate=new Promise(resolve=>{release=resolve;});},open=()=>release();
  const controller=(_,{chain:known})=>{const tool={plugins:known?structuredClone(known):[],trusted:!!known,catalogLoaded:true,pluginMutation:null,trust(rows){this.plugins=structuredClone(rows);this.trusted=true;return this;},savedOnlyPlugins:()=>[],
@@ -21,7 +21,7 @@ function setup({kind='lane',refuse=null,plugins=chain()}={}){
    move(plugin,to){return this.write(`move ${plugin.name} ${to}`,()=>{const list=server.plugins,at=list.findIndex(x=>x.instance_id===plugin.instance_id);list.splice(to,0,list.splice(at,1)[0]);server.plugins=list.map((x,index)=>({...x,index}));});},
    loadPlugin(id){return this.write('add '+id,()=>{server.plugins.push({index:server.plugins.length,instance_id:'new-'+ ++next,name:id,bypassed:false,mix:1});});}};return tool;};
  states.set('r',{plugins:chain()});
- const edits=createEffectEdits({states,keyOf:item=>item.key,savedRows:()=>null,controller,stamp:()=>({}),paint:()=>paints.push(names(edits.shown(row))),refresh:async()=>{refreshed++;},fail:error=>fails.push(error.message),refreshAfterMs:5});
+ const edits=createEffectEdits({states,keyOf:item=>item.key,savedRows:()=>null,controller,stamp:()=>({}),paint:()=>paints.push(names(edits.shown(row))),refresh:async()=>{refreshed++;},fail:error=>fails.push(error.message),refreshAfterMs:5,presses});
  return{edits,row,server,fails,paints,hold,open,refreshed:()=>refreshed,plugin:id=>edits.shown(row).find(item=>item.instance_id===id)};
 }
 
@@ -91,8 +91,13 @@ test('a project read that is older than the last change does not undo it on the 
 });
 test('Undo pressed while a change is still being sent shows at once; the change behind it stays',async()=>{
  const t=setup();t.hold();t.edits.bypass(t.row,t.plugin('a'));await tick();t.edits.move(t.row,t.plugin('c'),0);
- assert.equal(t.edits.hideLast(),true);assert.deepEqual(names(t.edits.shown(t.row)),['0:Reverb(off)@1','1:Delay@0.5','2:OTT(off)@1']);
- assert.equal(t.edits.hideLast(),true);assert.equal(t.plugin('a').bypassed,false);assert.equal(t.edits.hideLast(),false);
+ assert.ok(t.edits.hideLast());assert.deepEqual(names(t.edits.shown(t.row)),['0:Reverb(off)@1','1:Delay@0.5','2:OTT(off)@1']);
+ assert.ok(t.edits.hideLast());assert.equal(t.plugin('a').bypassed,false);assert.equal(t.edits.hideLast(),false);
  t.open();await t.edits.idle();assert.deepEqual(t.server.calls,['bypass Reverb','move OTT 0']);assert.deepEqual(names(t.edits.shown(t.row)),['0:OTT(off)@1','1:Reverb(off)@1','2:Delay@0.5']);
  const bus=setup({kind:'bus'});bus.hold();bus.edits.bypass(bus.row,bus.plugin('a'));assert.equal(bus.edits.hideLast(),false);bus.open();
+});
+test('an Undo press waits for the changes made before it, not for later ones',async()=>{
+ let presses=0;const t=setup({presses:()=>presses});t.hold();t.edits.bypass(t.row,t.plugin('a'));assert.equal(t.edits.busyBefore(1),true);
+ presses=1;t.edits.bypass(t.row,t.plugin('b'));assert.equal(t.edits.busyBefore(2),true);assert.equal(t.edits.busyBefore(0),true);t.open();
+ const later=setup({presses:()=>1});later.hold();later.edits.bypass(later.row,later.plugin('a'));assert.equal(later.edits.busyBefore(1),false,'made after press 1');assert.equal(later.edits.busyBefore(2),true);later.open();
 });

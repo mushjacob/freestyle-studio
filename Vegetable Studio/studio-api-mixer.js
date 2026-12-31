@@ -83,6 +83,8 @@ export function mixChangesFromApply(items){
 function isConflict(error){return [409,412].includes(error?.status??error?.statusCode);}
 function explicitRejection(error){return error?.operationUncertain!==true&&(error?.dispatched===false||error?.explicitRejection===true||[400,401,403,404,409,412,422,428,429].includes(error?.status??error?.statusCode));}
 
+/** So long a value set by hand counts as newer than what others did meanwhile. */
+export const HAND_VALUE_MS=5000;
 export class StudioApiMixer{
  constructor({engine,client=new StudioApiClient(),onChange=()=>{},onApplied=async()=>{},persistLaneMix=false,savedLaneMix=false,mixRevision=null,idFactory=()=>globalThis.crypto.randomUUID()}={}){
   if(!engine?.session||typeof client?.call!=='function'||typeof idFactory!=='function')throw new TypeError('Studio API mixer needs an engine, generated client and key factory.');
@@ -166,7 +168,7 @@ export class StudioApiMixer{
   * equals it; otherwise refuse before dispatch with studio_mixer_history_conflict. */
  setControl(target,control,value,{expected}={}){
   let scope,definition,intent;try{definition=targetControl(target,control,value);scope=this.capture();intent={scope,target:definition.target,control,value,...expected!==undefined?{expected}:{}};if(this.operation){if(this.operation.kind==='write'&&same(this.operation.intent,intent))return this.operation.promise;throw error('Wait for the current Studio API mixer request.','studio_mixer_busy');}if(this.engine.applying||this.engine.interacting)throw error('Finish the current edit before changing the mixer.','studio_mixer_busy');if(this.recoveryNeeded(scope))throw error('Inspect the previous mixer result before another edit. It will not be replayed.','studio_mixer_recovery_required');if(!this.savedRoute(definition,value,this.mixGuarded(scope))&&this.records.some(entry=>same(entry.intent,intent)&&entry.attempted&&!entry.savedConfirmed&&entry.status!=='not_sent'&&entry.status!=='rejected'&&entry.status!=='conflict'&&entry.status!=='confirmed_live'))throw error('This mixer apply already has an unresolved receipt. It will not be repeated.','studio_mixer_recovery_required');}catch(failure){return Promise.reject(failure);}
-  const generation=this.generation,entry={sequence:++this.sequence,scope:clone(scope),intent:clone(intent),target:clone(definition.target),control,requested:value,status:'preparing',attempted:false,liveApplyAcknowledged:false,savedConfirmed:false,audioVerified:false,before:null,after:null,request:null,receipt:null,error:null,detached:false},operation={kind:'write',intent,scope,phase:'preparing',promise:null};this.operation=operation;this.records.push(entry);
+  const generation=this.generation,entry={sequence:++this.sequence,scope:clone(scope),intent:clone(intent),target:clone(definition.target),control,requested:value,status:'preparing',attempted:false,liveApplyAcknowledged:false,savedConfirmed:false,audioVerified:false,before:null,after:null,request:null,receipt:null,error:null,detached:false},operation={kind:'write',startedAt:Date.now(),intent,scope,phase:'preparing',promise:null};this.operation=operation;this.records.push(entry);
   operation.promise=(async()=>{try{
    await this.engine.flush?.();this.assert(scope,generation);
    const guarded=this.mixGuarded(scope),fast=guarded&&expected===undefined,changes=[{target:definition.target,control,value}];let expectedRevision;
@@ -214,8 +216,10 @@ export class StudioApiMixer{
   }catch(failure){this.failed(entry,failure);throw Object.assign(failure,{studioMixerReceipt:clone(entry)});}finally{entry.detached=!this.current(scope,generation);if(this.operation===operation)this.operation=null;this.notify();}})().then(()=>({receipt:clone(entry),liveApplyAcknowledged:entry.liveApplyAcknowledged,savedConfirmed:entry.savedConfirmed,audioVerified:false,snapshot:this.snapshot()}));this.notify();return operation.promise;
  }
  /** The mix moved on while a value was on its way. What somebody just set is the newest value and is sent again on the current mix;
-  * a step of Undo or Redo only when nobody else changed the mix. */
- sendAgain(operation,attempt,resolution){if(resolution.revision==null)return false;return operation?.intent&&!own(operation.intent,'expected')?attempt<4:attempt===0&&resolution.explained;}
+  * a step of Undo or Redo, or a value that was on its way for long (an outage), only when nobody else changed the mix. */
+ sendAgain(operation,attempt,resolution){if(resolution.revision==null)return false;const byHand=!!operation?.intent&&!own(operation.intent,'expected'),old=Date.now()-(operation?.startedAt??Date.now())>HAND_VALUE_MS;
+  // Turning on moves the mix all the time: as long as only this person does, the value waits for its gap.
+  if(byHand&&resolution.explained)return attempt<60;return byHand?!old&&attempt<4:attempt===0&&resolution.explained;}
  /** 338: lane gain (≤4, the saved range), pan, mute and solo — pattern lanes
   * included — go through ONE updateLane guarded by the live mix revision. */
  laneMixRoute(definition,value){return definition.target.kind==='lane'&&!definition.master&&!!laneFields[definition.control]&&!(definition.control==='gain'&&!(finite(value)&&value>=0&&value<=4));}

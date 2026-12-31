@@ -250,14 +250,14 @@ export class CloudEngine{
  }
  // The local model stays editable while a batch is in flight: newer edits
  // coalesce into one pending model that is rebased and sent next.
- update(p,{held=false,waited=false}={}){if(!held&&!waited&&this.held?.take(p))return;if(held&&this.held)p=this.held.own(p);if(this.historyPending||this.patternHistory.busy||this.patternHistory.optimisticPending)throw new Error('Wait for the current pattern history request before editing.');if(!this.ready)return;this.sendRealtimeChanges(this.pending||this.sending||this.localBase||this.snapshot,p);this.pending=clone(p);this.held?.sent(this.pending);this.editSeq=(this.editSeq||0)+1;clearTimeout(this.timer);this.timer=null;if(!this.interacting&&!this.inFlight)this.scheduleIdleFlush();}
+ update(p,{held=false,waited=false}={}){if(!held&&!waited&&this.held?.take(p))return;if(held&&this.held)p=this.held.own(p);if(this.historyPending||this.patternHistory.busy||this.patternHistory.optimisticPending)throw new Error('Wait for the current pattern history request before editing.');if(!this.ready)return;this.sendRealtimeChanges(this.pending||this.sending||this.localBase||this.snapshot,p);this.pending=clone(p);this.pendingBatch||={};this.held?.sent(this.pending);this.editSeq=(this.editSeq||0)+1;clearTimeout(this.timer);this.timer=null;if(!this.interacting&&!this.inFlight)this.scheduleIdleFlush();}
  /** Resolves true once the edits made so far are saved, false once a save of them was refused (the model is then rolled back). Never forces a flush. */
  whenSaved(seq=this.editSeq||0){if((this.savedSeq||0)>=seq)return Promise.resolve(true);if((this.failedSeq||0)>=seq)return Promise.resolve(false);return new Promise(resolve=>{(this.saveWaiters||=[]).push({seq,resolve});});}
  settleSaveWaiters(){const waiters=this.saveWaiters||[];this.saveWaiters=waiters.filter(waiter=>{const done=(this.savedSeq||0)>=waiter.seq?true:(this.failedSeq||0)>=waiter.seq?false:null;if(done===null)return true;waiter.resolve(done);return false;});}
  // Explicit callers always drain. Background (idle) flushes never split an
  // active pointer gesture: its edits stay pending and are sent as one batch,
  // so one gesture is one history entry.
- flush({idle=false}={}){clearTimeout(this.timer);this.timer=null;const next=()=>this.inFlight?this.inFlight.then(next):this.pending&&!(idle&&this.interacting)?this.flush({idle}):this.settleLocalModel();if(this.inFlight)return this.inFlight.then(next);if(!this.pending||!this.ready||idle&&this.interacting)return Promise.resolve(this.settleLocalModel());const seq=this.editSeq||0;this.inFlight=this.flushBatch().finally(()=>{this.inFlight=null;if(this.pending&&!this.interacting&&this.ready)this.scheduleIdleFlush();
+ flush({idle=false}={}){clearTimeout(this.timer);this.timer=null;const next=()=>this.inFlight?this.inFlight.then(next):this.pending&&!(idle&&this.interacting)?this.flush({idle}):this.settleLocalModel();if(this.inFlight)return this.inFlight.then(next);if(!this.pending||!this.ready||idle&&this.interacting)return Promise.resolve(this.settleLocalModel());const seq=this.editSeq||0,batch=this.sendingBatch=this.pendingBatch||{};this.pendingBatch=null;this.inFlight=this.flushBatch().finally(()=>{this.inFlight=null;this.sendingBatch=null;batch.refused=(this.savedSeq||0)<seq;if(this.pending&&!this.interacting&&this.ready)this.scheduleIdleFlush();
   // Whatever ended this batch (including a refusal before any write), its edits are settled for whenSaved().
   if((this.savedSeq||0)<seq)this.failedSeq=Math.max(this.failedSeq||0,seq);this.settleSaveWaiters();});return this.inFlight.then(next);}
  scheduleIdleFlush(){clearTimeout(this.timer);this.timer=setTimeout(()=>{this.timer=null;this.flush({idle:true}).catch(e=>{if(!e?.editRejectionReported)this.onError(e);});},EDIT_COALESCE_MS);}
@@ -275,7 +275,9 @@ export class CloudEngine{
     const maybeWritten=requests.length>0||e.operationUncertain===true||e.operationCommitted===true,blockedBefore=this.patternHistory.blocked;document.body.classList.add('cloud-error');let refreshed=true;await this.session.refresh().catch(()=>{refreshed=false;});
     // Edits made after the refused one stay: they go onto the re-read project and are sent next.
     let kept=null;if(this.pending&&refreshed&&this.session.project)try{const ids=this.session.lastApplyIdMap||{};kept=rebaseLocalEdits(this.pending,local,this.session.project,{patterns:{...this.rebaseIds?.patterns,...ids.patterns},placements:{...this.rebaseIds?.placements,...ids.placements}});}catch{kept=null;}
-    const queued=!!this.pending&&!kept,droppedSeq=queued?this.editSeq||0:seq;this.pending=null;if(this.session.project)this.accept(this.session.project,kept||this.session.project);if(kept)this.pending=kept;
+    const queued=!!this.pending&&!kept,droppedSeq=queued?this.editSeq||0:seq;if(queued&&this.pendingBatch){this.pendingBatch.refused=true;this.pendingBatch=null;}
+    // They are what is on the screen from now on: an edit made while it is drawn builds on them.
+    this.pending=kept;if(this.session.project)this.accept(this.session.project,kept||this.session.project);
     // QA round 19: a 412 is a definite refusal of that write. It never wipes the
     // whole journal: the re-read saved project becomes the baseline (each older
     // step still checks its own target before it is applied).

@@ -10,6 +10,17 @@ test('a clip is finished when it gets its source and its exact length, nothing e
  assert.deepEqual([...finishedClips({clips:[take(),take({id:'b'})]},{clips:[done(),take({id:'b'})]}).keys()],['take-1']);
  assert.equal(finishingChange('cloudRaw/audioSourceId',null,'src-1'),true);assert.equal(finishingChange('length',6.774,6.773334),true);assert.equal(finishingChange('start',0,4),false);assert.equal(finishingChange('name','A','B'),false);
 });
+test('the exact length can come first and the source later',()=>{
+ const rounded=take(),exact=take({durationSec:3.386667,sourceDurationSec:3.386667});assert.equal(finishedClip(rounded,exact),true);assert.equal(finishedClip(exact,done()),true);assert.equal(finishedClip(rounded,take({durationSec:3})),false,'trimmed');
+ const row=take();carryFinished(row,new Map([['take-1',{from:rounded,to:exact}]]));assert.deepEqual([row.durationSec,row.audioSourceId],[3.386667,null]);carryFinished(row,new Map([['take-1',{from:exact,to:done()}]]));assert.equal(row.audioSourceId,'src-1');
+});
+test('the source can come first and the exact length later',()=>{
+ const named=take({durationSec:5.131,sourceDurationSec:5.131,audioSourceId:'src-1'}),exact=take({durationSec:5.130667,sourceDurationSec:5.130667,audioSourceId:'src-1'});
+ assert.equal(finishedClip(named,exact),true);assert.equal(finishedClip(named,named),false);assert.equal(finishedClip(named,{...exact,audioSourceId:'src-2'}),false,'another recording');assert.equal(finishedClip(named,{...exact,durationSec:4}),false,'trimmed');
+ const view=raw=>({outside:{audioClips:[{cloudId:raw.id,start:0,length:raw.durationSec*2,cloudRaw:raw}]},patterns:[]});assert.deepEqual([...savedLater(view(named),view(exact)).clips.keys()],['take-1']);
+ const entry={clipId:'take-1',before:{clipId:'take-1',geometry:{start_ms:0,duration_sec:5.131},metadata:{id:'take-1',sourceDurationSec:5.131,audioSourceId:'src-1'}},row:{...named},trimmed:{...named,durationSec:2}};
+ carryFinished(entry,new Map([['take-1',{from:named,to:exact}]]));assert.equal(entry.before.geometry.duration_sec,5.130667);assert.equal(entry.before.metadata.sourceDurationSec,5.130667);assert.equal(entry.row.durationSec,5.130667);assert.equal(entry.trimmed.durationSec,2);
+});
 test('retained Undo sides carry the finished values; a trimmed length stays',()=>{
  const clips=new Map([['take-1',{from:take(),to:done()}]]),side=(row,duration)=>({clipId:'take-1',geometry:{start_ms:0,duration_sec:duration,audio_offset_sec:0},canonical:{...row,durationSec:duration},metadata:{id:'take-1',sourceDurationSec:3.387,audioSourceId:null}});
  const entry={kind:'audio',clipId:'take-1',before:side(take(),3.387),after:side(take(),1.5)};carryFinished(entry,clips);

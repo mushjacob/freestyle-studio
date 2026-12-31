@@ -48,10 +48,11 @@ export function effectChangeLanded(change,plugins,before,resolve=id=>id){
  * ready()      settles when an edit of the project that is being sent has arrived
  * place(change)   settles when everything done before this change is saved; it notes the change's place in the Undo list there
  * clock()      counts everything that is done, so that Undo knows what came last
+ * presses()    counts the presses of Undo and Redo: each waits for the changes made before it, never for later ones
  * paint(row)   repaint what shows effects
  * refresh()    re-read the project; called once after the last added, removed or moved effect
  */
-export function createEffectEdits({states,keyOf,savedRows,controller,stamp,ready=async()=>{},paint=()=>{},refresh=async()=>{},fail=()=>{},log=()=>{},settled=()=>{},place=async()=>{},clock=()=>0,refreshAfterMs=600,freshMs=5000}={}){
+export function createEffectEdits({states,keyOf,savedRows,controller,stamp,ready=async()=>{},paint=()=>{},refresh=async()=>{},fail=()=>{},log=()=>{},settled=()=>{},place=async()=>{},clock=()=>0,presses=()=>0,refreshAfterMs=600,freshMs=5000}={}){
  const changes=new Map(),aliases=new Map(),live=new Map();let queue=Promise.resolve(),waiting=0,serial=0,refreshTimer=null;
  const resolve=id=>{let now=id;for(let hop=0;hop<8&&aliases.has(now);hop++)now=aliases.get(now);return now;};
  const of=key=>changes.get(key)||[];
@@ -106,12 +107,12 @@ export function createEffectEdits({states,keyOf,savedRows,controller,stamp,ready
  function soon(){clearTimeout(refreshTimer);refreshTimer=setTimeout(()=>{refreshTimer=null;if(waiting)return soon();Promise.resolve().then(refresh).catch(error=>log('effect-edits-refresh-error',{message:String(error?.message||error).slice(0,160)}));},refreshAfterMs);refreshTimer?.unref?.();}
  /** Show `change` now, send it when its turn comes. Resolves true once Freestyle has it, false when it was refused. */
  function send(row,change,work,{structural=false}={}){
-  const key=keyOf(row),list=of(key),placed=Promise.resolve(place(change)).catch(()=>{});Object.assign(change,{row,order:++serial,at:clock()});changes.set(key,[...list,change]);waiting++;paint(row);
+  const key=keyOf(row),list=of(key),placed=Promise.resolve(place(change)).catch(()=>{});Object.assign(change,{row,order:++serial,at:clock(),after:presses()});changes.set(key,[...list,change]);waiting++;paint(row);
   const started=globalThis.performance?.now?.()??Date.now();
   const sent=queue.then(()=>placed).then(async()=>{
    change.sent=true;
    try{await attempt(row,change,work);log('effect-edit',{kind:change.kind,ms:Math.round((globalThis.performance?.now?.()??Date.now())-started)});return true;}
-   catch(error){if(error?.name!=='AbortError')fail(error);return false;}
+   catch(error){change.refused=true;if(error?.name!=='AbortError')fail(error);return false;}
    finally{const left=of(key).filter(item=>item!==change);left.length?changes.set(key,left):changes.delete(key);waiting--;if(structural)soon();paint(row);settled();}
   });
   queue=sent;change.done=sent;return sent;
@@ -126,6 +127,8 @@ export function createEffectEdits({states,keyOf,savedRows,controller,stamp,ready
   shown,confirmed,resolve,states,
   changing:row=>of(keyOf(row)).length>0,
   get busy(){return waiting>0;},
+  /** Is a change on its way that was made before the Undo or Redo press number `press`? */
+  busyBefore:press=>press?[...changes.values()].flat().some(change=>change.after<press):waiting>0,
   idle:()=>queue.then(()=>waiting?edits.idle():undefined),
   bypass:(row,plugin,on)=>value(row,'bypass',plugin,typeof on==='boolean'?on:!plugin.bypassed,async(tool,current,change)=>{if(current.bypassed!==change.value)await tool.bypass(current,{expectedBypassed:current.bypassed});}),
   mix:(row,plugin,next)=>value(row,'mix',plugin,next,async(tool,current,change)=>{
@@ -158,8 +161,8 @@ export function createEffectEdits({states,keyOf,savedRows,controller,stamp,ready
   },
   /** Undo was pressed while the newest change is still on its way: the strip shows the chain without it right away. The Undo
    * itself follows as soon as the change has arrived (only tracks keep these changes as Undo steps). `at`: only when nothing was
-   * done after it. */
-  hideLast(at=null){const last=[...changes.values()].flat().filter(change=>!change.hidden).sort((a,b)=>a.order-b.order).at(-1);if(last?.row.kind!=='lane'||last.kind==='other'||at!==null&&last.at!==at)return false;last.hidden=true;paint(last.row);return true;},
+   * done after it. Returns the change (`refused` once Freestyle did not take it). */
+  hideLast(at=null){const last=[...changes.values()].flat().filter(change=>!change.hidden).sort((a,b)=>a.order-b.order).at(-1);if(last?.row.kind!=='lane'||last.kind==='other'||at!==null&&last.at!==at)return false;last.hidden=true;paint(last.row);return last;},
   /** Any other work on one chain, in its turn. */
   run:(row,name,work)=>send(row,{kind:'other',id:null,name},tool=>work(tool),{structural:true})
  };
