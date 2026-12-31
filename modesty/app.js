@@ -2,6 +2,7 @@ import {HostRefresh} from './host-refresh.js';
 import {FirstTrackWait,OTHER_PROJECT,engineBusy} from './first-track.js';
 import {freestyleHost} from './freestyle-host-actions.js';
 import {installHostRecording} from './host-recording.js';
+import {microphoneReady,microphoneMenu} from './mic-choice.js';
 import {keepClicks} from './keep-clicks.js';
 keepClicks(document);
 import './freestyle-standalone-host.js';
@@ -199,7 +200,10 @@ audacityUi=new AudacityWorkspace({getProject:()=>project,engine,edit,menu,dialog
  effects:(c,track)=>{if(!engine.ready)return openCloudPanel().catch(fail);if(track&&audacityUi?.effectsPanel)return audacityUi.effectsPanel.toggle(track);if(!c)return toast('Select a track first.');mixerChannel=c.id;return openSelectedMixerTools().catch(fail);}
 }).mount();
 // Recording: take clip on the record track, grows while recording, settles into Freestyle's saved clip.
-audacityUi.recordingView=new AudacityRecordingView(audacityUi,{onError:fail,
+/** The microphone question and the list of inputs, in this view's menu rows. */
+const microphoneRows=(event,items)=>menu(event,items.map(item=>Array.isArray(item)?item:[item.label,'',()=>{},item.disabled===true]));
+audacityUi.microphone={label:()=>engine.micChoice?.label||'',open:button=>microphoneMenu(engine.micChoice,{menu:microphoneRows,button})};
+audacityUi.recordingView=new AudacityRecordingView(audacityUi,{onError:fail,microphoneReady:start=>microphoneReady(engine.micChoice,{menu:microphoneRows,button:$('#au-record')||$('#record'),start:()=>start().catch(fail)}),
  createTrack:async()=>{const {laneId}=await createCloudAudioTrack(engine,{name:'Audio '+(audacityUi.tracks.length+1)});return {laneId};},
  onTakeFailed:(error,take)=>{if(take?.file&&!take.persisted){const d=dialog('Captured take',`<p>${esc(error.message)}</p><p>The microphone take remains in memory. Save a copy before closing this tab.</p><button id="recover-take">Save captured audio</button>`);d.querySelector('#recover-take').onclick=()=>download(take.file,take.file.name);}}}).attach();
 // Realtime effects side panel (track stack + master effects) over the same public plug-in operations as the mixer tools.

@@ -27,7 +27,9 @@ export class TypingPianoAudition{
  releaseEntry(entry){if(entry.released)return;entry.released=true;try{if(typeof entry.voice?.release==='function')entry.voice.release();}catch(error){this.report(error);}}
  keyDown(event){
   const pitch=typingPianoPitch(event);if(pitch===null)return false;const key=physicalKey(event);
-  if(event.repeat||this.held.has(key))return true;
+  if(event.repeat)return true;
+  // A new press of a key that counts as held: its key-up went to another window (a screenshot shortcut, a menu).
+  if(this.held.has(key)){const lost=this.held.get(key);this.held.delete(key);this.releaseEntry(lost);}
   const entry={key,pitch,voice:null,released:false};this.held.set(key,entry);
   try{entry.voice=this.startVoice(this.getChannel(),pitch,FL_PIANO_TYPING_VELOCITY);if(!entry.voice||typeof entry.voice.release!=='function'||!entry.voice.ready||typeof entry.voice.ready.then!=='function')throw TypeError('Typing audition needs an owned voice lease.');
    Promise.resolve(entry.voice.ready).then(ready=>{if(ready===false&&this.held.get(key)===entry){this.held.delete(key);this.releaseEntry(entry);}},error=>{if(this.held.get(key)!==entry)return;this.held.delete(key);this.releaseEntry(entry);this.report(error);});

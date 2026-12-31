@@ -51,7 +51,7 @@ export function installRegionTools(api){
  const toast=message=>api.toast?.(message),fail=error=>api.fail?.(error);
  const controller=api.controller||new RegionGainFadeController({client:()=>api.studioClient?.()||null,scope:()=>{const projectId=api.projectId?.();return projectId?{projectId}:null;},history:()=>api.history?.()||null,log:(event,detail)=>api.log?.(event,detail),
   onChange:(clipId,kind)=>{if(kind==='gain')api.invalidateWaveform?.(clipId);paintFades();if(!inspectorFocused())api.renderInspector?.();}});
- let projectKey=null;const recordState={armed:null,armedKind:null,monitor:new Set(),countInBars:0};
+ let projectKey=null;const recordState={armed:null,armedKind:null,monitor:new Set(),countInBars:1/* as in Freestyle's own studio */};
  const inspectorFocused=()=>!!doc.activeElement?.closest?.('#logic-inspector [data-region-edit]');
  const clipFor=element=>api.findClip?.(element?.dataset?.clip)||null;
  const audio=clip=>!!clip&&!clip.patternId&&typeof clip.cloudId==='string';

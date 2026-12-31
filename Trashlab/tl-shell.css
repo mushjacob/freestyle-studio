@@ -227,13 +227,18 @@ body.tl-app button,body.tl-app input,body.tl-app select,body.tl-app textarea{fon
 .tl-app #playlist .track-lane:nth-child(8n+5){--tl-c:#f5c518}.tl-app #playlist .track-lane:nth-child(8n+6){--tl-c:#ff8a1f}.tl-app #playlist .track-lane:nth-child(8n+7){--tl-c:#ff3b4e}.tl-app #playlist .track-lane:nth-child(8n+8){--tl-c:#ff4fb3}
 .tl-app #playlist .lane-grid{background-color:color-mix(in srgb,var(--tl-c) 14%,#000)!important;background-image:linear-gradient(90deg,rgba(255,255,255,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.03) 1px,transparent 1px)!important;background-size:var(--grid-major,var(--bar)) 100%,var(--grid-mid,calc(var(--bar)/4)) 100%!important}
 .tl-app #playlist .track-lane:nth-child(even) .lane-grid{background-color:color-mix(in srgb,var(--tl-c) 14%,#000)!important}
-.tl-app #playlist .track-lane.logic-track-selected .lane-grid{background-color:color-mix(in srgb,var(--tl-c) 19%,#000)!important}
+/* the selected track: its own colour in the header, a wide colour bar, and a line above and below the whole row */
+.tl-app #playlist .track-lane.logic-track-selected .lane-grid{background-color:color-mix(in srgb,var(--tl-c) 30%,#000)!important;box-shadow:inset 0 1.5px 0 var(--tl-line),inset 0 -1.5px 0 var(--tl-line)}
+.tl-app #playlist .track-lane.logic-track-selected{--tl-line:color-mix(in srgb,var(--tl-c) 80%,#fff)}
 .tl-app #playlist .track-lane.logic-empty-row,.tl-app #playlist .track-lane.logic-empty-row .lane-grid{background:#000!important;background-image:none!important;border-color:transparent!important}
 .tl-app #playlist .track-lane.logic-empty-row .track-label{background:#000!important;border:0!important;box-shadow:none!important}
 /* track header */
 .tl-app #playlist .track-label.logic-track-header:not(.logic-track-empty){display:grid!important;grid-template-columns:22px 22px minmax(0,1fr) 20px 26px 26px 4px 19px;grid-template-rows:28px 13px minmax(0,1fr);align-items:center;gap:0!important;padding:0 30px 0 10px!important;border:0!important;color:#fff!important;font:500 13px/1 var(--tl-font)!important;overflow:hidden;box-sizing:border-box;
  background:linear-gradient(to right,var(--tl-row) 0 calc(var(--tl-list) - 4px),var(--tl-c) calc(var(--tl-list) - 4px) var(--tl-list),#000 var(--tl-list))!important;transition:--tl-row .12s}
-.tl-app #playlist .track-lane.logic-track-selected .track-label.logic-track-header:not(.logic-track-empty){--tl-row:var(--tl-row-sel)}
+.tl-app #playlist .track-lane.logic-track-selected .track-label.logic-track-header:not(.logic-track-empty){--tl-row:color-mix(in srgb,var(--tl-c) 34%,#24282d);box-shadow:inset 0 1.5px 0 var(--tl-line),inset 0 -1.5px 0 var(--tl-line),inset 5px 0 0 var(--tl-c)!important}
+.tl-app #playlist .track-lane.logic-track-selected .logic-track-header .logic-track-icon{color:color-mix(in srgb,var(--tl-c) 55%,#fff)!important}
+.tl-app #playlist .track-lane.logic-track-selected .logic-track-name{font-weight:700!important}
+.tl-app #playlist .track-lane.logic-track-selected .track-label :is(.tl-track-fx,.tl-track-mic,.tl-track-expand,.track-enable:not(.off),.logic-track-s:not(.on)){background:rgba(0,0,0,.34)!important}
 .tl-app #playlist .logic-track-main,.tl-app #playlist .logic-track-buttons{display:contents!important}
 .tl-app #playlist .logic-track-icon{grid-column:1;grid-row:1;width:16px!important;height:18px!important;flex:none;margin:0!important;background:none!important;border-radius:0;color:var(--tl-c)!important;display:flex;justify-content:flex-start}
 .tl-app #playlist .logic-track-header .logic-track-icon{color:var(--tl-c)!important}
@@ -259,6 +264,9 @@ body.tl-app button,body.tl-app input,body.tl-app select,body.tl-app textarea{fon
 .tl-app #playlist .tl-track-expand[aria-pressed="true"] svg{transform:rotate(180deg)}
 .tl-app #playlist .tl-track-expand:hover{background:var(--tl-chip-hover)!important}
 .tl-app #playlist .tl-track-fx{position:absolute;left:28px;top:27px;height:15px!important;min-height:0!important;padding:0 6px!important;border-radius:8px!important;background:var(--tl-chip)!important;color:#fff!important;font:600 10.5px/15px var(--tl-font)!important;white-space:nowrap}
+.tl-app #playlist .tl-track-mic{display:none;position:absolute;left:76px;top:27px;max-width:138px;height:15px!important;min-height:0!important;padding:0 7px 0 4px!important;border-radius:8px!important;background:var(--tl-chip)!important;color:#fff!important;font:600 10.5px/15px var(--tl-font)!important;align-items:center;gap:3px}
+.tl-app #playlist .track-lane.logic-track-selected .tl-track-mic{display:flex}
+.tl-app #playlist .tl-track-mic svg{width:11px;height:11px;flex:none}.tl-app #playlist .tl-track-mic span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tl-app #playlist .tl-track-mic:hover{background:var(--tl-chip-hover)!important}
 .tl-app #playlist .tl-track-fx:hover{background:var(--tl-chip-hover)!important}.tl-app #playlist .tl-track-fx:active{transform:scale(.94)}
 .tl-app #playlist input.logic-track-volume{position:absolute;left:28px;top:52px;width:182px;max-width:none;min-width:0;flex:none;height:16px;margin:0!important;--tl-fill-color:var(--tl-c);--tl-track:#282c31}
 .tl-app #playlist input.logic-track-volume::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:10px;border-radius:50%;background:#fff;margin-top:-4px;box-shadow:0 0 0 0 rgba(255,255,255,.18);transition:box-shadow .12s ease,transform .1s ease}

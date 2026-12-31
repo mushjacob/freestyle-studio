@@ -68,6 +68,18 @@ host.recording = {
 // events: "recording" (state), "recording-take" (take)
 ```
 
+How the views use it (`host-recording.js`, `mic-choice.js`, 2026-12-31):
+
+- **Where a take starts.** From a stop: at the view's cursor, always sent as `startSec`, never the position where the
+  song was stopped last. Over a rolling song: no `startSec`; the clip is drawn from where the song is when `start`
+  resolves.
+- **Count-in.** From a stop the song needs time before the take, or it starts before the microphone is open and the
+  take is late. The views send one bar (4 beats) by default, the person's own setting if there is one, and 1 beat at
+  least when the count-in is off. Over a rolling song: 0.
+- **Which microphone.** The first take of a browser tab asks (`inputs()`, virtual devices such as loopback drivers
+  last); the answer starts the take and is sent as `micDeviceId` from then on. With one input only nothing is asked.
+  It can be changed at any time (right-click on Record; Trashlab's header; Audio Setup in Modesty).
+
 ## Live DAW room: `dawRoom`
 
 A view joins the project's `daw-sync` room (where Freestyle for Mac members' DAWs are) as a member with no DAW, to
