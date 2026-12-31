@@ -42,3 +42,10 @@ test('after a reload the saved effects of a bus are read live, like those of a t
  for(const kind of ['lane','bus']){assert.equal(slotsToRead({kind},[{index:null}]),true);assert.equal(slotsToRead({kind},[{index:0}]),false);assert.equal(slotsToRead({kind},undefined),false);}
  assert.equal(slotsToRead(null,[{index:null}]),false);
 });
+test('the selected strip of a visible Mixer has its live slots read without a click on it, once Freestyle is free',async()=>{
+ const {readFileSync}=await import('node:fs'),source=readFileSync(new URL('./app.js',import.meta.url),'utf8'),body=source.match(/let mixerFxWait=null;\nfunction readShownMixerFx\([\s\S]*?\n/)[0]+source.match(/\nfunction readShownMixerFx\(.*\n/)[0].slice(1);
+ assert.match(source,/if\(id==='mixer'\)\{requestMixerInspection\(\);readShownMixerFx\(\);\}/);
+ const renders=(plugins,{busyFor=0,shown=true}={})=>{let count=0,asked=0;new Function('setTimeout','clearTimeout','mixerShown','mixerFxReadable','currentMixerRow','mixerRowChannel','slotsToRead','renderEffects',`${body.split('\n').filter((line,i,all)=>all.indexOf(line)===i).join('\n')};readShownMixerFx();`)(run=>run(),()=>{},()=>shown,()=>++asked>busyFor,()=>({kind:'bus',id:'master'}),()=>({plugins}),slotsToRead,()=>{count++;});return[count,asked];};
+ assert.deepEqual(renders([{index:null}]),[1,1]);assert.deepEqual(renders([{index:null}],{busyFor:3}),[1,4]);assert.deepEqual(renders([{index:null}],{busyFor:1000}),[0,41]);
+ assert.deepEqual(renders([{index:0}]),[0,0]);assert.deepEqual(renders([{index:null}],{shown:false}),[0,0]);
+});
