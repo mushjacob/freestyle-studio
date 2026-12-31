@@ -76,7 +76,7 @@ export function classifyBatchOutcome(clips,ops){
 const laneSnapshot=(clips,lanes)=>JSON.stringify(clips.filter(clip=>lanes.has(clip.laneId)).map(clip=>[clip.id,clip.laneId,clip.startMs,clip.durationSec,clip.audioOffsetSec]).sort());
 /** Pauses before an edit goes out again because the timeline had moved on. */
 export const MOVED_ON_MS=[0,250,700,1500,3000];
-const movedOn=error=>Number(error?.status??error?.result?.status)===412&&['timeline_revision_conflict','conflict','clip_changed'].includes(error?.code??error?.result?.code??error?.result?.error?.code);
+export const movedOn=error=>Number(error?.status??error?.result?.status)===412&&['timeline_revision_conflict','conflict','clip_changed'].includes(error?.code??error?.result?.code??error?.result?.error?.code);
 /** A take Freestyle has just finished is a fraction of a millisecond shorter than it was (see finished-clips.js). */
 const nearly=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=.002,unchanged=(row,old)=>!!row&&!!old&&row.laneId===old.laneId&&sameStart(row.startMs,old.startMs)&&close(row.audioOffsetSec,old.audioOffsetSec)&&nearly(row.durationSec,old.durationSec);
 /** An edit is about certain clips. When these are as it expects them, it holds for the new revision too: its arguments for that one, with

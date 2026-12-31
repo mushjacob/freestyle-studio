@@ -131,7 +131,7 @@ export class PatternRackController extends EventTarget {
     const payload=clone(args);this.mine.add(payload);
     try{const result=await this.session.action(name,payload,{refresh:false,idempotencyKey:key,confirmedDestructive:destructive});onResult?.(result);return result;}
     catch(error){
-      if(!definiteCloudRejection(error)||isIdempotencyInProgress(error)){this.pendingWrite={...request,onResult,message:`${label}: the cloud receipt is uncertain (${error.message}). Retry sends the original request.`};this.uncertainProjects.add(projectId);this.changed();}
+      if(!definiteCloudRejection(error)||isIdempotencyInProgress(error)){this.pendingWrite={...request,key:error.idempotencyKey??key,onResult,message:`${label}: the cloud receipt is uncertain (${error.message}). Retry sends the original request.`};this.uncertainProjects.add(projectId);this.changed();}
       throw error;
     }
   }
@@ -330,11 +330,14 @@ export class PatternRackController extends EventTarget {
     else{const id=String(args.placement_id||'');if(!id)return;entry={type:'placement-delete',placementId:id,restore:restoreOf(result)};}
     if(!this.batch){
       const batch=this.batch={projectId,entries:[]},flight=this.engine.inFlight;
-      const finish=()=>{if(this.batch===batch)this.batch=null;if(!batch.entries.length)return;this.push(batch.projectId,batch.entries.length===1?{...batch.entries[0],label:'Pattern clip edit'}:{type:'group',entries:batch.entries,label:'Pattern clip edit'});this.changed();};
+      let given;batch.done=new Promise(resolve=>{given=resolve;});
+      const finish=()=>{if(this.batch===batch)this.batch=null;given();if(!batch.entries.length)return;this.push(batch.projectId,batch.entries.length===1?{...batch.entries[0],label:'Pattern clip edit'}:{type:'group',entries:batch.entries,label:'Pattern clip edit'});this.changed();};
       Promise.resolve(flight).catch(()=>{}).finally(()=>this.timers.setTimeout(finish,0));
     }
     this.batch.entries.push(entry);
   }
+  /** Resolves when the writes of the edit that runs now are a step of Undo. */
+  async recorded(){await this.batch?.done;}
   canonicalPlacement(id){
     const fromProject=project=>(project?.clips||[]).find(c=>String(c.cloudId||c.cloudRaw?.id)===id)?.cloudRaw;
     return canonicalRow(this.session,id)||fromProject(this.engine.session?.project)||fromProject(this.engine.snapshot)||null;

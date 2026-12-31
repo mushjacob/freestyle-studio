@@ -20,12 +20,13 @@ export function selectionMark(w){
 export const settleSelection=(w,value)=>(w.turnMark??selectionMark(w)).set(value);
 /** `show(project)`: what the edit will do, shown at once and taken away when it is saved (or refused).
  * `step`: the history (w.ownedView) that keeps its way back, so it becomes a step of Undo. `select`: the selection it leaves.
+ * `or`: the history that keeps it instead when the edit is about an instrument clip.
  * `chain`: {undo,redo} show the step in the effects panel and return what takes it away again.
  * `mix`: `show` changes values of the mixer. `picture`: {undo,redo} of an edit that is on screen already (a fader). `alone`: it builds on no other edit. `within`: part of a turn that is running already (Undo and Redo call the same code). */
-export function takeTurn(w,label,action,{within=false,show=null,mix=false,step=null,select=null,picture=null,chain=null,alone=false,settled=true}={}){
+export function takeTurn(w,label,action,{within=false,show=null,mix=false,step=null,or=null,select=null,picture=null,chain=null,alone=false,settled=true}={}){
  if(within)return own(w,action);
  const range=structuredClone(w.selection),mark=selectionMark(w);if(select)mark.set(select);
- const shown=show&&w.layers?w.layers.add(show,{mix}):{end:()=>{},undo:picture?.undo||null,redo:picture?.redo||null},mine=step&&w.steps?w.steps.edit({kind:step,undo:shown.undo,redo:shown.redo,...chain?{chain}:{},...picture?{fixed:true}:{},...select?{selection:{undo:range,redo:select}}:{}}):null,project=scopeOf(w);
+ const shown=show&&w.layers?w.layers.add(show,{mix}):{end:()=>{},undo:picture?.undo||null,redo:picture?.redo||null},mine=step&&w.steps?w.steps.edit({kind:step,...or?{or}:{},undo:shown.undo,redo:shown.redo,...chain?{chain}:{},...picture?{fixed:true}:{},...select?{selection:{undo:range,redo:select}}:{}}):null,project=scopeOf(w);
  const kept=()=>{try{return w.ownedView?.(step)?.past?.get(project)?.length||0;}catch{return 0;}},logged=()=>(w.ownedHistoryPast?.get(project)||[]).filter(kind=>kind===step).length;
  const task=editQueue(w).enqueue(label,async()=>{
   await free(w);if(project!==scopeOf(w))throw Object.assign(new Error('The project was changed before this edit was saved.'),{name:'AbortError'});

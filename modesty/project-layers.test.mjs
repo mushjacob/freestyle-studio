@@ -41,3 +41,9 @@ test('Undo and Redo show at once, also for an edit that is still being saved',as
  const again=w.steps.take('redo');assert.equal(again,step);const redo=t.layers.lay(again.redo);assert.deepEqual(t.seen(),[[0,2,0],[2,4,4]]);w.steps.giveBack('redo',again);redo();assert.deepEqual(t.seen(),[[0,8,0]]);
  await assert.rejects(takeTurn(w,'Trim',async()=>{throw new Error('no');},{step:true,show:p=>{p.audioClips=[];}}));assert.deepEqual(t.seen(),[[0,8,0]]);assert.equal(w.steps.past.length,0);
 });
+test('Undo of a copy that is not saved yet shows at once, also while the project already has it under another id',()=>{
+ const base={id:'p',bpm:120,audioClips:[],channels:[],clips:[{id:'a',cloudId:'a',patternId:'q',start:0,length:4,track:0,laneId:'l'}],cloud:{timelineLaneIds:['l']}};let real=base,copies=0;
+ const layers=new ProjectLayers({real:()=>real}),copy=project=>{project.clips.push({...project.clips[0],id:'copy-'+(++copies),cloudId:undefined,start:4});},starts=()=>layers.draw(()=>layers.project().clips.map(clip=>clip.start).join(' '));
+ const shown=layers.add(copy);assert.equal(starts(),'0 4');real={...base,clips:[...base.clips]};copy(real);assert.equal(starts(),'0 4');
+ const back=layers.lay(shown.undo);assert.equal(starts(),'0');const again=layers.lay(shown.redo);assert.equal(starts(),'0 4');again();shown.end();assert.equal(starts(),'0');back();assert.equal(starts(),'0 4');
+});

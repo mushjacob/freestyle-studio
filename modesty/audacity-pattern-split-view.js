@@ -48,7 +48,7 @@ export class AudacityPatternSplits {
   const w=this.workspace,projectId=scope(w),captured=this.captureContext(projectId),placement=()=>shown&&(w.layers?w.layers.find(shown):w.getProject().clips.find(row=>row.id===shown.id)??shown);
   if(this.uncertain(projectId))throw new Error('A previous split has an uncertain receipt. Inspect its cloud placements before another split.');
   const controller=new PatternSplitController({getProject:()=>w.getProject(),getPlacement:placement,getCursorSec:()=>cut,
-   flush:async()=>{await w.envelopeView?.controller.saveQueue;await w.engine.flush();this.assertContext(captured);},cloudCall:(name,args)=>{this.assertContext(captured);return w.engine.session.call(name,args);},
+   flush:async()=>{await w.envelopeView?.controller.saveQueue;await w.engine.flush();this.assertContext(captured);},cloudCall:(name,args)=>{this.assertContext(captured);const {session}=w.engine;return session.placementWrite?session.placementWrite(name,args,more=>session.call(name,{...args,...more})):session.call(name,args);},
    refresh:async(receiptScope,payload)=>{this.assertContext(captured);w.engine.applyPatternSplitReceipt(payload,{...captured,placementId:receiptScope.placementId,childId:receiptScope.childId,operation:receiptScope.operation});await w.envelopeView?.reload();}});
   this.pending.set(projectId,controller);
   try{

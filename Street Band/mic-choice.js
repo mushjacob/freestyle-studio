@@ -4,6 +4,10 @@ const TAB='freestyle:record-input',LAST='freestyle:record-input-last';
 const VIRTUAL=/blackhole|loopback|soundflower|vb-?(audio|cable)|voicemeeter|\bvirtual\b|aggregate|multi-output|stereo mix|\b(zoom|teams|discord|obs)\w*audio/i;
 const read=(store,key)=>{try{const value=JSON.parse(store?.getItem(key)||'null');return value&&typeof value.deviceId==='string'?value:null;}catch{return null;}};
 const write=(store,key,value)=>{try{store?.setItem(key,JSON.stringify(value));}catch{}};
+/** A browser that does not answer must not keep Record waiting. The question for permission may stay open as long as the person
+ * likes; Record pressed again after this time asks anew. */
+export const LIST_MS=3000,ASK_AGAIN_MS=5000;
+const within=(promise,ms)=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>resolve(null),ms);Promise.resolve(promise).then(value=>{clearTimeout(timer);resolve(value);},error=>{clearTimeout(timer);reject(error);});});
 const storage=name=>{try{return globalThis[name];}catch{return null;}};
 export class MicChoice extends EventTarget{
  /** recording: the host's recorder (`inputs()`). use({deviceId,label}): the input for the next takes. */
@@ -17,8 +21,8 @@ export class MicChoice extends EventTarget{
   this.use(this.input);this.dispatchEvent(new Event('change'));return this.input;
  }
  async list(){
-  let rows=[];try{rows=await this.recording?.inputs?.()||[];}catch{}
-  if(!rows.length)try{rows=(await this.media?.enumerateDevices?.()||[]).filter(row=>row.kind==='audioinput');}catch{}
+  let rows=[];try{rows=await within(this.recording?.inputs?.(),LIST_MS)||[];}catch{}
+  if(!rows.length)try{rows=(await within(this.media?.enumerateDevices?.(),LIST_MS)||[]).filter(row=>row.kind==='audioinput');}catch{}
   return rows;
  }
  /** The real inputs, virtual devices last. "Default" is only another name for one of them. Asks for the microphone when the
@@ -44,12 +48,12 @@ export class MicChoice extends EventTarget{
 }
 const under=button=>{const box=button.getBoundingClientRect();return{clientX:box.left,clientY:box.bottom+6,target:button,preventDefault(){},stopPropagation(){}};};
 /** Record was pressed. True: record now. False: the question is open in the view's own `menu`; its answer calls `start`. */
-export async function microphoneReady(choice,{menu,button,start}){
- if(!choice)return true;if(choice.asking)return false;
- choice.asking=true;try{
-  const question=await choice.question();if(!question)return true;
+export async function microphoneReady(choice,{menu,button,start,now=()=>Date.now()}){
+ if(!choice)return true;if(choice.asking&&now()-choice.asking.at<ASK_AGAIN_MS)return false;
+ const asking=choice.asking={at:now()};try{
+  const question=await choice.question();if(choice.asking!==asking)return false;if(!question)return true;
   menu(under(button),[{label:'Record with which microphone?',disabled:true},...choice.rows(question.inputs,{last:question.last,then:start})]);return false;
- }finally{choice.asking=false;}
+ }finally{if(choice.asking===asking)choice.asking=null;}
 }
 /** The inputs at any time, below `button`. */
 export async function microphoneMenu(choice,{menu,button}){

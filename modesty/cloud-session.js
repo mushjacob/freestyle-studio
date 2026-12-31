@@ -1,5 +1,6 @@
 import {isIdempotencyInProgress,definiteCloudRejection,retainInProgress} from './cloud-errors.js';
 import {completeCanonicalPlacements} from './audacity-canonical-placements.js';
+import {repeatPlacement} from './placement-again.js';
 /** Authoritative Freestyle cloud DAW session; no local instruments or audio rendering. */
 import {patternLengthBeats} from './pattern-preview.js';
 import {placementTiming} from './playlist-edits.js';
@@ -404,8 +405,10 @@ export class CloudSession extends EventTarget {
   }
   async hydrateCanonicalPlacements(state,project,{projectId=this.projectId,trackId=this.trackId,contextVersion=this.contextVersion||0,forceCanonical=false}={}){
     const container=state?.patternPlacements??state?.placements,current=array(container?.placements??container),summaries=array(project?.placements);
-    const canonical=completeCanonicalPlacements(project,projectId);if(canonical!==null){if(this.closed||this.projectId!==projectId||this.trackId!==trackId||(this.contextVersion||0)!==contextVersion)throw Object.assign(new Error('The cloud project changed while its canonical placements were loading.'),{name:'AbortError',code:'canonical_placement_scope_changed'});return {...state,patternPlacements:{placements:canonical},...(Array.isArray(state?.placements)?{placements:canonical}:{})};}
-    const needsHydration=forceCanonical||!Array.isArray(container?.placements??container)||container?.ok===false||container?.error||container?.isError||hasCanonicalTruncation(container)||current.some(entry=>{try{assertCompletePlacement(entry);return false;}catch{return true;}})||(!current.length&&summaries.length>0);
+    // A project read while a clip was being saved can count one more or less than it lists: then the list of its own is read.
+    let canonical=null,halfway=false;try{canonical=completeCanonicalPlacements(project,projectId);}catch(error){if(error.code!=='placement_count_differs')throw error;halfway=true;}
+    if(canonical!==null){if(this.closed||this.projectId!==projectId||this.trackId!==trackId||(this.contextVersion||0)!==contextVersion)throw Object.assign(new Error('The cloud project changed while its canonical placements were loading.'),{name:'AbortError',code:'canonical_placement_scope_changed'});return {...state,patternPlacements:{placements:canonical},...(Array.isArray(state?.placements)?{placements:canonical}:{})};}
+    const needsHydration=forceCanonical||halfway||!Array.isArray(container?.placements??container)||container?.ok===false||container?.error||container?.isError||hasCanonicalTruncation(container)||current.some(entry=>{try{assertCompletePlacement(entry);return false;}catch{return true;}})||(!current.length&&summaries.length>0);
     if(!needsHydration)return state;
     const check=()=>{if(this.closed||this.projectId!==projectId||this.trackId!==trackId||(this.contextVersion||0)!==contextVersion)throw Object.assign(new Error('The cloud project changed while its canonical placements were loading.'),{name:'AbortError',code:'canonical_placement_scope_changed'});};
     check();const result=body(await this.call('execute_pro_action',{project_id:projectId,track_id:trackId,action:'list_pattern_placements',arguments:{}}));check();
@@ -507,12 +510,15 @@ export class CloudSession extends EventTarget {
       try{await this.refresh();check();}catch(error){record.refreshError=error.message;}return record;
     }catch(error){record.recoveryError=error.message;throw error;}finally{delete record.verifying;}})();record.verifying=task;return task;
   }
+  /** A write about an instrument clip is sent again when only something else had changed (placement-again.js). */
+  placementWrite(name,args,send){const projectId=this.projectId;return repeatPlacement(name,args,{was:()=>this.rawProject?.placements,known:this.writtenPlacements??=new Map(),send,read:async()=>{const data=body(unpack(await this.call('get_project',{project_id:projectId})));return data?.project??data;}});}
   action(name,args={},options={}) {
     try{assertCompleteCanonicalData(args,'cloud action payload');if(['preview_pattern','update_pattern','create_pattern'].includes(name)&&args.pattern)assertCompletePattern(args.pattern.pattern?args.pattern:{pattern:args.pattern});}catch(error){return Promise.reject(error);}
     const task=async()=>{
       if(!this.projectId || !this.trackId)throw new Error('Load a Freestyle cloud project first.');
       if(!['stop_all_pattern_previews','stop_pattern_preview'].includes(name))this.assertNoInProgressWrites();const idempotencyKey=options.idempotencyKey??args.idempotency_key??uid(),request={project_id:this.projectId,track_id:this.trackId,action:name,arguments:args,idempotency_key:idempotencyKey,...(options.confirmedDestructive?{confirmed_destructive:true}:{})},record={callName:'execute_pro_action',projectId:this.projectId,trackId:this.trackId,idempotencyKey,request:structuredClone(request),status:'sending'};let result;
-      try{result=await this.call('execute_pro_action',request);}catch(error){this.retainInProgressWrite(record,error);throw error;}
+      const send=more=>{Object.assign(request,more);if(more.idempotency_key){record.idempotencyKey=more.idempotency_key;record.request=structuredClone(request);}return this.call('execute_pro_action',request);};
+      try{result=await this.placementWrite(name,args,send);}catch(error){if(record.idempotencyKey!==idempotencyKey)error.idempotencyKey=record.idempotencyKey;this.retainInProgressWrite(record,error);throw error;}
       const response=body(result);emit(this,'action',{name,args,result:response});
       if(options.refresh!==false)await this.refresh();return response;
     };

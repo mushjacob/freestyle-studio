@@ -1,7 +1,7 @@
 // Which microphone: asked once per tab, never a virtual device by itself.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {MicChoice,microphoneReady,microphoneMenu} from './mic-choice.js';
+import {ASK_AGAIN_MS,LIST_MS,MicChoice,microphoneReady,microphoneMenu} from './mic-choice.js';
 
 const memory=()=>{const rows=new Map();return{getItem:key=>rows.get(key)??null,setItem:(key,value)=>rows.set(key,value),rows};};
 const row=(deviceId,label)=>({deviceId,label}),BLACKHOLE=row('bh','BlackHole 2ch (Virtual)'),BUILT_IN=row('mic','MacBook Pro Microphone (Built-in)'),USB=row('usb','Scarlett 2i2 USB');
@@ -39,4 +39,12 @@ test('the microphone menu shows the current one and changes it at any time',asyn
  const {choice,used}=setup([BUILT_IN,USB]);choice.choose(BUILT_IN);let items,changes=0;choice.addEventListener('change',()=>changes++);await microphoneMenu(choice,{button,menu:(event,list)=>items=list});
  assert.deepEqual(items.slice(1).map(item=>item[1]),['✓','']);items[2][2]();assert.equal(choice.deviceId,'usb');assert.equal(changes,1);assert.equal(used.at(-1).deviceId,'usb');
  const empty=setup([]);await microphoneMenu(empty.choice,{button,menu:(event,list)=>items=list});assert.equal(items[1].label,'No microphone found');
+});
+test('a browser that does not answer: the list is given up after a moment, and Record pressed again asks anew',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});const settle=async()=>{for(let i=0;i<20;i++)await Promise.resolve();},never=()=>new Promise(()=>{});
+ const silent=new MicChoice({recording:{inputs:never},media:{enumerateDevices:never,getUserMedia:async()=>{throw new Error('no');}},tab:memory(),store:memory()});let answer=null;void ask(silent).ready().then(value=>{answer=value;});
+ for(let i=0;i<6;i++){await settle();t.mock.timers.tick(LIST_MS);}await settle();assert.equal(answer,true,'the take starts with the browser\'s own microphone');
+ let permit=null,time=0,asked=0;const waiting=new MicChoice({recording:{inputs:async()=>[BUILT_IN,USB].map(x=>permit?x:{deviceId:x.deviceId,label:''})},media:{getUserMedia:()=>{asked++;return new Promise(resolve=>{permit??=null;waiting.open=()=>{permit=true;resolve({getTracks:()=>[]});};});}},tab:memory(),store:memory()});
+ const shown=[],press=()=>microphoneReady(waiting,{button,menu:(event,items)=>shown.push(items),start(){},now:()=>time}),first=press();await settle();assert.equal(await press(),false,'the browser is still asking');assert.equal(asked,1);
+ time=ASK_AGAIN_MS;const second=press();await settle();assert.equal(asked,2);waiting.open();assert.equal(await second,false);assert.equal(shown.length,1);void first;
 });

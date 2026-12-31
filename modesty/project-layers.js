@@ -71,7 +71,7 @@ export class ProjectLayers{
  /** `change(project)` changes a copy of what is on screen; its difference shows at once.
   * Returns {end,undo,redo}: `end()` takes it away, `undo` and `redo` are the ways back and forth. */
  add(change,options){
-  let redo,undo;try{const before=this.draw(()=>this.project());if(!before)return none();const draft=copy(before),was=this.draft;this.draft=draft;try{change(draft);}finally{this.draft=was;}redo=projectDifference(before,draft,options);undo=projectDifference(draft,before,options);}catch{return none();}
+  let redo,undo;try{const before=this.draw(()=>this.project());if(!before)return none();const draft=copy(before),was=this.draft;this.draft=draft;try{change(draft);}finally{this.draft=was;}for(const kind of ['clips','audioClips'])comes(before[kind],draft[kind]);redo=projectDifference(before,draft,options);undo=projectDifference(draft,before,options);}catch{return none();}
   return{end:this.lay(redo),undo,redo};
  }
  /** The way from one picture to the other and back, for values that are shown already. */
@@ -96,6 +96,8 @@ export class ProjectLayers{
  get coming(){return this.list.flatMap(layer=>[...layer.clips.added,...layer.audioClips.added]);}
  clear(){if(!this.list.length)return;this.list=[];this.version++;this.paint();}
 }
+/** A clip that is new in the picture gets another id when it is saved: Undo finds it by its place. */
+function comes(before=[],after=[]){const old=new Set(before.map(idOf));for(const row of after)if(!old.has(idOf(row)))row.pending=true;}
 const none=()=>({end:()=>{},undo:null,redo:null});
 /** The steps as they were pressed, so that Undo and Redo show at once too. A step gets the way back it really had once it is saved. */
 export class ShownSteps{
