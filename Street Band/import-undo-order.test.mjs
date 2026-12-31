@@ -24,8 +24,14 @@ for(const [what,create]of Object.entries(make)){
   assert.equal((await history.undo()).status,'undone');assert.equal((await history.redo()).status,'committed');
   assert.equal((await history.undo()).status,'undone');assert.equal((await history.redo()).status,'committed');
  });
- test(`${what}: a pattern that really moved meanwhile is still noticed`,async()=>{
-  for(const change of [{startMs:500},{laneId:'other'},{patternId:'other'}]){const history=create(saved=>Object.assign(saved.placements[0],change));await history.undo();await assert.rejects(history.redo(),/Unrelated saved content changed/);}
+ test(`${what}: what somebody else saves meanwhile is noticed, and the step is done all the same`,async()=>{
+  for(const change of [{startMs:500},{laneId:'other'},{patternId:'other'}]){const history=create(saved=>Object.assign(saved.placements[0],change));assert.deepEqual((await history.undo()).others,[]);const done=await history.redo();assert.equal(done.status,'committed');assert.deepEqual(done.others,['/placements/0/'+Object.keys(change)[0]]);}
+ });
+ test(`${what}: a project that moves on again and again only delays the step; when it does not end, nothing was applied`,async()=>{
+  const refused=()=>Object.assign(new Error('The project timeline changed since that revision; nothing was applied.'),{status:412,explicitRejection:true}),history=create(),call=history.call,waits=[];history.pause=async ms=>{waits.push(ms);};
+  let left=4,sent=0;const keys=new Set();history.call=async(name,args,headers)=>{sent++;keys.add(headers.idempotencyKey);if(left-->0)throw refused();return call(name,args,headers);};
+  assert.equal((await history.undo()).status,'undone');assert.equal(sent,5);assert.equal(keys.size,5,'every try has its own key');assert.ok(waits.length===3&&waits.every((ms,at)=>!at||ms>waits[at-1]));
+  left=Infinity;await assert.rejects(history.redo(),error=>error.historyTransient===true&&error.operationUncertain===false);assert.equal(history.snapshot().status,'undone');left=0;assert.equal((await history.redo()).status,'committed','it can be pressed again');
  });
 }
 test('what others save while a file or a track is on its way does not cost the Undo step',async()=>{

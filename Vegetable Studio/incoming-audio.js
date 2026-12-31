@@ -14,8 +14,12 @@ export function peaksOf(channels,sampleRate,columns=COLUMNS){
   return{min,max,rms};
  })};
 }
-/** Length and waveform of a file the browser can read, else null. */
-export async function readAudioFile(file,{Context=globalThis.OfflineAudioContext}={}){
+/** Freestyle takes audio files up to this size. */
+export const MAX_AUDIO_BYTES=25*1024*1024;
+let reading=Promise.resolve();
+/** Length and waveform of a file the browser can read, else null. One at a time: a decoded file is many times its size. */
+export function readAudioFile(file,options){if(file.size>MAX_AUDIO_BYTES)return Promise.resolve(null);return reading=reading.then(()=>decodeAudioFile(file,options));}
+async function decodeAudioFile(file,{Context=globalThis.OfflineAudioContext}={}){
  try{const audio=await new Context(1,1,44100).decodeAudioData(await file.arrayBuffer());return audio.duration>0?{seconds:audio.duration,peaks:peaksOf(Array.from({length:Math.min(2,audio.numberOfChannels)},(_,index)=>audio.getChannelData(index)),audio.sampleRate)}:null;}catch{return null;}
 }
 /** Gives the provisional clip `element` the file's length (`widthOf(seconds)`, a CSS width) and its waveform, drawn as the view

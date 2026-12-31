@@ -1,3 +1,4 @@
+import {movedOn,onMovingRevision} from './moving-revision.js';
 import {captureAudioMoveHistory,audioMoveProtectedProject,audioMoveSide,audioMoveEqual,audioMoveInverse,audioMoveArguments,audioMoveTimelineTag,projectAudioMoveHistory} from './cloud-audio-move-history.js';
 import {assertCompletePattern,assertCompleteCanonicalData,serializeCloudPattern,normalizeCloudProject} from './cloud-session.js';
 import {carryFinished,detectedKey,finishedClip,finishingChange} from './finished-clips.js';
@@ -63,6 +64,18 @@ function onlyAddedAudio(baseline,next){
  const names=value=>value?.outside?.trackNames||{},strip=value=>{const copy=clone(value);for(const key of['audioClips','channels','trackNames'])delete copy?.outside?.[key];const counts=copy?.savedMetadata?.counts;if(counts&&typeof counts==='object')for(const key of['clips','lanes'])delete counts[key];return copy;};
  try{return kept('audioClips')&&kept('channels')&&Object.keys(names(baseline)).every(key=>names(baseline)[key]===names(next)[key])&&same(strip(baseline),strip(next));}catch{return false;}
 }
+/** The first content of a new project arrives a moment after it opens: tracks and clips were added, everything that was there is as before
+ * (an instrument channel may have got its track, see savedLater). */
+export const STARTER_MS=20000;
+export function onlyAddedRows(baseline,next){
+ try{
+  const copy=clone(next);let added=false;
+  for(const key of['clips','audioClips','channels']){const had=new Set((baseline.outside?.[key]||[]).map(row=>row.id)),rows=copy.outside?.[key]||[],kept=rows.filter(row=>had.has(row.id));if(kept.length!==had.size)return false;if(kept.length<rows.length)added=true;if(copy.outside?.[key])copy.outside[key]=kept;}
+  const names=copy.outside?.trackNames;if(names)for(const key of Object.keys(names))if(!(key in(baseline.outside?.trackNames||{}))){delete names[key];added=true;}
+  const now=copy.savedMetadata?.counts,then=baseline.savedMetadata?.counts;if(now&&then)for(const key of['clips','placements','lanes'])if(now[key]!==then[key]){if(then[key]===undefined)delete now[key];else now[key]=then[key];added=true;}
+  return added&&(same(baseline,copy)||!!savedLater(baseline,copy));
+ }catch{return false;}
+}
 /** What Freestyle completes by itself after a save, when nothing else differs: an instrument channel gets the track it plays through
  * (linked-instruments.js), a new audio clip its source and exact length (finished-clips.js). Null when anything was edited. */
 export function savedLater(baseline,next){
@@ -79,6 +92,19 @@ export function savedLater(baseline,next){
   if(!before||!after||before.id!==after.id||after.kind!=='plugin'||before.laneId||typeof after.laneId!=='string'||!after.laneId)return null;links.set(String(after.id),after.laneId);
  }
  return{links,clips};
+}
+/** The same when something else changed in that read too (a take is finished and its key detected while its copy is being saved): the
+ * baseline with only Freestyle's own part taken over, so that what is left is judged by itself. Null when there is no such part. */
+export function finishedMeanwhile(baseline,next){
+ if(!baseline||!next)return null;const out=clone(baseline),links=new Map(),clips=new Map(),at=(root,path)=>path.split('/').slice(1).reduce((value,key)=>value?.[key],root);let found=false;
+ for(const part of['savedMetadata','outside'])for(const field of['key','scale'])if(detectedKey(`/${part}/${field}`,out[part]?.[field],next[part]?.[field])){out[part][field]=clone(next[part][field]);found=true;}
+ const rows=new Map((next.outside?.audioClips||[]).map(row=>[row.id,row]));
+ if(Array.isArray(out.outside?.audioClips))out.outside.audioClips=out.outside.audioClips.map(row=>{const now=rows.get(row.id);if(!finishedClip(row.cloudRaw,now?.cloudRaw))return row;clips.set(now.cloudRaw.id,{from:row.cloudRaw,to:now.cloudRaw});return driftPaths(row,now,1000).every(({path})=>finishingChange(path.slice(1),at(row,path),at(now,path)))?clone(now):row;});
+ for(const {path}of driftPaths(baseline.patterns,next.patterns,1000)){
+  if(!/^\/\d+\/(.+\/)?sources\/\d+\/laneId$/.test(path))continue;const before=at(baseline.patterns,path.slice(0,-7)),after=at(next.patterns,path.slice(0,-7));
+  if(before&&after&&before.id===after.id&&after.kind==='plugin'&&!before.laneId&&typeof after.laneId==='string'&&after.laneId)links.set(String(after.id),after.laneId);
+ }
+ if(links.size)withLinks(out,links);return found||clips.size||links.size?{baseline:out,links,clips}:null;
 }
 function withLinks(value,links){
  if(!value||typeof value!=='object')return;
@@ -189,8 +215,13 @@ export class CloudPatternHistory{
  invalidate(reason='Other project edits are outside this pattern history.',{force=false,code='history_invalidated',paths}={}){if(force||this.entries.length||this.blocked||this.operation){historyLog('history-invalidate',{code,reason,force,entries:this.entries.length,index:this.index,busy:this.busy,...paths?{paths}:{}});this.blocked=reason;this.notify();}}
  /** Steps made before that keep working: they carry the completed values from now on. */
  adoptSavedLater(next){const later=savedLater(this.baseline,next);if(!later)return false;for(const entry of this.entries){if(entry.kind==='pattern')withLinks(entry,later.links);carryFinished(entry,later.clips);}this.baseline=clone(next);historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,entries:this.entries.length});return true;}
+ /** Freestyle finished something of its own in the same read as another change: it is taken over first (always false: go on judging). */
+ takeFinished(next){
+  const later=finishedMeanwhile(this.baseline,next);if(!later)return false;for(const entry of this.entries){if(entry.kind==='pattern')withLinks(entry,later.links);carryFinished(entry,later.clips);}
+  this.baseline=later.baseline;historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,entries:this.entries.length,among:'others'});return false;
+ }
  /** True when the fresh project differs from the retained baseline; logs the paths. */
- drifted(project){let next;try{next=fingerprint(project);}catch(error){historyLog('history-drift',{code:'fingerprint_failed',error:error.message});return true;}if(same(next,this.baseline)||this.adoptSavedLater(next)||this.lateArrival(next))return false;if(cascadeOnly(this.baseline,next,this.cascades)){historyLog('history-cascade-adopted',{where:'drift',paths:driftPaths(this.baseline,next).length});this.baseline=clone(next);return false;}historyLog('history-drift',{code:'baseline_mismatch',operation:this.operation?.record?.kind??null,direction:this.operation?.record?.direction??null,paths:driftPaths(this.baseline,next)});return true;}
+ drifted(project){let next;try{next=fingerprint(project);}catch(error){historyLog('history-drift',{code:'fingerprint_failed',error:error.message});return true;}if(same(next,this.baseline)||this.adoptSavedLater(next)||this.takeFinished(next)||this.lateArrival(next)||this.starterArrival(next))return false;if(cascadeOnly(this.baseline,next,this.cascades)){historyLog('history-cascade-adopted',{where:'drift',paths:driftPaths(this.baseline,next).length});this.baseline=clone(next);return false;}historyLog('history-drift',{code:'baseline_mismatch',operation:this.operation?.record?.kind??null,direction:this.operation?.record?.direction??null,paths:driftPaths(this.baseline,next)});return true;}
  /** Another history owner (Playlist clipboard Paste/Cut/⌘B, audio Slice, and
   * their own Undo/Redo) saves an audio-clip change it retains and undoes
   * itself. While its write and adoption run, drift confined to the audio clips
@@ -199,7 +230,7 @@ export class CloudPatternHistory{
  beginOwnedAudioChange(){const token={until:Date.now()+OWNED_AUDIO_TTL_MS};(this.ownedAudio||=new Set()).add(token);return token;}
  endOwnedAudioChange(token){try{if(this.engine.project)this.observe(this.engine.project);}finally{this.ownedAudio?.delete(token);}}
  ownsAudioChange(){const now=Date.now();for(const token of this.ownedAudio||[])if(token.until<now)this.ownedAudio.delete(token);return !!this.ownedAudio?.size;}
- observe(project){const scope=this.context();let next;try{next=fingerprint(project);}catch{this.invalidate('Reload the complete canonical pattern before using history.');return;}if(!same(scope,this.scope)){this.dropReservations();this.entries=[];this.index=0;this.blocked=null;this.scope=clone(scope);this.baseline=clone(next);this.notify();return;}if(this.busy||this.externalPending)return;if(this.baseline&&!same(this.baseline,next)&&(this.adoptSavedLater(next)||this.lateArrival(next)))return;if(this.baseline&&!same(this.baseline,next)&&cascadeOnly(this.baseline,next,this.cascades)){historyLog('history-cascade-adopted',{where:'observe',paths:driftPaths(this.baseline,next).length});this.baseline=clone(next);return;}if(this.baseline&&!same(this.baseline,next)&&this.ownsAudioChange()&&audioOnlyDrift(this.baseline,next)){historyLog('history-owned-audio-adopted',{paths:driftPaths(this.baseline,next).length});this.baseline=clone(next);return;}if(this.baseline&&!same(this.baseline,next))this.invalidate('The project changed outside the retained pattern edit. Reopen the project before using older history.',{code:'observed_project_changed',paths:driftPaths(this.baseline,next)});this.baseline=clone(next);}
+ observe(project){const scope=this.context();let next;try{next=fingerprint(project);}catch{this.invalidate('Reload the complete canonical pattern before using history.');return;}if(!same(scope,this.scope)){this.dropReservations();this.entries=[];this.index=0;this.blocked=null;this.scope=clone(scope);this.openedAt=Date.now();this.baseline=clone(next);this.notify();return;}if(this.busy||this.externalPending)return;if(this.baseline&&!same(this.baseline,next)&&(this.adoptSavedLater(next)||this.takeFinished(next)||this.lateArrival(next)||this.starterArrival(next)))return;if(this.baseline&&!same(this.baseline,next)&&cascadeOnly(this.baseline,next,this.cascades)){historyLog('history-cascade-adopted',{where:'observe',paths:driftPaths(this.baseline,next).length});this.baseline=clone(next);return;}if(this.baseline&&!same(this.baseline,next)&&this.ownsAudioChange()&&audioOnlyDrift(this.baseline,next)){historyLog('history-owned-audio-adopted',{paths:driftPaths(this.baseline,next).length});this.baseline=clone(next);return;}if(this.baseline&&!same(this.baseline,next))this.invalidate('The project changed outside the retained pattern edit. Reopen the project before using older history.',{code:'observed_project_changed',paths:driftPaths(this.baseline,next)});this.baseline=clone(next);}
  /** Expect Freestyle's placement echo of a lane mute/solo ([{laneId,field:'muted'|'soloed',value}]) for a short while. */
  expectCascade(list){const now=Date.now(),items=(Array.isArray(list)?list:[]).filter(item=>typeof item?.laneId==='string'&&['muted','soloed'].includes(item.field)&&typeof item.value==='boolean');this.cascades=[...(this.cascades||[]).filter(item=>item.until>=now&&!items.some(next=>next.laneId===item.laneId&&next.field===item.field)),...items.map(item=>({laneId:item.laneId,field:item.field,value:item.value,until:now+CASCADE_TTL_MS}))];}
  /** The app names the gesture behind its next saved edit (Paste, Clone…; a
@@ -616,17 +647,31 @@ export class CloudPatternHistory{
   if(same(token.scope,this.context()))try{this.baseline=fingerprint(this.engine.project);}catch{}
   historyLog('history-creation-released',{kind:token.kind,index:this.index,entries:this.entries.length});this.notify();return true;
  }
+ starterArrival(next){if(!this.baseline||Date.now()-(this.openedAt||0)>STARTER_MS||!onlyAddedRows(this.baseline,next))return false;historyLog('history-starter-adopted',{paths:driftPaths(this.baseline,next).length});this.baseline=clone(next);return true;}
  lateArrival(next){if(!this.arriving?.size||!this.baseline||![...this.arriving].some(token=>same(token.scope,this.context()))||!onlyAddedAudio(this.baseline,next))return false;historyLog('history-late-creation-adopted',{paths:driftPaths(this.baseline,next).length});this.baseline=clone(next);return true;}
- /** The step takes the place it has in time, below what was done meanwhile (and saved before it). `newest`: on top. */
- finishReleasedCreation(token,{newest=false}={}){
+ /** False: another project is open than the one this creation belongs to. */
+ belongsHere(token){try{return same(token.scope,this.context());}catch{return false;}}
+ releasedEntry(token){
   const label=creationLabel(token.kind),scope=this.context();if(!this.arriving?.has(token)||!same(token.scope,scope))throw failure(`The ${label} belongs to a different cloud project context.`,'pattern_history_scope_changed',{name:'AbortError'});
   if(this.busy||this.reserved.length||this.externalPending)throw failure('Wait for the current history operation.','pattern_history_busy');
   if(token.controller.busy||token.controller.snapshot().status!=='committed')throw failure(`Confirm the saved ${label} before publishing its history.`);
   if(this.records.some(record=>record.status==='uncertain'&&same(record.scope,scope)))throw failure('A retained history request is uncertain. Inspect the saved project before creating again.');
-  this.arriving.delete(token);if(this.blocked){this.entries=[];this.index=0;}
-  const externalId=++this.sequence,entry={kind:token.kind,externalId,place:token.place.number,...token.label?{label:token.label,source:token.source}:{}};this.externalEntries.set(externalId,token.controller);
-  let at=token.place.after?this.entries.indexOf(token.place.after)+1||this.index:0;while(this.entries[at]?.place<token.place.number)at++;at=newest?this.index:Math.min(at,this.index);
+  const externalId=++this.sequence,entry={kind:token.kind,externalId,place:token.place.number,...token.label?{label:token.label,source:token.source}:{}};this.externalEntries.set(externalId,token.controller);return entry;
+ }
+ /** The step takes the place it has in time, below what was done meanwhile (and saved before it). */
+ finishReleasedCreation(token){
+  const entry=this.releasedEntry(token);this.arriving.delete(token);if(this.blocked){this.entries=[];this.index=0;}
+  let at=token.place.after?this.entries.indexOf(token.place.after)+1||this.index:0;while(this.entries[at]?.place<token.place.number)at++;at=Math.min(at,this.index);
   this.entries.splice(at,0,entry);this.index++;if(this.entries.length>100){this.entries.shift();this.index--;}this.baseline=fingerprint(this.engine.project);this.blocked=null;this.notify();
+ }
+ /** Taken back before it was saved: it is removed by itself, and what was done since stays. Unless something new was done
+  * (`redoable()` is false, or its neighbour in the list is gone), Redo brings it back at the place it has in time. */
+ async withdrawReleasedCreation(token,{redoable=()=>true}={}){
+  const entry=this.releasedEntry(token),done=await this.applyExternalCreation('undo',entry,this.capture(),{placed:()=>{
+   this.arriving.delete(token);const after=token.place.after,at=after?this.entries.indexOf(after)+1:0;
+   if(at<this.index||after&&!at||!redoable()){this.externalEntries.delete(entry.externalId);return;}
+   entry.withdrawn=true;this.entries.splice(at,0,entry);
+  }});return done;
  }
  failAudioImport(token,error){return this.failExternalCreation(token,error,'audio_import');}
  failLaneCreate(token,error){return this.failExternalCreation(token,error,'lane_create');}
@@ -641,7 +686,7 @@ export class CloudPatternHistory{
  }
  applyAudioImport(direction,entry,scope){return this.applyExternalCreation(direction,entry,scope);}
  applyLaneCreate(direction,entry,scope){return this.applyExternalCreation(direction,entry,scope);}
- async applyExternalCreation(direction,entry,scope){
+ async applyExternalCreation(direction,entry,scope,{placed=null}={}){
   const kind=entry.kind,label=creationLabel(kind);
   const controller=this.externalEntries.get(entry.externalId);if(!controller)throw failure(`Reload the retained ${label} history.`);
   const record={kind,scope:clone(scope),direction,status:'reading'},operation={scope,record};this.operation=operation;this.records.push(record);this.notify();
@@ -655,7 +700,7 @@ export class CloudPatternHistory{
    controller.freshBefore=before;
    record.status='sending';this.notify();const result=await controller[direction]();this.assert(scope);const state=controller.snapshot();this.assertExternalCreationScope(state,scope,label);
    if(controller.busy||state.status!==(direction==='undo'?'undone':'committed'))throw failure(`The ${label} history operation has not confirmed its saved outcome.`,kind+'_history_unconfirmed',{operationUncertain:true});
-   this.index+=direction==='undo'?-1:1;this.baseline=fingerprint(this.engine.project);record.status='confirmed';record.receipt=clone(result);return{receipt:clone(record)};
+   if(placed)placed();else this.index+=direction==='undo'?-1:1;this.baseline=fingerprint(this.engine.project);record.status='confirmed';record.receipt=clone(result);if(state.others?.length)historyLog('history-others-changed',{kind,direction,paths:state.others});return{receipt:clone(record)};
   }catch(error){
    const state=controller.snapshot();record.status=error.operationUncertain===true||state.status==='uncertain'||record.status==='sending'&&state.knownNotApplied!==true?'uncertain':'not_applied';record.error=error.message;record.receipt=clone(state);if(same(scope,this.context())&&!keepsJournal(record,error))this.blocked=record.status==='uncertain'?`The ${label} history request is uncertain. Inspect its retained outcome; it will not be repeated.`:error.message;
    throw Object.assign(error,{patternHistoryReceipt:clone(record),operationUncertain:record.status==='uncertain'});
@@ -1042,13 +1087,13 @@ export class CloudPatternHistory{
    let args;if(audio){record.status='discovering';this.notify();const capability=await this.engine.session.call('list_pro_capabilities',{action:'trim_clip'});this.assert(scope);args=audioHistoryArguments(capability,desired);if(restAudio&&cachedBase)args.expected={start_ms:expected.geometry.start_ms,duration_sec:expected.geometry.duration_sec,audio_offset_sec:expected.geometry.audio_offset_sec};}else args={pattern_id:entry.patternId,pattern:clone(desired.payload)};
    const headers=restPattern?{ifMatch:placementTimelineTag(this.engine.session.rawProject),idempotencyKey:record.idempotencyKey}:restAudio&&cachedBase?{ifMatch:placementTimelineTag(this.engine.session.rawProject)}:{};
    record.request={project_id:scope.projectId,track_id:scope.trackId,action,arguments:clone(args),...headers};record.status='sending';this.notify();record.attempted=true;let revision;const send=options=>this.engine.session.action(action,args,{refresh:false,expectedContext:{projectId:scope.projectId,trackId:scope.trackId,contextVersion:scope.contextVersion},...options,...restPattern?{onTimelineRevision:value=>{revision=value;}}:{}});
-   let sent;try{sent=await send(headers);}catch(error){
-    // 412 = precondition failed, nothing applied: verify fresh saved state, then send once against it.
-    if(!cachedBase||![412,...restAudio?[409]:[]].includes(Number(error?.status)))throw error;this.assert(scope);historyLog('history-cached-base-stale',{kind:entry.kind,code:error.code??null});record.attempted=false;record.status='reading';this.notify();
+   // 412 = precondition failed, nothing applied: verify fresh saved state, then send against it. 409: only the cached clip timing was old.
+   let options=headers;const sent=await onMovingRevision(()=>send(options),async error=>{
+    this.assert(scope);historyLog('history-cached-base-stale',{kind:entry.kind,code:error.code??null});record.attempted=false;record.status='reading';this.notify();
     fresh=await read();const current=readSide(fresh);this.assert(scope);if(this.drifted(fresh)||(audio?!audioGeometryEqual(current.geometry,expected.geometry)||!same(current.metadata,expected.metadata):!samePattern(current.serialized,expected.serialized)||!same(current.canonical,expected.canonical)))throw failure('The canonical '+(audio?'audio clip':'pattern')+' changed after this edit. Its history will not overwrite newer data.');
     if(audio)delete args.expected;
-    record.idempotencyKey=globalThis.crypto?.randomUUID?.()||`pattern-history-${Date.now()}-${Math.random().toString(36).slice(2)}`;const retry={ifMatch:placementTimelineTag(this.engine.session.rawProject),...restPattern?{idempotencyKey:record.idempotencyKey}:{}};record.request={...record.request,...retry};record.status='sending';record.attempted=true;this.notify();sent=await send(retry);
-   }
+    record.idempotencyKey=globalThis.crypto?.randomUUID?.()||`pattern-history-${Date.now()}-${Math.random().toString(36).slice(2)}`;const retry={ifMatch:placementTimelineTag(this.engine.session.rawProject),...restPattern?{idempotencyKey:record.idempotencyKey}:{}};record.request={...record.request,...retry};record.status='sending';record.attempted=true;this.notify();options=retry;
+   },{stale:(error,tries)=>movedOn(error)||tries===0&&cachedBase&&restAudio&&Number(error?.status)===409,...this.pause?{pause:this.pause}:{}});
    record.receipt=clone(resultBody(sent));this.assert(scope);
    if(audio){const resolved=record.receipt.resolved;for(const [key,value]of [['db_clip_id',entry.clipId],['db_track_id',entry.laneId]])if(resolved?.[key]!==undefined&&resolved[key]!==value)throw failure('Freestyle acknowledged audio history for a different saved identity.');}
    // The confirming read stays complete: placement rows embed their pattern,
@@ -1061,7 +1106,7 @@ export class CloudPatternHistory{
    entry[direction==='undo'?'before':'after']=after;this.index+=direction==='undo'?-1:1;const expectedSide=direction==='undo'?'after':'before',step=direction==='undo'?-1:1;
    for(let index=direction==='undo'?this.index-1:this.index;index>=0&&index<this.entries.length;index+=step){const adjacent=this.entries[index];if(adjacent.kind!==entry.kind||(audio?adjacent.clipId!==entry.clipId:adjacent.patternId!==entry.patternId))continue;const matches=audio?audioGeometryEqual(adjacent[expectedSide].geometry,after.geometry)&&same(adjacent[expectedSide].metadata,after.metadata):samePattern(adjacent[expectedSide].serialized,after.serialized);if(matches)adjacent[expectedSide]=clone(after);break;}
    this.baseline=fingerprint(confirmed);record.status='confirmed';return{receipt:clone(record)};
-  }catch(error){record.error=error.message;record.status=record.attempted?'uncertain':'not_sent';if(same(scope,this.context())&&!keepsJournal(record,error))this.blocked=record.attempted?'A history request is uncertain. Reopen the project to inspect it; it will not be repeated.':error.message;throw Object.assign(error,{patternHistoryReceipt:clone(record),operationUncertain:record.attempted});}
+  }catch(error){if(movedOn(error)&&!record.receipt)record.attempted=false;record.error=error.message;record.status=record.attempted?'uncertain':'not_sent';if(same(scope,this.context())&&!keepsJournal(record,error))this.blocked=record.attempted?'A history request is uncertain. Reopen the project to inspect it; it will not be repeated.':error.message;throw Object.assign(error,{patternHistoryReceipt:clone(record),operationUncertain:record.attempted});}
   finally{if(this.operation===operation)this.operation=null;this.notify();}
  }
 }

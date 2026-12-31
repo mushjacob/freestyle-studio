@@ -1,4 +1,5 @@
 /** One confirmed file import, restored through documented saved-clip/lane inverses. */
+import {changedPaths,onMovingRevision} from './moving-revision.js';
 import {carryLinks} from './linked-instruments.js';
 import {carryFinished,carryKey,finishedClip,finishedClips} from './finished-clips.js';
 import {assertCompleteCanonicalData} from './cloud-session.js';
@@ -92,18 +93,17 @@ export class AudioImportHistoryController{
   try{
    // QA round 21 speed: the journal's own verified read just before this call is the
    // before-state (no second read); If-Match on its revision makes Freestyle refuse
-   // (412, nothing applied) if it went stale, and only then is it read and sent once more.
+   // (412, nothing applied) if it went stale, and only then is it read and sent again.
    const handed=this.freshBefore;this.freshBefore=null;
-   this.assert();await this.flush();let raw=null,cached=false;if(handed){try{raw=canonical(handed);this.guard(raw,direction==='undo');this.revision(raw);cached=true;}catch{raw=null;}}if(!raw){raw=await this.fresh();this.guard(raw,direction==='undo');}
+   this.assert();await this.flush();let raw=null;if(handed){try{raw=canonical(handed);this.guard(raw,direction==='undo');this.revision(raw);}catch{raw=null;}}if(!raw){raw=await this.fresh();this.guard(raw,direction==='undo');}
    let protectedBefore=without(raw,this.state.clipId,this.state.ownedLane?this.state.laneId:null),headers={ifMatch:this.revision(raw),idempotencyKey:this.key()};let name,args;
    if(this.state.ownedLane){name=direction==='undo'?'delete_lane':'restore_lane';args={project_id:this.scope.projectId,lane_id:this.state.laneId,...direction==='redo'?{clip_ids:[...this.deletedClipIds]}:{}};}
    else{name='apply_clip_batch';const ops=direction==='undo'?[{op:'remove',id:this.state.clipId,expected:clone(this.timing)}]:clone(this.inverse);validateClipBatchOps(ops,{serverAuthoredInverse:direction==='redo'});args={project_id:this.scope.projectId,track_id:this.scope.trackId,ops};}
    const step={direction,name,status:'sending',idempotencyKey:headers.idempotencyKey};this.state.receipts.push(step);this.assert();attempted=true;this.state.attempted=true;this.state.knownNotApplied=false;this.notify();
-   let result;try{result=await this.call(name,args,headers);}catch(error){
-    if(!cached||Number(error?.status)!==412)throw error;
+   const result=await onMovingRevision(()=>this.call(name,args,headers),async()=>{
     attempted=false;this.state.knownNotApplied=true;raw=await this.fresh();this.guard(raw,direction==='undo');protectedBefore=without(raw,this.state.clipId,this.state.ownedLane?this.state.laneId:null);
-    Object.assign(headers,{ifMatch:this.revision(raw),idempotencyKey:this.key()});step.idempotencyKey=headers.idempotencyKey;attempted=true;this.state.knownNotApplied=false;result=await this.call(name,args,headers);
-   }
+    Object.assign(headers,{ifMatch:this.revision(raw),idempotencyKey:this.key()});step.idempotencyKey=headers.idempotencyKey;attempted=true;this.state.knownNotApplied=false;
+   },this.pause?{pause:this.pause}:{});
    acknowledged=true;this.assert();const receipt=payload(result,this.scope.projectId);
    if(receipt.ok!==true&&receipt.applied!==true)throw fail('The saved import action did not acknowledge application.');
    if(this.state.ownedLane){if(receipt.laneId!==undefined&&receipt.laneId!==this.state.laneId)throw fail('The lane acknowledgement identifies another lane.');if(direction==='undo'){const ids=receipt.deletedClipIds;if(!Array.isArray(ids)||ids.length!==1||ids[0]!==this.state.clipId)throw fail('Lane deletion did not return the exact owned deletedClipIds.');this.deletedClipIds=clone(ids);}}
@@ -116,7 +116,9 @@ export class AudioImportHistoryController{
     if(receipt.undo?.inverse_ops==null&&receipt.applied===true&&appliedThisOp)receipt.undo={inverse_ops:[{op:'restore',id:this.state.clipId,...clone(this.timing)}]};
     const inverse=validateClipBatchOps(receipt.undo?.inverse_ops,{serverAuthoredInverse:true});if(inverse.length!==1||inverse[0].op!=='restore'||inverse[0].id!==this.state.clipId||inverse[0].source_id!==undefined&&inverse[0].source_id!==this.state.clipId||!audioGeometryEqual(inverse[0],this.timing))throw fail('The deletion has no exact server-authored imported-clip restore inverse.');this.inverse=clone(inverse);}}
    const outcome=name==='apply_clip_batch'?clipBatchCommitOutcome(receipt):null;step.status='acknowledged';step.engineReloadRequired=receipt.engine_reload_required===true||outcome?.engineReloadRequired===true;if(outcome?.postCommitError){step.postCommitError=outcome.postCommitError;step.warning=outcome.warning;}const confirmed=await this.fresh();this.guard(confirmed,direction==='redo');
-   carryKey(protectedBefore,confirmed);carryFinished(protectedBefore.clips,finishedClips(protectedBefore,confirmed));if(!same(without(confirmed,this.state.clipId,this.state.ownedLane?this.state.laneId:null),protectedBefore))throw fail('Unrelated saved content changed during import history.');
+   carryKey(protectedBefore,confirmed);carryFinished(protectedBefore.clips,finishedClips(protectedBefore,confirmed));
+   // Something else was saved meanwhile, by somebody else or by Freestyle itself: this step is done all the same, and every other step checks its own part.
+   const now=without(confirmed,this.state.clipId,this.state.ownedLane?this.state.laneId:null),was=protectedBefore;this.state.others=same(now,was)?[]:changedPaths(stable(was),stable(now));
    step.status='confirmed';this.state.status=direction==='undo'?'undone':'committed';this.state.operationCommitted=true;this.notify();
   }catch(error){
    const rejected=attempted&&!acknowledged&&error.explicitRejection===true;this.state.knownNotApplied=!attempted||rejected;this.state.rejected=rejected;this.state.status=this.state.knownNotApplied?prior:'uncertain';this.state.error=String(error?.message||'Import history was not confirmed.').slice(0,500);

@@ -150,7 +150,7 @@ export function parameterEditorFrameWoken(raw){
   return body.editorFrameWoken===true||response.editorFrameWoken===true;
 }
 export function expectedPluginFields(plugin){const instance=identity(plugin),type=plugin?.type_id??plugin?.typeId??plugin?.type;return{...(typeof instance==='string'&&instance?{expected_plugin_instance_id:instance}:{}),...(typeof type==='string'&&type?{expected_plugin_type:type}:{})};}
-const INSTANCE_CHECKED_WRITES=new Set(['parameter','bypass','preset','program']);
+const INSTANCE_CHECKED_WRITES=new Set(['parameter','bypass','mix','preset','program']);
 function mismatchDetails(error){
   const found={};const visit=(value,depth)=>{if(!value||typeof value!=='object'||depth>6)return;for(const [key,child]of Object.entries(value)){if(['currentInstanceId','current_instance_id'].includes(key)&&typeof child==='string')found.instance??=child;else if(['currentPluginType','current_plugin_type'].includes(key)&&typeof child==='string')found.type??=child;else if(child&&typeof child==='object')visit(child,depth+1);}};
   visit({error:error?.details,result:error?.result,data:error?.data},0);return found;
@@ -188,10 +188,10 @@ async function defaultCall(name,args,options={}){
   return unpackMixerResult(data);
 }
 /** Expected chain after one slot edit (display only): remove / insert / move / bypass / swap, slots renumbered 0..n. */
-export function chainTransform(plugins,{op,id,type,name,index,to,bypassed}={}){
+export function chainTransform(plugins,{op,id,type,name,index,to,bypassed,mix}={}){
   const rows=normalizeLoadedPlugins(plugins).filter(plugin=>Number.isInteger(plugin.index)).map(plugin=>({...plugin}));const at=rows.findIndex(plugin=>identity(plugin)===id);
   if(op==='remove'){if(at<0)return null;rows.splice(at,1);}
-  else if(op==='insert'){rows.splice(Math.max(0,Math.min(Number.isInteger(index)?index:rows.length,rows.length)),0,{instance_id:id||`pending-${type}`,type_id:type,name:name||type,bypassed:bypassed===true,adding:true});}
+  else if(op==='insert'){rows.splice(Math.max(0,Math.min(Number.isInteger(index)?index:rows.length,rows.length)),0,{instance_id:id||`pending-${type}`,type_id:type,name:name||type,bypassed:bypassed===true,...(finite(mix)?{mix}:{}),adding:true});}
   else if(op==='move'){if(at<0||!Number.isInteger(to))return null;const [moved]=rows.splice(at,1);rows.splice(Math.max(0,Math.min(to,rows.length)),0,moved);}
   else if(op==='bypass'){if(at<0)return null;rows[at].bypassed=bypassed===true;}
   else if(op==='swap'){if(at<0)return null;rows[at]={instance_id:`pending-${type}`,type_id:type,name:name||type,bypassed:false,adding:true};}
@@ -657,6 +657,13 @@ export class MixerToolsController {
     if(this.isRestMode){let desired;return this.pluginOperation('bypass',async()=>{const current=check(await this.ensurePlugin(plugin));desired=!current.bypassed;if(this.target.kind==='bus'&&!this.trusted)await this.restProjectRevision();return this.target.kind==='lane'?{name:'set_plugin_bypassed',args:{...this.context(),lane_id:this.target.id,plugin_index:current.index,bypassed:desired,...expectedPluginFields(current)},...(this.trusted?{local:()=>{current.bypassed=desired;return true;}}:{})}:{name:'execute_pro_action',args:{...this.context(),action:'set_bus_plugin_bypassed',arguments:{bus_id:this.target.id,plugin_index:current.index,bypassed:desired}}};},()=>this.plugins.some(current=>identity(current)===identity(plugin)&&current.bypassed===desired));}
     return this.changed(async()=>{const current=check(await this.ensurePlugin(plugin));return this.target.kind==='lane'?this.call('set_plugin_bypassed',{...this.context(),lane_id:this.target.id,plugin_index:current.index,bypassed:!current.bypassed}):this.invokeAction('set_bus_plugin_bypassed',{bus_id:this.target.id,plugin_index:current.index,bypassed:!current.bypassed});});
   }
+  /** The wet/dry mix (0..1) of one slot. The saved state of an effect does not hold it. */
+  slotMixNow(plugin,mix){
+    if(!finite(mix)||mix<0||mix>1)return Promise.reject(new Error('Slot mix is a number from 0 to 1.'));
+    const settle=result=>{const row=this.plugins.find(current=>identity(current)===identity(plugin));if(row)row.mix=mix;return result;};
+    if(this.isRestMode)return this.pluginOperation('mix',async()=>{const current=await this.ensurePlugin(plugin);if(this.target.kind==='bus'&&!this.trusted)await this.restProjectRevision();return this.target.kind==='lane'?{name:'set_plugin_mix',args:{...this.context(),lane_id:this.target.id,plugin_index:current.index,mix,...expectedPluginFields(current)}}:{name:'execute_pro_action',args:{...this.context(),action:'set_bus_plugin_mix',arguments:{bus_id:this.target.id,plugin_index:current.index,mix}}};}).then(settle);
+    return this.changed(async()=>{const current=await this.ensurePlugin(plugin);return this.target.kind==='lane'?this.call('set_plugin_mix',{...this.context(),lane_id:this.target.id,plugin_index:current.index,mix}):this.invokeAction('set_bus_plugin_mix',{bus_id:this.target.id,plugin_index:current.index,mix});}).then(settle);
+  }
   /** A descriptor is available only for the current, validated parameter row.
    * REST lanes use their advertised write form; buses/legacy stay normalized. */
   /** Typed values, real units included: every effect of a lane, and Freestyle's own effects on a bus. */
@@ -1000,7 +1007,7 @@ export class MixerToolsController {
   }
   /** A fresh, history-scoped controller on this lane with its live chain read. */
   async historyTarget({read=true}={}){const controller=this.historyController();if(controller.target.kind!=='lane'||controller.target.id!==this.target.id)throw Object.assign(new Error('The mixer lane changed; this step was not applied.'),{dispatched:false});if(read)await controller.refreshPlugins();return controller;}
-  static async addAt(controller,type,index,bypassed,restore=null){
+  static async addAt(controller,type,index,bypassed,restore=null,mix=null){
     if(!controller.catalogLoaded)await controller.readCatalog({checkHost:false,cached:true});
     // loadPluginNow reads the chain itself; the new slot is named by the add receipt's instance id.
     // 338: one add carries the slot, the bypass and (undo of a delete) the server's saved state + instance id.
@@ -1014,6 +1021,8 @@ export class MixerToolsController {
     if(Number.isInteger(index)&&added[0].index!==index&&controller.plugins.some(plugin=>plugin.index===index))await MixerToolsController.moveTo(controller,id,index);
     const current=controller.plugins.find(plugin=>identity(plugin)===id)||added[0];
     if(bypassed&&!current.bypassed)await controller.bypassNow(current,{expectedBypassed:false});
+    // The saved state of an effect does not hold the mix of its slot.
+    if(finite(mix)&&mix>=0&&mix<1&&current.mix!==mix)await controller.slotMixNow(current,mix);
     return id;
   }
   static async moveTo(controller,id,index,what){try{await controller.moveInstance(id,index,what);}catch(error){if(error?.code!=='plugin_move_noop')throw error;}}
@@ -1055,7 +1064,7 @@ export class MixerToolsController {
     });
   }
   remove(plugin){
-    const original=identity(plugin),type=pluginType(plugin),index=plugin?.index,bypassed=plugin?.bypassed===true,name=plugin?.name||'effect';
+    const original=identity(plugin),type=pluginType(plugin),index=plugin?.index,bypassed=plugin?.bypassed===true,mix=plugin?.mix,name=plugin?.name||'effect';
     return this.historic(`Delete ${name}`,()=>this.removeNow(plugin),()=>{
       if(typeof type!=='string'||!type)return null;
       // 338: Undo sends the delete's own removed.restore body (addLanePlugin with
@@ -1064,8 +1073,8 @@ export class MixerToolsController {
       // type at the same slot with its bypass, default settings.
       let restore=lanePluginRestoreArguments(this.pluginMutation?.result,type);
       return{detail:{laneId:this.target.id,op:'delete',type,index,bypassed,instanceId:original,restoresState:!!restore?.state},
-        previewUi:direction=>this.preview(direction==='undo'?{op:'insert',id:original,type,name,index:restore?.position??index,bypassed:restore?.bypassed??bypassed}:{op:'remove',id:original})(),
-        undo:()=>this.historyRun(async controller=>{const created=await MixerToolsController.addAt(controller,type,restore?.position??index,restore?.bypassed??bypassed,restore);this.aliasInstance(this.resolveInstance(original),created);return{added:created,restoredState:controller.pluginMutation?.result?.restoredState===true};},{read:false}),
+        previewUi:direction=>this.preview(direction==='undo'?{op:'insert',id:original,type,name,index:restore?.position??index,bypassed:restore?.bypassed??bypassed,mix}:{op:'remove',id:original})(),
+        undo:()=>this.historyRun(async controller=>{const created=await MixerToolsController.addAt(controller,type,restore?.position??index,restore?.bypassed??bypassed,restore,mix);this.aliasInstance(this.resolveInstance(original),created);return{added:created,restoredState:controller.pluginMutation?.result?.restoredState===true};},{read:false}),
         redo:()=>this.historyRun(async controller=>{const current=this.resolveInstance(original);await MixerToolsController.removeById(controller,current,name);restore=lanePluginRestoreArguments(controller.pluginMutation?.result,type)??restore;return{removed:current};},{read:false})};
     });
   }
@@ -1085,7 +1094,7 @@ export class MixerToolsController {
     });
   }
   replacePlugin(old,id){
-    const oldOriginal=identity(old),oldType=pluginType(old),index=old?.index,bypassed=old?.bypassed===true;
+    const oldOriginal=identity(old),oldType=pluginType(old),index=old?.index,bypassed=old?.bypassed===true,oldMix=old?.mix;let newMix=null;
     return this.historic(`Replace ${old?.name||'effect'}`,()=>this.replacePluginNow(old,id),result=>{
       if(!result?.replaced||typeof oldType!=='string')return null;const addedOriginal=identity(result.added);
       // The replaced plug-in's delete receipt (the last operation) carries its restore body.
@@ -1093,8 +1102,8 @@ export class MixerToolsController {
       const newName=result.added?.name||id,oldName=old?.name||oldType;
       return{detail:{laneId:this.target.id,op:'replace',from:oldType,to:id,index,instanceId:addedOriginal,replacedInstanceId:oldOriginal},
         previewUi:direction=>this.preview(direction==='undo'?{op:'swap',id:addedOriginal,type:oldType,name:oldName}:{op:'swap',id:oldOriginal,type:id,name:newName})(),
-        undo:()=>this.historyRun(async controller=>{await controller.removeNow(MixerToolsController.current(controller,this.resolveInstance(addedOriginal)));restoreNew=lanePluginRestoreArguments(controller.pluginMutation?.result,id)??restoreNew;const created=await MixerToolsController.addAt(controller,oldType,restoreOld?.position??index,restoreOld?.bypassed??bypassed,restoreOld);this.aliasInstance(this.resolveInstance(oldOriginal),created);return{restored:created};}),
-        redo:()=>this.historyRun(async controller=>{await controller.removeNow(MixerToolsController.current(controller,this.resolveInstance(oldOriginal)));restoreOld=lanePluginRestoreArguments(controller.pluginMutation?.result,oldType)??restoreOld;const created=await MixerToolsController.addAt(controller,id,restoreNew?.position??index,restoreNew?.bypassed??false,restoreNew);this.aliasInstance(this.resolveInstance(addedOriginal),created);return{added:created};})};
+        undo:()=>this.historyRun(async controller=>{const added=MixerToolsController.current(controller,this.resolveInstance(addedOriginal));newMix=added.mix;await controller.removeNow(added);restoreNew=lanePluginRestoreArguments(controller.pluginMutation?.result,id)??restoreNew;const created=await MixerToolsController.addAt(controller,oldType,restoreOld?.position??index,restoreOld?.bypassed??bypassed,restoreOld,oldMix);this.aliasInstance(this.resolveInstance(oldOriginal),created);return{restored:created};}),
+        redo:()=>this.historyRun(async controller=>{await controller.removeNow(MixerToolsController.current(controller,this.resolveInstance(oldOriginal)));restoreOld=lanePluginRestoreArguments(controller.pluginMutation?.result,oldType)??restoreOld;const created=await MixerToolsController.addAt(controller,id,restoreNew?.position??index,restoreNew?.bypassed??false,restoreNew,newMix);this.aliasInstance(this.resolveInstance(addedOriginal),created);return{added:created};})};
     });
   }
   removeSavedOnly(row){

@@ -71,3 +71,9 @@ test('the play cursor starts when the sample is heard, also when the engine figu
  const {CloudEngine}=await import('./cloud-engine.js'),lag=(producerLagSec,before)=>{const engine={heardLagSec:before,session:{producerLagSec,positionAt:()=>({})},monitor:{stats:{receiverLagSec:null,playoutLagSec:null}},displayClockAt:at=>at,positionAt(...all){try{return CloudEngine.prototype.positionAt.apply(this,all);}catch{return{};}}};return new Function('engine','return('+source+')()')(engine);};
  assert.equal(lag(8.2),.18);assert.equal(lag(8.2,.25),.25,'the last delay that was measured while playing');assert.ok(Math.abs(lag(.1)-.16)<1e-9);assert.equal(lag(null),.18);
 });
+test('sounds are kept up to a size, and only those of the open project',async()=>{
+ const asked=[],one=5.5*44100*60/12;const sounds=new SampleSounds({base:()=>'https://studio.test/views/',fetch:async url=>{asked.push(url.split('/').pop());return{ok:true,headers:new Map(),arrayBuffer:async()=>new ArrayBuffer(8)};},decode:async()=>({length:one,numberOfChannels:2,sampleRate:44100,getChannelData:()=>({byteLength:one*4})})});
+ const get=async(id,project='p')=>{const sound=await sounds.get(project,{audioFileId:id,audioUrl:'/files/'+id});await Promise.resolve();return sound;},fits=Math.floor(64*1024*1024/(one*8));
+ for(let n=0;n<=fits;n++)await get('s'+n);asked.length=0;await get('s'+fits);await get('s1');assert.deepEqual(asked,[]);await get('s0');assert.deepEqual(asked,['s0'],'the one used longest ago was dropped');
+ asked.length=0;await get('s0','q');assert.deepEqual(asked,['s0']);assert.equal(sounds.sounds.size,1);
+});

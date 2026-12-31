@@ -4,7 +4,7 @@
  * repeated then. Playing, recording, previews and live input belong to their moment and are never repeated. */
 export const REPEAT_DELAYS_MS=[2000,5000,15000,30000,30000,30000,30000,30000];
 let repeating=0;
-/** True while a write waits for its next try. */
+/** True from the first failure of a write that is sent again until it has its answer. */
 export const writesRepeating=()=>repeating>0;
 const MOMENT=/^(?:engine_)?(?:play|pause|seek|start|stop|launch|preview|audition|listen|send(?:_|Midi|Bus|Plugin|Engine|Live|Monitor)|open|close|release|all_notes|transport|live|render|mix_check|audit|song_brief|detect|compose|refine|reload|resync|unload|mozart|setAudioMonitor|set_speaker|set_metronome)/;
 const VALUE=new Set(['PATCH','PUT']);
@@ -26,16 +26,16 @@ export function repeatDelay({statuses,status,code=null,attempt,retryAfterSec=nul
 export function withRepeats(send,{operationOf,createKey,refused=()=>false,log=()=>{},sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
  return async(payload,options={})=>{
   const statuses=repeatable(operationOf(payload?.operationId),payload?.operationId);if(!statuses)return send(payload,options);
-  const kept={...payload,idempotencyKey:payload.idempotencyKey??createKey()},deletes=operationOf(payload.operationId).method==='DELETE';
-  for(let attempt=0;;attempt++){
+  const kept={...payload,idempotencyKey:payload.idempotencyKey??createKey()},deletes=operationOf(payload.operationId).method==='DELETE';let again=false;
+  try{for(let attempt=0;;attempt++){
    let result=null,failure=null;try{result=await send(kept,options);}catch(error){failure=error;}
    const status=failure?failure.status:result.status,code=(failure||result).data?.error?.code??null;
    // The first try deleted it, only its answer was lost.
    if(deletes&&attempt>0&&status===404&&!failure)return{...result,status:200,data:{ok:true,applied:true}};
    const wait=failure&&!['studio_unreachable','invalid_studio_response'].includes(code)?null:repeatDelay({statuses,status,code,attempt,retryAfterSec:result?.headers?.['Retry-After'],refused:!!result&&refused(result)});
    if(wait===null||options?.signal?.aborted){if(failure)throw failure;return result;}
-   log({operationId:kept.operationId,status,code,attempt:attempt+1,waitMs:wait});repeating++;try{await sleep(wait);}finally{repeating--;}
+   log({operationId:kept.operationId,status,code,attempt:attempt+1,waitMs:wait});if(!again){again=true;repeating++;}await sleep(wait);
    if(options?.signal?.aborted){if(failure)throw failure;return result;}
-  }
+  }}finally{if(again)repeating--;}
  };
 }

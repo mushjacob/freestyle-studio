@@ -1,4 +1,5 @@
 /** Saved Undo/Redo for exactly one newly created, content-free lane. */
+import {changedPaths,onMovingRevision} from './moving-revision.js';
 import {assertCompleteCanonicalData} from './cloud-session.js';
 const clone=structuredClone,record=v=>!!v&&typeof v==='object'&&!Array.isArray(v),id=v=>typeof v==='string'&&v.length>0&&v.length<=64&&!/[\u0000-\u0020\u007f]/.test(v);
 const collections=['lanes','clips','patterns','placements'],ignored=new Set(['_studioApi','timelineRevision','updatedAt','updated_at']);
@@ -56,11 +57,17 @@ export class LaneCreateHistoryController{
  async apply(direction){
   if(this.busy||this.state.status!==(direction==='undo'?'committed':'undone'))throw fail('Inspect the retained track before repeating history.');this.busy=true;this.state.knownNotApplied=true;this.state.rejected=false;this.state.error=null;const prior=this.state.status;let attempted=false,acknowledged=false;
   try{
-   this.assert();await this.flush();const raw=await this.fresh();this.guard(raw,direction==='undo');const protectedBefore=withoutLane(raw,this.state.laneId),headers={ifMatch:this.revision(raw),idempotencyKey:this.key()},name=direction==='undo'?'delete_lane':'restore_lane',args={project_id:this.scope.projectId,lane_id:this.state.laneId,...direction==='redo'?{clip_ids:[]}:{}};
-   const step={direction,name,status:'sending',idempotencyKey:headers.idempotencyKey};this.state.receipts.push(step);this.assert();attempted=true;this.state.attempted=true;this.state.knownNotApplied=false;this.notify();const result=await this.call(name,args,headers);acknowledged=true;this.assert();const receipt=payload(result,this.scope.projectId);
+   this.assert();await this.flush();let raw=await this.fresh();this.guard(raw,direction==='undo');let protectedBefore=withoutLane(raw,this.state.laneId);const headers={ifMatch:this.revision(raw),idempotencyKey:this.key()},name=direction==='undo'?'delete_lane':'restore_lane',args={project_id:this.scope.projectId,lane_id:this.state.laneId,...direction==='redo'?{clip_ids:[]}:{}};
+   const step={direction,name,status:'sending',idempotencyKey:headers.idempotencyKey};this.state.receipts.push(step);this.assert();attempted=true;this.state.attempted=true;this.state.knownNotApplied=false;this.notify();
+   const result=await onMovingRevision(()=>this.call(name,args,headers),async()=>{
+    attempted=false;this.state.knownNotApplied=true;raw=await this.fresh();this.guard(raw,direction==='undo');protectedBefore=withoutLane(raw,this.state.laneId);
+    Object.assign(headers,{ifMatch:this.revision(raw),idempotencyKey:this.key()});step.idempotencyKey=headers.idempotencyKey;attempted=true;this.state.knownNotApplied=false;
+   },this.pause?{pause:this.pause}:{});acknowledged=true;this.assert();const receipt=payload(result,this.scope.projectId);
    if(receipt.ok!==true&&receipt.applied!==true||receipt.laneId!==undefined&&receipt.laneId!==this.state.laneId||receipt.engine_reload_required!==undefined&&typeof receipt.engine_reload_required!=='boolean')throw fail('The lane history acknowledgement did not confirm this saved lane.');
    if(direction==='undo'&&(!Array.isArray(receipt.deletedClipIds)||receipt.deletedClipIds.length!==0))throw fail('An empty lane deletion must confirm exactly zero deletedClipIds.');
-   step.status='acknowledged';step.engineReloadRequired=receipt.engine_reload_required===true;const confirmed=await this.fresh();this.guard(confirmed,direction==='redo');if(!same(withoutLane(confirmed,this.state.laneId),protectedBefore))throw fail('Unrelated saved content changed during track history.');step.status='confirmed';this.state.status=direction==='undo'?'undone':'committed';this.state.operationCommitted=true;
+   step.status='acknowledged';step.engineReloadRequired=receipt.engine_reload_required===true;const confirmed=await this.fresh();this.guard(confirmed,direction==='redo');
+   // Something else was saved meanwhile: this step is done all the same, and every other step checks its own part.
+   const now=withoutLane(confirmed,this.state.laneId);this.state.others=same(now,protectedBefore)?[]:changedPaths(stable(protectedBefore),stable(now));step.status='confirmed';this.state.status=direction==='undo'?'undone':'committed';this.state.operationCommitted=true;
   }catch(error){const rejected=attempted&&!acknowledged&&error.explicitRejection===true;this.state.knownNotApplied=!attempted||rejected;this.state.rejected=rejected;this.state.status=this.state.knownNotApplied?prior:'uncertain';this.state.error=String(error?.message||'Track history was not confirmed.').slice(0,500);throw Object.assign(error,{operationCommitted:acknowledged||error.operationCommitted===true,operationUncertain:!this.state.knownNotApplied,laneCreateHistory:{...this.snapshot(),busy:false}});
   }finally{this.busy=false;this.notify();}
   // QA r5: a Redo re-creates the lane through restore_lane, which does not load an instrument/plugin chain into

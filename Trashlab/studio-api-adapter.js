@@ -82,7 +82,7 @@ function T(){
   add_lane_plugin:'addLanePlugin',add_bus_plugin:'addBusPlugin',delete_lane_plugin:'deleteLanePlugin',
   add_instrument_track:'engine_add_instrument_track',get_bus_plugin_live_state:'engine_get_bus_plugin_live_state',
   set_lane_plugin_parameter:'setLanePluginParameter',set_plugin_parameter:'setLanePluginParameter',
-  set_plugin_bypassed:'setLanePluginBypassed',get_plugin_state:'getLanePluginState',
+  set_plugin_bypassed:'setLanePluginBypassed',set_plugin_mix:'setLanePluginMix',set_bus_plugin_mix:'setBusPluginMix',get_plugin_state:'getLanePluginState',
   rename_track:'updateLane',delete_track:'deleteLane',route_track_to_bus:'setLaneRouting'}))PRO_ACTIONS.set(name,id);
  // get_transport_clock: since the 2026-11-18 spec (#18) only getTransportClock carries that annotation among the
  // typed routes, so the annotation alone maps it (the former explicit pin is no longer needed; a test guards it).

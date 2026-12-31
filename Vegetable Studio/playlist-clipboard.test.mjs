@@ -130,3 +130,8 @@ await check('a Cut with pattern clips that are gone already brings back only its
  const whole=restoredAudio({...paste.audioOps[0],start_ms:Math.round(paste.audioOps[0].start_ms)});assert.equal(clipboard.confirmPaste(paste,{project:{...removed,audioClips:[whole]},receipt:ack}).consumed,true,'Freestyle saves whole milliseconds');
 });
 console.log(`playlist-clipboard: ${checks} cases passed`);
+
+{// Freestyle keeps six decimals of a position and a length: a take of 3.1466666666666665 seconds can be cut, and nothing further off is accepted.
+ const range=(ms,sec)=>{const p=project(),clipboard=make(),plan=clipboard.cut({project:p,selectedIds:['audio']}),native=nativeCutPlans(clipboard,plan);native[0].end_ms+=ms;native[0].ops[0].expected.duration_sec+=sec;native[0].inverse_ops[0].duration_sec+=sec;return()=>clipboard.prepareCut(plan,native);};
+ assert.doesNotThrow(range(3.4e-7,3.4e-7));assert.throws(range(1e-4,0),/another audio Cut planning range/);assert.throws(range(0,1e-4),/must remove and exactly restore/);
+}

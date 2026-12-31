@@ -163,3 +163,12 @@ test('what was done last is known while Undo takes newer steps back',async()=>{
  held.act(async()=>{},{label:'effect',step:false});assert.equal(held.last,held.clock,'a new edit is the last one again');held.undone();assert.equal(held.last,0,'Redo: not known');
  void running;void place;void go;
 });
+
+test('an edit that is lost while it waits does not hold up the Undo of it, nor what is behind that',async()=>{
+ const {state,held,show,edit,tick}=rig();let first,ran=false;held.act(()=>new Promise(done=>first=done),{label:'copy',change:next=>{if(next.clips.some(clip=>clip.id==='copy'))return false;next.clips.push({id:'copy',start:4,length:4,track:0});}}).catch(()=>{});
+ await new Promise(setImmediate);show(project());edit(next=>{next.clips.find(clip=>clip.id==='copy').start=12;});
+ const idle=held.idle(),end=held.undo();held.act(async()=>{ran=true;},{label:'paste'}).catch(()=>{});assert.equal(held.layers.length,4);
+ // The copy is confirmed, but the project that arrives does not have it.
+ first();await new Promise(setImmediate);show(project());assert.equal(state.dropped.length,1);assert.equal(await Promise.race([idle.then(()=>'on'),new Promise(done=>setTimeout(done,50,'stuck'))]),'on','the Undo press gets its turn');
+ assert.equal(end.refused(),true,'and knows that there is nothing to undo');end();for(let turn=0;turn<5;turn++){tick();await new Promise(setImmediate);}assert.equal(ran,true,'what came after it is done');assert.equal(held.any,false);
+});

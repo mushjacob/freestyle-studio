@@ -85,14 +85,16 @@ export class HeldEdits{
   if(this.layers.some(layer=>layer.projectId!==id)){
    const gone=this.layers,lost=gone.some(layer=>layer.project);this.layers=[];for(const layer of gone)layer.start?.();if(lost)this.lose(new Error('Another project was opened before the last edit was saved.'));this.next();
   }
-  let shown=next,base=saved||clone(next);
+  let shown=next,base=saved||clone(next),lost=false;
   for(const layer of [...this.layers]){
    if(layer.frozen){base=clone(layer.frozen);shown=null;continue;}
    layer.under=base;
    if(layer.change){const changed=clone(base);let did=false;try{did=layer.change(changed)!==false;}catch(error){this.log('action-preview-failed',{label:layer.label,error:String(error?.message||error).slice(0,160)});}if(did){base=changed;shown=null;}}
    else if(layer.project)try{const other=movedElsewhere(layer.project,layer.base,layer.seen,this.engine.snapshot);if(other)throw new Error(`${other.name?`“${other.name}”`:'The clip'} was changed by somebody else meanwhile. Repeat the edit.`);layer.seen=this.engine.snapshot;const merged=this.rebase(layer.project,layer.base,base);layer.base=base;layer.project=merged;base=merged;shown=null;}
-   catch(error){layer.refused=true;this.layers.splice(this.layers.indexOf(layer),1);this.lose(error);}
+   catch(error){layer.refused=true;this.layers.splice(this.layers.indexOf(layer),1);this.lose(error);lost=true;}
   }
+  // Who waited for the lost edit (an Undo of it, and all that is behind that) goes on.
+  if(lost)this.next();
   this.base=base;if(this.layers.length)this.poll();return shown||clone(base);
  }
  /** The engine took an edit the usual way: this is what the screen shows now. */

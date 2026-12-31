@@ -1,12 +1,12 @@
 import {createEffectEdits,effectIdentity} from './effect-edits.js';
 import {HeldEdits,editKind} from './held-edits.js';import {unlinkedInstruments} from './linked-instruments.js';import {rowOfNewTrack,showNewTrack,showDeletedTrack,showTrackOrder,showMovedClip} from './action-previews.js';
-import {drawIncomingAudio} from './incoming-audio.js';
+import {drawIncomingAudio,MAX_AUDIO_BYTES} from './incoming-audio.js';
 import {createMixerGestures} from './mixer-gestures.js';
 import {isConfirmation} from './quiet-messages.js';
 import {askBeforeLeaving} from './leave-guard.js';
-import {createSlowTakes} from './slow-takes.js';
+import {createSlowTakes,undoneTakeNotice} from './slow-takes.js';
 import {writesRepeating} from './repeat-writes.js';
-import {rebaseLocalEdits} from './cloud-edit-rebase.js';
+import {rebaseQueuedEdits} from './cloud-edit-rebase.js';
 import {installHostRecording} from './host-recording.js';
 import {keepClicks} from './keep-clicks.js';
 keepClicks(document);
@@ -234,7 +234,7 @@ const $$=s=>{const m=SCOPED_SELECTOR.exec(s);if(m){const root=document.getElemen
 const uid=()=>crypto.randomUUID().slice(0,8), clone=x=>JSON.parse(JSON.stringify(x)), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 document.documentElement.style.setProperty('--playlist-gutter',`${PLAYLIST_GUTTER}px`);
 const colors=['#8fab99','#ae929b','#9aaac1','#b2a783','#98b2b1','#a798bc','#b39a85'];
-const engine=new CloudEngine(),hostRecords=installHostRecording(engine,{host:freestyleHost(),request:options=>({laneId:options.laneId,startSec:options.startSec,countInBeats:options.countInBeats}),onHostEnded:()=>toggleRecord().catch(fail)});
+const engine=new CloudEngine(),hostRecords=installHostRecording(engine,{host:freestyleHost(),request:options=>({laneId:laneToSend(options.laneId)||undefined,startSec:options.startSec,countInBeats:options.countInBeats}),onHostEnded:()=>toggleRecord().catch(fail)});
 // Automation envelopes live inside clips ; the Playlist shows them as FL automation clips.
 const automationStore=new AutomationStore({call:(name,args,options)=>engine.session.call(name,args,options),studio:{call:(...args)=>restMixer.client.call(...args)},getProjectId:()=>engine.ready?project?.cloud?.projectId||project?.id||null:null});
 let selectedAutomationKey=null,automationLoadScope='';
@@ -250,7 +250,7 @@ automationStore.addEventListener('change',()=>paintAutomationClips());
 // A saved (or deleted) plug-in parameter envelope changes what that plug-in shows: an open GUI window redraws from a fresh frame.
 automationStore.addEventListener('change',event=>{const detail=event.detail||{},target=detail.saved?.target??(detail.deleted?automationStore.confirmed?.get?.(detail.key)?.target:null);if((detail.saved||detail.deleted)&&target?.kind==='plugin_parameter'&&target.pluginInstanceId)refreshPluginWindows({projectId:engine.projectId,instanceId:target.pluginInstanceId});});
 const libraryDragDiagnostics=new LibraryDragDiagnostics({document});
-askBeforeLeaving(()=>engine.held?.any||engine.pending||engine.sending||mixerQueue?.busy||effectEdits?.busy||writesRepeating());
+askBeforeLeaving(()=>engine.held?.any||engine.pending||engine.sending||mixerQueue?.busy||effectEdits?.busy||rackEditsQueued.length||slowTakes.any||writesRepeating());
 window.addEventListener('beforeunload',()=>libraryDragDiagnostics.destroy(),{once:true});
 const monitorVolumeControl=mountMonitorVolumeControl($('#monitor-volume'),{monitor:engine.monitor,onStatus:message=>{$('#hint').textContent=message;}});
 let sampleEditor=null,timingMap=null,timingDialog=null,regionEffects=null,tempoLane=null,timingGridFetch=null;
@@ -259,6 +259,8 @@ const playlistClipboard=new PlaylistClipboard(),playlistClipboardRecords=[],pend
 /** Clips and tracks that were on screen before they were saved: their first id and the saved one. */
 const madeClipIds=new Map(),savedClipId=id=>madeClipIds.get(id)||pendingPlacementIds.get(id)||id;
 const madeLaneIds=new Map(),savedLaneId=id=>madeLaneIds.get(id)||id;
+/** The track a request may name: none while (or when) Freestyle has not saved it. */
+const laneToSend=id=>{const lane=savedLaneId(id);return lane&&!String(lane).startsWith('local-')?lane:null;};
 let lastPlaylistClone=null,playlistClonePending=false;
 let restMixer=null,mixerQueue=null,mixRevision=null,mixAdoptTimer=null,shownLiveMix=null,liveMixTimer=null;
 // FL per-clip audio mute (setClipMuted). Overlay = optimistic/confirmed values until canonical reload.
@@ -310,6 +312,7 @@ function cloudBlockerReasons({ignoreAudioImport=false}={}){
  return reasons;
 }
 let cloudQueueTimeoutMs=180000,cloudQueueWaits=[];
+const FIRST_TAKE_MS=15000;
 /** FL never refuses a drop: wait (bounded) for the blocking write to finish
  * instead of refusing. Rejects at once without a project; never retries. */
 function waitForCloudIdle(label,{timeoutMs=cloudQueueTimeoutMs,ignoreAudioImport=false,onQueued=()=>{}}={}){
@@ -318,6 +321,8 @@ function waitForCloudIdle(label,{timeoutMs=cloudQueueTimeoutMs,ignoreAudioImport
   if(!engine.ready)return reject(new Error('Select or create a Freestyle project first.'));
   if(engine.projectId!==projectId)return reject(new Error(`The project changed while the ${label} was waiting; it was not sent.`));
   const reasons=cloudBlockerReasons({ignoreAudioImport}),waited=performance.now()-started;
+  // A new project opens at once and gets its first tracks a few seconds later. Until then there is no take to add anything to.
+  if(!engine.session?.trackId&&waited<FIRST_TAKE_MS)reasons.push('first-take');
   if(!reasons.length){if(first){cloudQueueWaits.push({label,reasons:first,waitedMs:Math.round(waited)});cloudQueueWaits=cloudQueueWaits.slice(-20);}return resolve(waited);}
   if(!first){first=reasons;clientLog('cloud-action-queued',{label,blockers:reasons.map(reason=>({reason,forMs:Math.round(performance.now()-(cloudBlockerSince.get(reason)??performance.now()))}))});try{onQueued(reasons);}catch{}}
   if(waited>=timeoutMs){clientLog('cloud-action-refused',{label,reasons,waitedMs:Math.round(waited)});cloudQueueWaits.push({label,reasons,waitedMs:Math.round(waited),timedOut:true});return reject(Object.assign(new Error(`The ${label} was not sent: Freestyle is still busy (${reasons.join(', ')}) after ${timeoutMs<1000?(timeoutMs/1000).toFixed(1):Math.round(timeoutMs/1000)} s. Try again.`),{code:'cloud_queue_timeout',reasons}));}
@@ -485,8 +490,8 @@ async function playlistClipboardAction(action){
     const shown=(project.audioClips||[]).find(row=>row.id===clip.id||row.id===savedClipId(clip.id)),track=shown?shown.track:(project.cloud?.timelineLaneIds||[]).indexOf(savedLaneId(clip.laneId));if(track<0)throw new Error(`The track of “${clip.name||'the copied clip'}” no longer exists.`);
     return{...clone(clip),id:'local-'+uid(),cloudId:shown?.cloudId??savedClipId(clip.cloudId),track,start:clip.start+at-value.firstBeat};
    });
-   const active=playlistClipboard.activeCut,fromCut=action!=='paste'?null:value===waitingCut?()=>savedCuts.get(value):value.mode==='cut'?()=>active:null;if(action==='cut')waitingCut=value;
-   done=actInTurn(`${action} of clips`,()=>audioClipboardActionNow(action,{value,at,fromCut,shown:added.map(clip=>clip.id),placements:placed?.createdIds||[]}),clipboardPreview({gone:action==='cut'?audio.map(clip=>clip.id):[],added}),{again:true,hide:()=>{if(waitingCut===value)waitingCut=null;}})
+   const active=playlistClipboard.activeCut,fromCut=action!=='paste'?null:value===waitingCut?()=>savedCuts.get(value):value.mode==='cut'?()=>active:null;const epoch=action==='cut'?playlistClipboard.press():null;if(action==='cut')waitingCut=value;
+   done=actInTurn(`${action} of clips`,()=>audioClipboardActionNow(action,{value,at,fromCut,epoch,shown:added.map(clip=>clip.id),placements:placed?.createdIds||[]}),clipboardPreview({gone:action==='cut'?audio.map(clip=>clip.id):[],added}),{again:true,hide:()=>{if(waitingCut===value)waitingCut=null;}})
     .finally(()=>{if(waitingCut===value)waitingCut=null;});
   }
   const ids=[...(placed?.createdIds||[]),...added.map(clip=>clip.id)];playlistSelection.sync(project);playlistSelection.select(ids);selectedClip=ids[0]||null;paintPlaylistSelection();
@@ -495,10 +500,10 @@ async function playlistClipboardAction(action){
  }catch(error){fail(error);}
 }
 /** The audio clips of a Cut, Paste or Duplicate. `shown`: their ids on screen; `placements`: the pattern clips of the same step. */
-async function audioClipboardActionNow(action,{value,at,fromCut,shown,placements}){
+async function audioClipboardActionNow(action,{value,at,fromCut,epoch,shown,placements}){
  const scope=JSON.stringify(fileImportScope()),journal=engine.patternHistory,saved=engine.project;
  const cut=fromCut?.();if(fromCut&&!cut)throw new Error('The clips were not cut, so there is nothing to paste.');
- const plan=action==='cut'?playlistClipboard.cut({project:saved,selectedIds:savedClipboard(value).entries.map(entry=>entry.clip.id),rest:{...value,entries:value.entries.filter(entry=>entry.kind==='pattern')}})
+ const plan=action==='cut'?playlistClipboard.cut({project:saved,selectedIds:savedClipboard(value).entries.map(entry=>entry.clip.id),rest:{...value,entries:value.entries.filter(entry=>entry.kind==='pattern')},epoch})
   :cut&&cut.phase!=='pasted'?playlistClipboard.paste({project:saved,at,audioOnly:true,cut}):playlistClipboard.place(saved,savedClipboard(value),{at,operation:action});
  shown.forEach((id,index)=>madeClipIds.set(id,plan.createdIds[index]));
  const timing=audioClipboardTiming(action,plan),audioOwner=journal?.beginOwnedAudioChange?.(),placementIds=placements.map(savedClipId),step=journal?.entries?.[journal.index-1]||null;if(placementIds.length)journal?.declareOwnedPlacements?.(audioOwner,placementIds);
@@ -665,7 +670,7 @@ const HISTORY_QUEUE_LIMIT=32;let historyQueue=Promise.resolve(),historyQueueDept
 // The presses since the queue was empty. False: an Undo of something Freestyle then refused. It undid nothing, and its Redo has
 // nothing to bring back.
 const historyPresses=[];
-const slowTakes=createSlowTakes({top:()=>[engine.patternHistory?.entries?.[engine.patternHistory.index-1]??null,historyLine.done.length],undo:()=>undo()});
+const slowTakes=createSlowTakes({top:()=>[engine.patternHistory?.entries?.[engine.patternHistory.index-1]??null,historyLine.done.length]});
 function queueHistoryStep(direction){
  if(historyQueueDepth>=HISTORY_QUEUE_LIMIT){clientLog('undo-queue',{event:'dropped_limit',direction,depth:historyQueueDepth});paintHistoryFeedback();return Promise.resolve();}
  const effectLast=direction==='undo'&&effectEdits.hideLast(engine.held?.last??null);
@@ -710,7 +715,12 @@ function historyNewStep(owner){
  if(owner!=='audio'){for(const record of playlistClipboardRecords)if(!record.applied&&!record.abandoned&&record.controller.snapshot().status==='undone')record.abandoned=true;for(const entry of audioSlices)if(entry.controller.snapshot().status==='undone')entry.revision=null;const mute=audioClipMutes.entries.at(-1);if(mute?.status==='undone')audioClipMutes.entries.pop();}
  clientLog('history-order',{event:'new',owner,done:historyLine.done.length,droppedRedo:dropped});
 }
-function historyJournalObserved(){const history=engine.patternHistory,top=history?.entries?.[history.index-1];if(!top)return;if(historySeenJournal.has(top)){/* saved later than what was done after it: its place is below that */historyLineScope();for(let at=0;at<history.index-1;at++){const entry=history.entries[at];if(historySeenJournal.has(entry))continue;historySeenJournal.add(entry);let above=history.index-1-at,to=historyLine.done.length;while(above>0&&to>0)if(historyLine.done[--to]==='journal')above--;historyLine.done.splice(to,0,'journal');}return;}for(const entry of history.entries)historySeenJournal.add(entry);historyNewStep('journal');}
+/** A take that was undone before it was saved is in the Redo part of the journal: Redo reaches it at that place. */
+function historyWithdrawnObserved(history){
+ for(let at=history?.index??0;at<(history?.entries?.length??0);at++){const entry=history.entries[at];if(!entry.withdrawn||historySeenJournal.has(entry))continue;
+  historySeenJournal.add(entry);historyLineScope();let below=at-history.index,to=historyLine.undone.length;while(below>0&&to>0)if(historyLine.undone[--to]==='journal')below--;historyLine.undone.splice(to,0,'journal');}
+}
+function historyJournalObserved(){const history=engine.patternHistory,top=history?.entries?.[history.index-1];historyWithdrawnObserved(history);if(!top)return;if(historySeenJournal.has(top)){/* saved later than what was done after it: its place is below that */historyLineScope();for(let at=0;at<history.index-1;at++){const entry=history.entries[at];if(historySeenJournal.has(entry))continue;historySeenJournal.add(entry);let above=history.index-1-at,to=historyLine.done.length;while(above>0&&to>0)if(historyLine.done[--to]==='journal')above--;historyLine.done.splice(to,0,'journal');}return;}for(const entry of history.entries)historySeenJournal.add(entry);historyNewStep('journal');}
 /** The owner that holds the step this press applies, or null (no ordered
  * knowledge: the legacy owner routing below decides). */
 function historyRouteOwner(direction){
@@ -2070,7 +2080,7 @@ let playlistPlayVersion=0;
 async function playlistPlayback(event,element){
  if((modeSwitchPending||stopRequest)&&!await playbackStopped())return false;
  if(event.isPrimary===false||event.button!==0)return false;event.preventDefault();event.stopPropagation();activePlaylistCancel?.();if(element.closest('.clip')){toast('Isolated clip audition is not available through the current cloud controls. Click empty Playlist space to play the arrangement from there.');return false;}
- if(!playlistEditable())return false;const beat=playlistPoint(event).beat,scope={projectId:engine.projectId,trackId:engine.session.trackId,load:engine.loadVersion,context:engine.session.contextVersion||0},version=++playlistPlayVersion,current=()=>version===playlistPlayVersion&&engine.ready&&scope.projectId===engine.projectId&&scope.trackId===engine.session.trackId&&scope.load===engine.loadVersion&&scope.context===(engine.session.contextVersion||0);setPlaylistCursor(beat);
+ if(!playlistEditable())return false;const beat=playlistPoint(event).beat,scope={projectId:engine.projectId,trackId:engine.session.trackId,load:engine.loadVersion,context:engine.session.contextVersion||0},version=++playlistPlayVersion,current=()=>version===playlistPlayVersion&&engine.ready&&scope.projectId===engine.projectId&&engine.session.sameTrack(scope.trackId)&&scope.load===engine.loadVersion&&scope.context===(engine.session.contextVersion||0);setPlaylistCursor(beat);
  const mirror=mirrorUi?.controller;
  if(mirror?.connected){
   if(!seekPlayback(beat))return false;
@@ -2163,7 +2173,7 @@ function clipDrag(e,el){
  e.preventDefault();
  if(!playlistSelection.has(c.id))playlistSelection.select([c.id]);selectedClip=c.id;paintPlaylistSelection();
  const current=project,version=engine.loadVersion,startX=e.clientX,startY=e.clientY,old={...c},rowHeight=el.closest('.track-lane')?.getBoundingClientRect().height||playlistLaneHeight,maxTrack=$$('.track-lane').length-1,initial=allClips(),selected=playlistSelection.ids;
- const context={projectId:engine.projectId,trackId:engine.session.trackId,version:engine.session.contextVersion||0,edit:audioRangeRevision},invalidReason=()=>project!==current?'project-replaced':engine.loadVersion!==version?'load-changed':engine.projectId!==context.projectId?'project-changed':engine.session.trackId!==context.trackId?'take-changed':(engine.session.contextVersion||0)!==context.version?'context-changed':audioRangeRevision!==context.edit?'edit-revision-changed':!engine.ready?'not-ready':engine.loading?'loading':null,valid=()=>!invalidReason();
+ const context={projectId:engine.projectId,trackId:engine.session.trackId,version:engine.session.contextVersion||0,edit:audioRangeRevision},invalidReason=()=>project!==current?'project-replaced':engine.loadVersion!==version?'load-changed':engine.projectId!==context.projectId?'project-changed':!engine.session.sameTrack(context.trackId)?'take-changed':(engine.session.contextVersion||0)!==context.version?'context-changed':audioRangeRevision!==context.edit?'edit-revision-changed':!engine.ready?'not-ready':engine.loading?'loading':null,valid=()=>!invalidReason();
  const group=resizing&&!trimmingStart?[c]:initial.filter(clip=>selected.has(clip.id));engine.interacting=true;try{el.setPointerCapture(e.pointerId);}catch{engine.interacting=false;clipGestureRecord('rejected',{reason:'capture-failed'});return;}const gestureKind=slipping?'slip':trimmingStart?'start-trim':resizing?'end-trim':'move';clipGestureRecord('started',{kind:gestureKind,reason:'captured',prevented:e.defaultPrevented});
  const viewport=$('#arrangement-scroll'),initialScroll={left:viewport.scrollLeft,top:viewport.scrollTop};let physicalPoint={clientX:startX,clientY:startY,pointerId:e.pointerId};const contentSample=event=>({...event,clientX:event.clientX+viewport.scrollLeft-initialScroll.left,clientY:event.clientY+viewport.scrollTop-initialScroll.top,pointerId:e.pointerId});
  let groupSample=null,groupStates=null;const resolveGroup=({deltaX,deltaY})=>{const snap=gestureSnap,key=[deltaX,trimmingStart||slipping?0:deltaY,barWidth,snap];if(!groupSample||key.some((value,index)=>value!==groupSample[index])){
@@ -2198,7 +2208,7 @@ function makeUnique(id){if(mustWait())return whenFree('make unique',()=>makeUniq
 function currentMixerModel(){const scope=JSON.stringify(mixerScope());if(mixerModelCache?.project===project&&mixerModelCache.epoch===mixerModelEpoch&&mixerModelCache.scope===scope)return mixerModelCache.model;const state=mixerState?.snapshot(),live=mixerLive?.snapshot();let current=project;
  // Fence controller reads to the exact accepted raw state; later canonical accepts win.
  if(live&&mixerLiveRawState===project.cloud?.rawState&&JSON.stringify(live.scope)===JSON.stringify(state?.scope))current={...project,cloud:{...project.cloud,rawState:{...project.cloud.rawState,buses:live.liveReadStatus==='ready'&&live.liveBuses?{ok:true,buses:live.liveBuses}:undefined}}};
- const savedBuses=project.cloud?.rawState?.studioApi===true?project.cloud.rawState.persistedBuses??(project.cloud.rawState.buses?.live!==true?project.cloud.rawState.buses?.buses:undefined):state?.buses;const model=buildMixerModel({project:current,persistedBuses:savedBuses??undefined,persistedBusProjectId:project.cloud?.rawState?.studioApi===true?engine.projectId:state?.scope?.projectId,liveMix:shownLiveMix?.projectId===engine.projectId?shownLiveMix.mix:null}),master=mixerMaster?.snapshot(),masterRow=model.rows.find(row=>row.kind==='bus'&&row.id==='master');if(masterRow&&master?.readStatus==='ready'&&mixerMasterRawState===project.cloud?.rawState){const saved=master.savedGain,live=master.liveGain;masterRow.values.gain={known:live.known,value:live.value,origin:'runtime',unit:'linear-gain',persisted:{...saved,field:'masterGain'},runtime:{...live,field:'gain'},mismatch:saved.known&&live.known?!sameMixerValue(saved.value,live.value):null,readUnknown:!live.known};masterRow.controls.gain={supported:true,enabled:live.known&&saved.known,target:{kind:'bus',busId:'master'},reason:null};}const pan=mixerPan?.snapshot();if(pan?.readStatus==='ready'&&mixerPanRawState===project.cloud?.rawState){for(const row of model.rows){if(row.kind!=='lane')continue;const lane=pan.values[row.id];if(!lane)continue;row.values.pan={known:lane.livePan.known,value:lane.livePan.value,origin:'runtime',unit:'signed-pan',persisted:{...lane.savedPan,field:'pan'},runtime:{...lane.livePan,field:'pan'},mismatch:lane.savedPan.known&&lane.livePan.known?!sameMixerValue(lane.savedPan.value,lane.livePan.value):null};row.controls.pan={supported:true,enabled:lane.eligible,target:{kind:'lane',laneId:row.id},reason:lane.reason};}}overlayFlInsertSolo(model);if(mixerQueue?.busy||mixerQueue?.holding)for(const row of model.rows)for(const control of MIXER_VALUE_CONTROLS){const pending=mixerQueue.optimistic({kind:row.kind,id:row.id},control);if(pending&&row.values?.[control])row.values[control]={...row.values[control],known:true,value:pending.value};}
+ const savedBuses=project.cloud?.rawState?.studioApi===true?project.cloud.rawState.persistedBuses??(project.cloud.rawState.buses?.live!==true?project.cloud.rawState.buses?.buses:undefined):state?.buses;const model=buildMixerModel({project:current,persistedBuses:savedBuses??undefined,persistedBusProjectId:project.cloud?.rawState?.studioApi===true?engine.projectId:state?.scope?.projectId,liveMix:shownLiveMix?.projectId===engine.projectId?shownLiveMix.mix:null}),master=mixerMaster?.snapshot(),masterRow=model.rows.find(row=>row.kind==='bus'&&row.id==='master');if(masterRow&&master?.readStatus==='ready'&&mixerMasterRawState===project.cloud?.rawState){const saved=master.savedGain,live=master.liveGain;masterRow.values.gain={known:live.known,value:live.value,origin:'runtime',unit:'linear-gain',persisted:{...saved,field:'masterGain'},runtime:{...live,field:'gain'},mismatch:saved.known&&live.known?!sameMixerValue(saved.value,live.value):null,readUnknown:!live.known};masterRow.controls.gain={supported:true,enabled:live.known&&saved.known,target:{kind:'bus',busId:'master'},reason:null};}const pan=mixerPan?.snapshot();if(pan?.readStatus==='ready'&&mixerPanRawState===project.cloud?.rawState){for(const row of model.rows){if(row.kind!=='lane')continue;const lane=pan.values[row.id];if(!lane)continue;row.values.pan={known:lane.livePan.known,value:lane.livePan.value,origin:'runtime',unit:'signed-pan',persisted:{...lane.savedPan,field:'pan'},runtime:{...lane.livePan,field:'pan'},mismatch:lane.savedPan.known&&lane.livePan.known?!sameMixerValue(lane.savedPan.value,lane.livePan.value):null};row.controls.pan={supported:true,enabled:lane.eligible,target:{kind:'lane',laneId:row.id},reason:lane.reason};}}overlayFlInsertSolo(model);if(mixerQueue?.busy||mixerQueue?.holding||restMixer?.telling.size)for(const row of model.rows)for(const control of MIXER_VALUE_CONTROLS){const pending=mixerQueue?.optimistic({kind:row.kind,id:row.id},control)??restMixer?.untold({kind:row.kind,id:row.id},control);if(pending&&row.values?.[control])row.values[control]={...row.values[control],known:true,value:pending.value};}
  // An in-flight mixer Undo/Redo shows its value (an earlier save's re-read never releases it).
  if(mixerHistoryPending.size)for(const row of model.rows)for(const control of MIXER_VALUE_CONTROLS){const key=MixerControlQueue.key({kind:row.kind,id:row.id},control);if(mixerHistoryPending.has(key)&&row.values?.[control])row.values[control]={...row.values[control],known:true,value:mixerHistoryPending.get(key)};}
  mixerModelCache={project,epoch:mixerModelEpoch,scope,model};return model;}
@@ -2426,16 +2436,16 @@ function mixApplyAvailable(){try{return !!restMixer?.isRestMode&&restMixer.mixGu
  * response's undo_changes; Undo/Redo are guarded by a fresh mix revision). */
 async function mixerApplyMany(changes,{label='Mixer'}={}){
  if(!mixApplyAvailable())throw new Error('Reload the mixer: multi-control moves need the live mix revision.');
- const rows=currentMixerModel().rows,shown=change=>rows.find(row=>row.kind===change.target.kind&&row.id===change.target.id)?.values?.[change.control]?.value;
- return mixerGestures.save(changes,changes.map(change=>({target:change.target,control:change.control,value:change.before??shown(change)})),()=>applyMixerChanges(changes,{label}),{label:'mixer '+label});
+ const setAt=Date.now(),rows=currentMixerModel().rows,shown=change=>rows.find(row=>row.kind===change.target.kind&&row.id===change.target.id)?.values?.[change.control]?.value;
+ return mixerGestures.save(changes,changes.map(change=>({target:change.target,control:change.control,value:change.before??shown(change)})),()=>applyMixerChanges(changes,{label,setAt}),{label:'mixer '+label});
 }
-async function applyMixerChanges(changes,{label}){
+async function applyMixerChanges(changes,{label,setAt}){
  for(let i=0;i<375&&mixerQueue?.busy;i++)await new Promise(resolve=>setTimeout(resolve,40));
  const history=engine.patternHistory,cascade=mixerCascade(changes);if(cascade)history.expectCascade?.(cascade.after);let pending=null;try{pending=history.beginExternalStep({kind:'mixer',label});}catch{pending=null;}
  try{
   // mix:apply for everything it supports; pattern-lane mute/solo through their
   // guarded per-lane setters; one history step with the exact inverse.
-  const result=await restMixer.applyChanges(changes),forward=result.changes,inverse=result.inverse;
+  const result=await restMixer.applyChanges(changes,{setAt}),forward=result.changes,inverse=result.inverse;
   const apply=async(list,expected)=>{showMixerPending(list);try{const step=await restMixer.applyChanges(list,{expected});holdMixerValues(step.changes||list);mixerChanged();scheduleMixerRefresh();return{changes:step.changes,status:'confirmed'};}catch(error){if(error?.studioMixerReceipt?.attempted===false||['studio_mixer_busy','studio_mixer_scope_changed','studio_mixer_history_conflict'].includes(error?.code))error.dispatched=false;if(isMixRevisionConflict(error)){error.historyNotApplied=true;noteMixConflict(error);}rollbackMixerPending(list,expected,error);throw error;}};
   if(pending)history.finishExternalStep(pending,{undo:()=>apply(inverse,forward),redo:()=>apply(forward,inverse),detail:{label,controls:forward.length},cascade});
   else history.recordExternalStep?.({kind:'mixer',label,undo:()=>apply(inverse,forward),redo:()=>apply(forward,inverse),detail:{label,controls:forward.length},cascade});
@@ -2538,7 +2548,7 @@ const mixerSendRoutes=createSendRoutes({getRows:()=>currentMixerModel().rows,get
 function paintMixerSends(){try{mixerSendRoutes.paint();}catch{}}
 
 restMixer.mixRevision=mixRevision;engine.session.mixRevision=mixRevision;
-mixerQueue=new MixerControlQueue({onIdle:()=>{if(mixerQueue.holding)scheduleMixerRefresh();},persist:async(target,control,value)=>{if(target?.kind==='flInsert')return saveFlInsert(target,control,value);/* a live sweep still in flight settles first, so the saved value is the last one the engine hears */const sweeping=liveMixSweep.finish(liveMixSweepKey(target,control));if(sweeping)await sweeping;await mixerTurn();const started=performance.now();try{const result=await restMixer.setControl(target,control,value);clientLog('mixer-save',{control,laneId:target.id,value,status:result.receipt?.status,route:result.receipt?.route??null,savedConfirmed:result.savedConfirmed,ms:Math.round(performance.now()-started)});return result;}catch(error){clientLog('mixer-save',{control,laneId:target.id,value,status:error?.studioMixerReceipt?.status??null,code:error?.code??null,error:String(error?.message||error).slice(0,160),ms:Math.round(performance.now()-started)});throw error;}},isCurrent:scope=>JSON.stringify(scope)===JSON.stringify(mixerScope()),onChange:mixerValuesChanged,onError:(error,{target,control})=>{if(isMixRevisionConflict(error)){noteMixConflict(error);return;}const row=currentMixerModel().rows.find(item=>item.kind===target.kind&&item.id===target.id);if(row&&['rejected','not_sent','conflict'].includes(error?.studioMixerReceipt?.status??'not_sent')&&row.values?.[control]?.known)sendLiveMixerFinal(row,control,row.values[control].value);if(error?.code!=='studio_mixer_scope_changed')toast(error.message);}});
+mixerQueue=new MixerControlQueue({onIdle:()=>{if(mixerQueue.holding)scheduleMixerRefresh();},persist:async(target,control,value,scope,setAt)=>{if(target?.kind==='flInsert')return saveFlInsert(target,control,value);/* a live sweep still in flight settles first, so the saved value is the last one the engine hears */const sweeping=liveMixSweep.finish(liveMixSweepKey(target,control));if(sweeping)await sweeping;await mixerTurn();const started=performance.now();try{const result=await restMixer.setControl(target,control,value,{setAt});clientLog('mixer-save',{control,laneId:target.id,value,status:result.receipt?.status,route:result.receipt?.route??null,savedConfirmed:result.savedConfirmed,ms:Math.round(performance.now()-started)});return result;}catch(error){clientLog('mixer-save',{control,laneId:target.id,value,status:error?.studioMixerReceipt?.status??null,code:error?.code??null,error:String(error?.message||error).slice(0,160),ms:Math.round(performance.now()-started)});throw error;}},isCurrent:scope=>JSON.stringify(scope)===JSON.stringify(mixerScope()),onChange:mixerValuesChanged,onError:(error,{target,control})=>{if(isMixRevisionConflict(error)){noteMixConflict(error);return;}const row=currentMixerModel().rows.find(item=>item.kind===target.kind&&item.id===target.id);if(row&&['rejected','not_sent','conflict'].includes(error?.studioMixerReceipt?.status??'not_sent')&&row.values?.[control]?.known)sendLiveMixerFinal(row,control,row.values[control].value);if(error?.code!=='studio_mixer_scope_changed')toast(error.message);}});
 mixerState=new CloudMixerState({engine,onChange:mixerChanged});
 // Bind a read to the canonical snapshot present at request start. A newer
 // acceptance cannot inherit authorization from an older reply still in flight.
@@ -3330,7 +3340,7 @@ async function addLibrarySound(payload){
  if(!playlistSamplePlacementSupported())return;
  const place=async cachedBefore=>{
   await projectReady(projectId);guard();await engine.flush();guard();const {target}=entry;
-  if(target.laneId&&!(project.cloud?.timelineLaneIds||[]).includes(target.laneId))target.laneId=null;
+  target.laneId=laneToSend(target.laneId);if(target.laneId&&!(project.cloud?.timelineLaneIds||[]).includes(target.laneId))target.laneId=null;
   const seconds=project.cloud?.rawProject?.timingMap?.isConstantTempo===false?(await timingMap.convert({beat:target.beat})).seconds:target.beat*60/project.bpm;
   return placeSampleWithHistory({audioFileId:source.audioFileId,name:source.name},{laneId:target.laneId||undefined,startMs:Math.round(seconds*1000)},{cachedBefore,onPlaced:placed=>bindPlaylistDropRow(placed,target.track,{source:'library-add'})});
  };
@@ -3453,7 +3463,7 @@ function showPendingPlaylistClip(target,raw){try{
  el.className='clip audio-clip playlist-pending-clip';el.setAttribute('aria-hidden','true');el.style.cssText=`left:calc(${target.beat/4} * var(--bar));width:max(12px,calc(${beats/4} * var(--bar)));pointer-events:none`;
  el.innerHTML=`<div class="clip-title"><button class="clip-menu-trigger" tabindex="-1">≋</button> ${esc(String(item.name||'Sample').slice(0,120))}</div>`;grid.append(el);
  // A drawing of the Playlist replaces its rows: the clip goes back onto its own.
- const keeper=new MutationObserver(()=>{if(el.dataset.settled)return keeper.disconnect();if(!el.isConnected){place()?.append(el);el.repaint?.();}});keeper.observe(lanes,{childList:true,subtree:true});return el;
+ const projectId=engine.projectId,keeper=new MutationObserver(()=>{if(engine.projectId!==projectId){el.dataset.settled='1';el.remove();}if(el.dataset.settled)return keeper.disconnect();if(!el.isConnected){place()?.append(el);el.repaint?.();}});keeper.observe(lanes,{childList:true,subtree:true});return el;
 }catch{return null;}}
 /** Keep the provisional clip until the adopted clip is actually rendered (a
  * Playlist re-render may land a frame after adoption); re-attach it if a render
@@ -3498,7 +3508,7 @@ async function dropLibrarySoundOnPlaylist(event){
   toast(`Placing ${sample.name||'sample'} on the Playlist…`);// FL: a drop on an empty (lane-less) row binds the created lane to that row. The hint is set as soon as the
   // lane id is known, before the after-read renders it, so the clip never appears appended at the bottom first.
   const bindRow=placed=>{const bound=bindPlaylistDropRow(placed,target.track,{source:'library-sound'});if(bound)dropRow=bound;};
-  const place=options=>placeSampleWithHistory(sample,{laneId:target.laneId||undefined,startMs:Math.round(startSeconds*1000)},{mark,onPlaced:bindRow,...options});let result;
+  const place=options=>placeSampleWithHistory(sample,{laneId:laneToSend(target.laneId)||undefined,startMs:Math.round(startSeconds*1000)},{mark,onPlaced:bindRow,...options});let result;
   try{result=await place({cachedBefore:true});}
   catch(error){
    // Nothing was placed in either case below, so one retry is safe.
@@ -3747,7 +3757,7 @@ const rackEditsQueued=[];
 function rackEditBefore(press){return rackEditsQueued.some(edit=>!press||edit.after<press);}
 async function rackHistoryIdle(after,limitMs=30000){
  const started=Date.now(),saving=()=>historyPressesDone<after||!!engine.historyPending||!!engine.patternHistory?.busy||!!engine.patternHistory?.optimisticPending;
- while(saving()&&Date.now()-started<limitMs)await Promise.race([nextHistorySettle(),new Promise(resolve=>setTimeout(resolve,25))]);await new Promise(resolve=>setTimeout(resolve,0));if(saving())throw new Error('Undo/Redo is still saving');
+ while(saving()&&(Date.now()-started<limitMs||writesRepeating()))await Promise.race([nextHistorySettle(),new Promise(resolve=>setTimeout(resolve,25))]);await new Promise(resolve=>setTimeout(resolve,0));if(saving())throw new Error('Undo/Redo is still saving');
 }
 /** Run a rack edit now, or in order after the saving Undo/Redo and earlier queued rack edits. */
 function queueRackEdit(run,rollback=()=>{}){
@@ -4256,9 +4266,9 @@ async function togglePlay({stopInsteadOfPause=false}={}){
 }
 async function finishRecordingForStop(){
  mirrorUi?.stopRecording();
- const context=engine.recordingContext;if(context?.stopPromise){try{await context.stopPromise;}finally{paintRecordingButton();}return;}
+ const context=engine.recordingContext;if(context?.stopPromise){try{await(context.ended||context.stopPromise);}finally{paintRecordingButton();}return;}
  if(context?.state==='starting'||engine.recorder.state==='connecting'){try{await engine.cancelRecording();}finally{paintRecordingButton();}return;}
- if(context||engine.recorder.recording){const capture=toggleRecord({transportStop:true}),saving=context?.stopPromise;await capture;if(saving)await saving;if(engine.recorder.recording||engine.recordingContext)throw new Error('Finish saving the microphone take before changing playback mode.');}
+ if(context||engine.recorder.recording){const capture=toggleRecord({transportStop:true}),saving=context?.stopPromise;if(context?.ended){await context.ended;return;}await capture;if(saving)await saving;if(engine.recorder.recording||engine.recordingContext)throw new Error('Finish saving the microphone take before changing playback mode.');}
 }
 function stop(){
  roomTransport.local();
@@ -4725,8 +4735,9 @@ async function toggleRecord({transportStop=false,punchStop=null,go=false,ask=fal
    const swap=clipId=>{if(liveRecordingClip.take===shown){liveRecordingClip.handOver(clipId);renderPlaylist();}};
    // The notes of the same take are saved now, not after the audio.
    if(taken){commitRecordedNotes(taken);taken=null;}
-   const result=await stopping,clipId=result.canonicalClip?.id||null;
-   if(history){const own=history;await ready;history=null;if(own.late)swap(clipId);if(clipId&&result.currentProject!==false){const undo=await slowTakes.land(slow,clipId);audioRangeRevision++;clientLog('recording-history',{outcome:undo.undoable?'recorded':'not-recorded',reason:undo.undoable?null:String(undo.reason||'').slice(0,160)});}else {slowTakes.drop(slow);own.abort(new Error('Freestyle has not finished saving this take.'),{saved:true});}}
+   const result=await stopping,clipId=result.canonicalClip?.id||null;let undo=null,never=false;
+   if(history){const own=history;await ready;history=null;if(own.late)swap(clipId);if(clipId&&result.currentProject!==false){undo=await slowTakes.land(slow,clipId);audioRangeRevision++;clientLog('recording-history',{outcome:undo.undoable?'recorded':'not-recorded',reason:undo.undoable?null:String(undo.reason||'').slice(0,160)});}else {never=slowTakes.drop(slow);own.abort(new Error('Freestyle has not finished saving this take.'),{saved:true});}}
+   const notice=undoneTakeNotice(undo,never);if(notice)toast(notice);if(never||undo?.undone)return;
    swap(clipId);
    await finishLoopTakes(result);await finishPunchTake(punching?.range,result);
    if(result.currentProject!==false&&!clipId&&hostRecords)toast('Freestyle has not finished saving this take yet. It appears on its track as soon as it is saved.');}
@@ -4932,16 +4943,44 @@ async function insertPlaylistTrack(row){
  requireUiFeature('create_audio_lane');const id='local-'+uid(),name=`Track ${row+1}`;
  return actInTurn('new track',()=>insertPlaylistTrackNow(row,id,name),model=>!madeLaneIds.has(id)&&showNewTrack(model,{id,name,row}));
 }
-/** The header of a track that is still being saved works too: a button lights up at once and is pressed for real as soon as the track exists. */
-const localPresses=new Map();
+/** The header of a track that is still being saved works too: a button lights up at once. Mute and Solo take their place in the queue
+ * of mixer changes, right behind the new track, for Undo too; every other button is pressed as soon as the saved track is on screen. */
+const localPresses=new Map(),localSwitches=new Map(),SWITCH_FIELDS={mute:'muted',solo:'soloed'};
+const localRow=id=>{const rows=project.cloud?.timelineLaneIds||[],at=rows.indexOf(id);return at<0&&laneToSend(id)?rows.indexOf(laneToSend(id)):at;};
+const localButtons=id=>{const row=localRow(id);return row<0?[]:[...$$('#track-lanes .track-label[data-track="'+row+'"] button')];};
+/** Mute or Solo of a track that was new a moment ago, also while an Undo still shows the project from before it was saved; null: not known here. */
+function newTrackSwitch(id,control){
+ const waiting=mixerHistoryPending.get(mixerChangeKey({target:{kind:'lane',id},control}));if(waiting!==undefined)return waiting;
+ const lane=laneToSend(id);if(!lane)return null;const target={kind:'lane',id:lane},value=mixerHistoryPending.get(mixerChangeKey({target,control}))??mixerQueue?.optimistic(target,control)?.value;if(value!==undefined)return value;
+ const saved=(engine.session.rawProject?.lanes||[]).find(item=>item.id===lane);return saved?(saved[SWITCH_FIELDS[control]]??saved[control])===true:null;
+}
 document.addEventListener('click',event=>{
  const label=event.target.closest?.('#track-lanes .track-label'),control=event.target.closest?.('button'),id=project.cloud?.timelineLaneIds?.[Number(label?.dataset.track)];if(!control||!String(id||'').startsWith('local-'))return;
- event.stopPropagation();event.preventDefault();const at=[...label.querySelectorAll('button')].indexOf(control),pressed=localPresses.get(id)||new Set();if(!pressed.delete(at))pressed.add(at);localPresses.set(id,pressed);paintLocalPress(control,pressed.has(at));
- engine.held.idle().then(()=>new Promise(resolve=>setTimeout(resolve,0))).then(()=>{localPresses.delete(id);const row=(project.cloud?.timelineLaneIds||[]).indexOf(savedLaneId(id));if(row>=0&&!String(savedLaneId(id)).startsWith('local-'))$$('#track-lanes .track-label[data-track="'+row+'"] button')[at]?.click();});
+ event.stopPropagation();event.preventDefault();const at=[...label.querySelectorAll('button')].indexOf(control),mix=control.matches('.track-enable,.logic-track-m')?'mute':control.matches('.logic-track-s')?'solo':null;
+ if(mix&&restMixer?.isRestMode&&!flTrackMuteLive()){const value=newTrackSwitch(id,mix)!==true;localSwitches.set(id,{...localSwitches.get(id),[mix]:at});mixNewTrack(id,mix,value).catch(error=>{if(error?.name!=='AbortError')fail(error);});openLocalTracks();return;}
+ const pressed=localPresses.get(id)||new Set();if(!pressed.delete(at))pressed.add(at);localPresses.set(id,pressed);paintLocalPress(control,pressed.has(at));pressNewTrack(id,at);
 },true);
+/** The strip is named by the new track's own id until it is this change's turn: the track is saved then. */
+function mixNewTrack(id,control,value){
+ const shown={kind:'lane',id},before=!value;
+ return mixerGestures.save([{target:shown,control,value}],[{target:shown,control,value:before}],({replaced,behind,later})=>{
+  const lane=laneToSend(id);if(!lane)throw Object.assign(new Error('The new track was not saved.'),{name:'AbortError'});
+  const target={kind:'lane',id:lane},name=(engine.session.rawProject?.lanes||[]).find(item=>item.id===lane)?.name;
+  const step=(saving,place=null)=>retainMixerHistory(saving,{target,place,rowKey:mixerRowKey('lane',lane),control,before,after:value,label:mixerStepLabel(MIXER_CONTROL_LABELS[control]||'Mixer',name)});
+  if(replaced){step(later,engine.patternHistory.mark());return null;}
+  const cascade=mixerCascade([{target,control,value}]);if(cascade)engine.patternHistory?.expectCascade?.(cascade.after);sendLiveMixerFinal(target,control,value);
+  const saving=mixerQueue.set(target,control,value,{scope:mixerScope(),before:behind?undefined:before});step(saving);clientLog('mixer-new-track',{control,laneId:lane,value});return saving;
+ },{label:'mixer '+control});
+}
+async function pressNewTrack(id,at){
+ const {projectId}=engine;for(let i=0;i<600&&engine.projectId===projectId;i++){const lane=laneToSend(id);if(lane&&(project.cloud?.timelineLaneIds||[]).includes(lane)){localPresses.get(id)?.delete(at);localButtons(id)[at]?.click();return;}await new Promise(resolve=>setTimeout(resolve,50));}
+ localPresses.get(id)?.delete(at);
+}
 function paintLocalPress(control,on){if(control.classList.contains('track-enable'))control.classList.toggle('off',on);else control.setAttribute('aria-pressed',String(on));}
 function openLocalTracks(){(project.cloud?.timelineLaneIds||[]).forEach((id,row)=>{if(!String(id||'').startsWith('local-'))return;const label=$('#track-lanes .track-label[data-track="'+row+'"]');if(!label)return;
- for(const control of label.querySelectorAll('button:disabled,input:disabled'))control.disabled=false;const buttons=label.querySelectorAll('button');for(const at of localPresses.get(id)||[])if(buttons[at])paintLocalPress(buttons[at],true);});}
+ for(const control of label.querySelectorAll('button:disabled,input:disabled'))control.disabled=false;});
+ for(const [id,pressed]of localPresses){const buttons=pressed.size?localButtons(id):[];for(const at of pressed)if(buttons[at])paintLocalPress(buttons[at],true);}
+ for(const [id,controls]of localSwitches){const buttons=localButtons(id),shown=(project.cloud?.timelineLaneIds||[]).includes(id);for(const [control,at]of Object.entries(controls)){const waits=mixerHistoryPending.has(mixerChangeKey({target:{kind:'lane',id},control})),on=shown||waits?newTrackSwitch(id,control):null;if(on!==null&&buttons[at])paintLocalPress(buttons[at],on);}}}
 /** A new track, on screen from the click: `run({onCreated,layoutRows})` creates it when it is its turn. `row`: where it shows (default:
  * below the last one); `copyOf`: the track whose clips it repeats. */
 function newTrackInTurn({name='New Track',kind='audio',row=null,copyOf=null,id='local-'+uid()}={},run){
@@ -4949,13 +4988,14 @@ function newTrackInTurn({name='New Track',kind='audio',row=null,copyOf=null,id='
  // From here on the saved track takes its place. Rows that are remembered in this browser move down for it, and back on Undo.
  const created=made=>{if(!made)return;madeLaneIds.set(id,made);if(after||row===null)return;const hints=laneRowHints(projectId);if(!hints.size)return;before=hints;setLaneRowHint(projectId,made,row,{insert:true});after=laneRowHints(projectId);};
  const layoutRows=(direction,made=null)=>{if(!after)return false;const next=new Map(direction==='undo'?before:after),old=madeLaneIds.get(id);if(direction!=='undo'&&made&&made!==old&&next.has(old)){next.set(made,next.get(old));next.delete(old);}return replaceLaneRowHints(projectId,next);};
- const saved=model=>{if(!madeLaneIds.has(id))created(known&&rows(model).find(lane=>!known.has(lane)&&!String(lane).startsWith('local-')));return madeLaneIds.get(id)??null;};
+ // The project can show the saved track before the answer names it. It is not drawn twice then, and that is all: it can be somebody else's.
+ const arrived=model=>{const lanes=model.cloud?.rawProject?.lanes||[];return known&&rows(model).find(lane=>!known.has(lane)&&!String(lane).startsWith('local-')&&lanes.find(item=>item.id===lane)?.name===name)||null;};
  return actInTurn('new track',async()=>{
   known=new Set(rows(engine.project||{}));const result=await run({onCreated:created,layoutRows});
   // The preview ends when the saved project shows the track in its row: without this read it would vanish or jump for a moment.
   const made=madeLaneIds.get(id);if(after||made&&!rows(engine.project||{}).includes(made))await engine.refresh().catch(()=>{});return result;
  },model=>{
-  const made=saved(model),shown=model.cloud?.timelineLaneIds||[];
+  const made=madeLaneIds.get(id)??arrived(model),shown=model.cloud?.timelineLaneIds||[];
   if(made){if(row===null||!shown.includes(made))return false;const order=shown.map(lane=>lane===made?undefined:lane);order.splice(shown.indexOf(made),1);order.splice(row,0,made);return showTrackOrder(model,order);}
   const at=row??rowOfNewTrack(model,id,laneRowHints(projectId)),from=copyOf?shown.indexOf(savedLaneId(copyOf)):-1,copies=from<0?[]:['clips','audioClips'].flatMap(key=>(model[key]||[]).filter(clip=>clip.track===from).map(clip=>[key,clip]));
   if(!showNewTrack(model,{id,name,kind:kind==='instrument'?'instrument':'audio',row:at}))return false;
@@ -4979,7 +5019,7 @@ async function deletePlaylistTrack(row,{confirmed=false}={}){
  const shown=laneContents(project.cloud.rawProject,laneId),name=playlistTrackName(row);
  // FL asks only when the track holds something; Undo restores the same lane, clips and (issue #15) the pattern channels that play it.
  if(!confirmed&&!shown.empty&&!await confirmPlaylistTrackDelete(name,shown.clipIds.length,shown.sources.length))return null;
- return actInTurn('track delete',()=>deletePlaylistTrackNow(savedLaneId(laneId),row,name),model=>showDeletedTrack(model,savedLaneId(laneId),laneRowHints(engine.projectId)));
+ return actInTurn('track delete',()=>laneToSend(laneId)?deletePlaylistTrackNow(laneToSend(laneId),row,name):null,model=>showDeletedTrack(model,savedLaneId(laneId),laneRowHints(engine.projectId)));
 }
 async function deletePlaylistTrackNow(laneId,row,name){
  laneMoveBusy=true;let pending=null,state=null;
@@ -5014,6 +5054,7 @@ async function movePlaylistTrackNow(displayed,next,row,delta){
  }catch(error){if(pending)engine.patternHistory.failExternalStep(pending,error);pending=null;await engine.refresh().catch(()=>{});renderAll();throw error;}
  finally{if(pending)engine.patternHistory.failExternalStep(pending,{operationUncertain:true});laneMoveBusy=false;}
 }
+const NATIVE_TRACK_MS=20000;
 async function createLaneWithHistory(options,{instrument=false,onCreated=null,layoutRows=null}={}){
  // What an earlier request ended with is read again by itself; nobody has to ask for it.
  const maker=instrument?emptyInstrument:laneCreate,create=async()=>{const last=maker.snapshot().receipt;if(last&&last.status!=='confirmed'&&!last.inspection)await maker.inspect().catch(()=>{});return maker.create(options);};
@@ -5026,8 +5067,12 @@ async function createLaneWithHistory(options,{instrument=false,onCreated=null,la
   if(!instrument){
    const initialized=await engine.session.action('load_lane_chain',{lane_id:laneId,...(typeof receipt.lane?.name==='string'&&receipt.lane.name?{name:receipt.lane.name}:{})},{refresh:false});assert();
    if(initialized?.ok!==true||initialized.lane_id!==laneId||!Number.isSafeInteger(initialized.mozart_track_id)||initialized.mozart_track_id<0||!Array.isArray(initialized.plugins)||!Array.isArray(initialized.skipped)||initialized.skipped.length)throw new Error('The track is saved, but its native chain initialization is unconfirmed. Inspect tracks before using its history.');
-   await engine.session.refresh({native:true});assert();const state=engine.session.rawState,loaded=state?.session,collection=state?.tracks,rows=collection?.tracks,matches=Array.isArray(rows)?rows.filter(row=>row?.db_track_id===laneId):[],restore=loaded?.instrument_restore;
-   if(state?.studioApi!==true||state.projectId!==scope.projectId||loaded?.projectId!==scope.projectId||loaded.ok!==true||loaded.fullyLoaded!==true||collection?.ok!==true||collection.live!==true||collection.runtime_ids_available!==true||matches.length!==1||!Number.isSafeInteger(matches[0].id)||matches[0].id<0||matches[0].pending_restore===true||matches[0].restore_failed===true||rows.filter(row=>row?.id===matches[0].id).length!==1||restore&&(restore.settled!==true||restore.pending!==0||restore.failed!==0))throw new Error('The track is saved, but its native initialization is unconfirmed. Inspect tracks before using its history.');
+   // The engine can still be loading (a project that was just opened): that is no failure, so its state is read again until it has the track.
+   for(const until=Date.now()+NATIVE_TRACK_MS;;await new Promise(resolve=>setTimeout(resolve,500))){
+    await engine.session.refresh({native:true});assert();const state=engine.session.rawState,loaded=state?.session,collection=state?.tracks,rows=collection?.tracks,matches=Array.isArray(rows)?rows.filter(row=>row?.db_track_id===laneId):[],restore=loaded?.instrument_restore;
+    if(!(state?.studioApi!==true||state.projectId!==scope.projectId||loaded?.projectId!==scope.projectId||loaded.ok!==true||loaded.fullyLoaded!==true||collection?.ok!==true||collection.live!==true||collection.runtime_ids_available!==true||matches.length!==1||!Number.isSafeInteger(matches[0].id)||matches[0].id<0||matches[0].pending_restore===true||matches[0].restore_failed===true||rows.filter(row=>row?.id===matches[0].id).length!==1||restore&&(restore.settled!==true||restore.pending!==0||restore.failed!==0)))break;
+    if(Date.now()>=until||matches[0]?.restore_failed===true||matches.length>1)throw new Error('The track is saved, but its native initialization is unconfirmed. Inspect tracks before using its history.');
+   }
   }else if(receipt.pluginConfirmed!==true){
    const error=new Error('The instrument is saved, but its native initialization is unconfirmed. Inspect tracks before using its history.');controller.failCreate({attempted:true,committed:true,uncertain:false,explicitRejection:false,error});history.failLaneCreate(token,error);return receipt;
   }
@@ -5061,7 +5106,7 @@ $('#import-audio').onchange=async event=>{
 };
 $('#import-project').accept='.flp,.zip,.logicx';$('#import-project').onchange=async e=>{const file=e.target.files[0];if(file){try{let format;if(/\.zip$/i.test(file.name)){const d=dialog('Import cloud DAW project',`<p>Choose the type of project inside this ZIP.</p><button id="zip-fl">FL Studio loop package</button><button id="zip-logic">Logic project bundle</button>`);format=await new Promise(resolve=>{d.querySelector('#zip-fl').onclick=()=>{resolve('flp');d.close();};d.querySelector('#zip-logic').onclick=()=>{resolve('logic');d.close();};d.addEventListener('close',()=>resolve(null));});if(!format)return;}if(mustWait())await whenFree('project import',()=>null);await engine.importDawProject(file,format);toast('DAW project imported in Freestyle.');}catch(error){fail(error);}}e.target.value='';};
 async function midiExport(){const {encodeMidi}=await import('./midi.js');let timing=null;try{if(engine.ready)timing=(await timingMap.inspect()).document;}catch(error){toast('Timing map unavailable; exporting a single tempo and 4/4.');}const {midiExportMode}=await import('./midi.js'),exportMode=midiExportMode(project,mode);download(encodeMidi(project,exportMode,timing),project.title+'.mid');toast(exportMode!==mode?'Nothing is placed in the playlist, so the selected pattern was exported.':'Standard MIDI file exported.');}
-async function midiImport(file,{fromDrop=false}={}){const input=document.createElement('input');input.type='file';input.accept='.mid,.midi';input.onchange=async()=>{try{const {decodeMidi,timingMapPatchFromMidi}=await import('./midi.js'),buffer=await (file||input.files[0]).arrayBuffer(),data=decodeMidi(buffer);if(!data.channels.length)throw new Error('This MIDI file contains no playable notes.');if(!engine.ready)throw new Error('Load a Freestyle cloud project first.');const instruments=project.channels.filter(c=>c.type==='instrument'||c.instrumentType);let sourcePattern=data.patterns[0];const d=dialog('Import MIDI into Freestyle',`<p>${countLabel(data.channels.length,'MIDI track')} · ${data.bpm} BPM. Assign each part to an existing cloud instrument, create a cloud instrument, or skip it.</p>${data.timing.needsTimingMap?'<label><input type="checkbox" id="midi-apply-timing" checked> Apply tempo and time signatures to the project</label>':''}${data.channels.map((c,i)=>`<label>${esc(c.name||`MIDI track ${i+1}`)}</label><select data-midi-target="${esc(c.id)}"><option value="">Skip this part</option><option value="new" ${instruments.length===0?'selected':''}>Create a cloud instrument (${esc(c.type||'keys')})</option>${instruments.map((target,j)=>`<option value="${esc(target.id)}" ${i===j?'selected':''}>${esc(target.name)}</option>`).join('')}</select>`).join('')}<button id="midi-send" class="primary">Import selected MIDI parts</button><p id="midi-progress"></p>`);d.querySelector('#midi-send').onclick=async()=>{if(mustWait())await whenFree('midi import',()=>null);const button=d.querySelector('#midi-send'),targetPatternId=pattern().id,scope={projectId:engine.projectId,trackId:engine.session.trackId,loadVersion:engine.loadVersion||0,contextVersion:engine.session.contextVersion||0};const checkImport=()=>{if(!d.isConnected||!engine.ready||engine.loading||engine.projectId!==scope.projectId||engine.session.trackId!==scope.trackId||(engine.loadVersion||0)!==scope.loadVersion||(engine.session.contextVersion||0)!==scope.contextVersion)throw new Error('The MIDI import context changed. Inspect completed parts before starting a new import.');};let writeAttempted=false;button.disabled=true;try{await engine.flush();checkImport();const mappings=[...d.querySelectorAll('[data-midi-target]')].map(el=>({source:data.channels.find(c=>c.id===el.dataset.midiTarget),target:el.value})).filter(x=>x.target);if(!mappings.length)throw new Error('Choose at least one MIDI part.');const assigned=mappings.filter(m=>m.target!=='new').map(m=>{const channel=project.channels.find(c=>c.id===m.target);return channel?.laneId||m.target;});if(new Set(assigned).size!==assigned.length)throw new Error('Assign different MIDI parts to different existing cloud instruments.');if(d.querySelector('#midi-apply-timing')?.checked){d.querySelector('#midi-progress').textContent='Applying tempo and time signatures…';const patch=timingMapPatchFromMidi(data.timing);await timingMap.inspect();checkImport();writeAttempted=true;await timingMap.write('set_timing_map',patch);if(!d.isConnected||engine.projectId!==scope.projectId||engine.session.trackId!==scope.trackId)throw new Error('The MIDI import context changed. Inspect completed parts before starting a new import.');Object.assign(scope,{loadVersion:engine.loadVersion||0,contextVersion:engine.session.contextVersion||0});checkImport();sourcePattern=decodeMidi(buffer,{musicalBeats:true}).patterns[0];}let count=0;for(const m of mappings){checkImport();const notes=sourcePattern.notes?.[m.source.id]||[];if(!notes.length)continue;d.querySelector('#midi-progress').textContent=`Importing ${++count}/${mappings.length}: ${m.source.name}…`;if(m.target==='new'){const role={bass:'synth_bass',pad:'pad',piano:'piano'}[m.source.type]||'keys';writeAttempted=true;await engine.session.action('add_instrument_track',{role,name:m.source.name,pattern_name:m.source.name,notes:notes.map(n=>({pitch:n.pitch,bar:Math.floor(n.start/4)+1,step:(n.start%4)*4+1,length_steps:n.duration*4,velocity:n.velocity})),bars:sourcePattern.bars,place_at_measure:1,repeat:1});}else{const c=project.channels.find(c=>c.id===m.target);const target=engine.session.project?.patterns?.find(p=>p.id===targetPatternId);if(!target)throw new Error('The MIDI target pattern is no longer present. Reopen the import dialog.');writeAttempted=true;await engine.session.writeInstrumentNotesCanonical(target,c,notes,{bars:sourcePattern.bars,replace:true});}}checkImport();await engine.refresh();checkImport();d.close();toast(`${countLabel(count,'MIDI part')} imported into Freestyle.`);}catch(e){d.querySelector('#midi-progress').textContent=e.message+(writeAttempted?' Inspect the cloud pattern before reopening this import.':'');}finally{button.disabled=writeAttempted;}};}catch(e){fail(e);}};if(file)return input.onchange();input.click();}
+async function midiImport(file,{fromDrop=false}={}){const input=document.createElement('input');input.type='file';input.accept='.mid,.midi';input.onchange=async()=>{try{const {decodeMidi,timingMapPatchFromMidi}=await import('./midi.js'),buffer=await (file||input.files[0]).arrayBuffer(),data=decodeMidi(buffer);if(!data.channels.length)throw new Error('This MIDI file contains no playable notes.');if(!engine.ready)throw new Error('Load a Freestyle cloud project first.');const instruments=project.channels.filter(c=>c.type==='instrument'||c.instrumentType);let sourcePattern=data.patterns[0];const d=dialog('Import MIDI into Freestyle',`<p>${countLabel(data.channels.length,'MIDI track')} · ${data.bpm} BPM. Assign each part to an existing cloud instrument, create a cloud instrument, or skip it.</p>${data.timing.needsTimingMap?'<label><input type="checkbox" id="midi-apply-timing" checked> Apply tempo and time signatures to the project</label>':''}${data.channels.map((c,i)=>`<label>${esc(c.name||`MIDI track ${i+1}`)}</label><select data-midi-target="${esc(c.id)}"><option value="">Skip this part</option><option value="new" ${instruments.length===0?'selected':''}>Create a cloud instrument (${esc(c.type||'keys')})</option>${instruments.map((target,j)=>`<option value="${esc(target.id)}" ${i===j?'selected':''}>${esc(target.name)}</option>`).join('')}</select>`).join('')}<button id="midi-send" class="primary">Import selected MIDI parts</button><p id="midi-progress"></p>`);d.querySelector('#midi-send').onclick=async()=>{if(mustWait())await whenFree('midi import',()=>null);const button=d.querySelector('#midi-send'),targetPatternId=pattern().id,scope={projectId:engine.projectId,trackId:engine.session.trackId,loadVersion:engine.loadVersion||0,contextVersion:engine.session.contextVersion||0};const checkImport=()=>{if(!d.isConnected||!engine.ready||engine.loading||engine.projectId!==scope.projectId||engine.session.trackId!==scope.trackId||(engine.loadVersion||0)!==scope.loadVersion||(engine.session.contextVersion||0)!==scope.contextVersion)throw new Error('The MIDI import context changed. Inspect completed parts before starting a new import.');};let writeAttempted=false;button.disabled=true;try{await engine.flush();checkImport();const mappings=[...d.querySelectorAll('[data-midi-target]')].map(el=>({source:data.channels.find(c=>c.id===el.dataset.midiTarget),target:el.value})).filter(x=>x.target);if(!mappings.length)throw new Error('Choose at least one MIDI part.');const assigned=mappings.filter(m=>m.target!=='new').map(m=>{const channel=project.channels.find(c=>c.id===m.target);return channel?.laneId||m.target;});if(new Set(assigned).size!==assigned.length)throw new Error('Assign different MIDI parts to different existing cloud instruments.');if(d.querySelector('#midi-apply-timing')?.checked){d.querySelector('#midi-progress').textContent='Applying tempo and time signatures…';const patch=timingMapPatchFromMidi(data.timing);await timingMap.inspect();checkImport();writeAttempted=true;await timingMap.write('set_timing_map',patch);if(!d.isConnected||engine.projectId!==scope.projectId||!engine.session.sameTrack(scope.trackId))throw new Error('The MIDI import context changed. Inspect completed parts before starting a new import.');Object.assign(scope,{loadVersion:engine.loadVersion||0,contextVersion:engine.session.contextVersion||0});checkImport();sourcePattern=decodeMidi(buffer,{musicalBeats:true}).patterns[0];}let count=0;for(const m of mappings){checkImport();const notes=sourcePattern.notes?.[m.source.id]||[];if(!notes.length)continue;d.querySelector('#midi-progress').textContent=`Importing ${++count}/${mappings.length}: ${m.source.name}…`;if(m.target==='new'){const role={bass:'synth_bass',pad:'pad',piano:'piano'}[m.source.type]||'keys';writeAttempted=true;await engine.session.action('add_instrument_track',{role,name:m.source.name,pattern_name:m.source.name,notes:notes.map(n=>({pitch:n.pitch,bar:Math.floor(n.start/4)+1,step:(n.start%4)*4+1,length_steps:n.duration*4,velocity:n.velocity})),bars:sourcePattern.bars,place_at_measure:1,repeat:1});}else{const c=project.channels.find(c=>c.id===m.target);const target=engine.session.project?.patterns?.find(p=>p.id===targetPatternId);if(!target)throw new Error('The MIDI target pattern is no longer present. Reopen the import dialog.');writeAttempted=true;await engine.session.writeInstrumentNotesCanonical(target,c,notes,{bars:sourcePattern.bars,replace:true});}}checkImport();await engine.refresh();checkImport();d.close();toast(`${countLabel(count,'MIDI part')} imported into Freestyle.`);}catch(e){d.querySelector('#midi-progress').textContent=e.message+(writeAttempted?' Inspect the cloud pattern before reopening this import.':'');}finally{button.disabled=writeAttempted;}};}catch(e){fail(e);}};if(file)return input.onchange();input.click();}
 function publishDialog(){if(hostCan('openShare'))return void openFreestyleShare();toast('Sharing a project is available inside Freestyle.');}
 function projectInfo(){textDialog('Project information','Project title',project.title,title=>edit(()=>project.title=title));}
 function showHistory(){const history=engine.patternHistory;if(typeof history?.historyList!=='function'){try{requireUiFeature('native_history_panel');}catch(error){fail(error);return;}engine.session.action('get_history',{project_id:engine.projectId}).then(data=>dialog('Cloud undo history',`<pre style="white-space:pre-wrap;font-size:10px;max-height:400px;overflow:auto">${esc(JSON.stringify(data,null,2))}</pre>`)).catch(fail);return;}openHistoryPanel();}
@@ -5541,13 +5586,13 @@ function linkInstruments(){
  if(engine.session.rawState?.studioApi!==true)return;
  for(const {patternId,channelId,laneId}of unlinkedInstruments(engine.session.rawProject)){
   const key=[engine.projectId,patternId,channelId].join();if(linkedChannels.has(key))continue;linkedChannels.add(key);
-  actInTurn('instrument track',()=>channelOps().link(patternId,channelId,laneId).then(linked=>clientLog('instrument-linked',{channelId,laneId,linked}),error=>clientLog('instrument-linked',{channelId,laneId,code:error?.code??null,status:error?.status??null}))).catch(()=>{});
+  engine.held.act(()=>channelOps().link(patternId,channelId,laneId).then(linked=>clientLog('instrument-linked',{channelId,laneId,linked}),error=>clientLog('instrument-linked',{channelId,laneId,code:error?.code??null,status:error?.status??null})),{label:'instrument track',step:false,ready:()=>waitForCloudIdle('instrument track')}).catch(()=>{});
  }
 }
 function applyProjectUi(next){next=showWithHeldEdits(next);clearTimeout(linkTimer);linkTimer=setTimeout(linkInstruments,0);if(activeRackCancel)rackCancelWhy='project-update';activeRackCancel?.();activePlaylistCancel?.();activePianoCancel?.();const id=next.cloud?.projectId||next.id||'',previousId=project?.cloud?.projectId||project?.id||'',sameProject=!!id&&id===previousId,shownIds=new Set([...(next.clips||[]),...(next.audioClips||[])].map(clip=>clip.id)),shownId=id=>shownIds.has(savedClipId(id))?savedClipId(id):id,remappedSelection=sameProject?[...playlistSelection.ids].map(shownId):[];if(sameProject&&selectedClip)selectedClip=shownId(selectedClip);if(!sameProject){cancelFlSelection();flSelectionIntent.clear();pendingPlacementIds.clear();madeClipIds.clear();madeLaneIds.clear();selectedClip=null;playlistZoomPrevious=null;pianoZoomPrevious=null;}if(id!==cursorProjectId){cursorProjectId=id;editCursorBeat=Math.max(0,Number(engine.session.positionAt?.().beat)||0);}project=next;if(mixRevision?.projectId&&mixRevision.projectId!==(engine.ready?engine.projectId:null))mixRevision.stop();timingDialog?.syncScope();playlistSelection.sync(project);playlistSelection.select(remappedSelection);for(const [localId,savedId]of pendingPlacementIds)if(project.clips.some(clip=>clip.id===savedId)){madeClipIds.set(localId,savedId);pendingPlacementIds.delete(localId);}if(!project.channels.length)project.channels=[{id:'empty',name:'Add a cloud channel',type:'cloud',volume:1,pan:0,effects:{}}];if(!project.patterns.length)project.patterns=[{id:'empty',name:'New pattern',bars:1,steps:{},notes:{}}];const sourceIds=Object.keys(pattern().cloudSources||{});selectedChannel=sourceIds.includes(selectedChannel)||rackLists(selectedChannel)?selectedChannel:sourceIds[0]||project.channels[0].id;syncRackFocus();renderAll();animate();if(pendingFlSelection&&flSelectionTimer===null)flSelectionTimer=setTimeout(applyFlSelection,0);publishNumberedFlSelection();}
 engine.session.addEventListener('placement-created',event=>{const value=event.detail;if(value.projectId===engine.projectId&&value.trackId===engine.session.trackId&&value.contextVersion===(engine.session.contextVersion||0)){pendingPlacementIds.set(value.localId,value.placementId);madeClipIds.set(value.localId,value.placementId);}});
 engine.onInteractionEnd=()=>setTimeout(showQueuedProject,0);
-engine.held=new HeldEdits({engine,kind:editKind,blocked:editsWait,before:showQueuedProject,log:clientLog,repaint:()=>{if(engine.projectId&&!engine.patternHistory?.optimisticPending)engine.onProject(structuredClone(engine.pending||engine.sending||engine.localBase||engine.snapshot));},rebase:(local,base,saved)=>rebaseLocalEdits(local,base,saved,{patterns:engine.savedPatternIds||{},placements:Object.fromEntries([...pendingPlacementIds,...madeClipIds])}),
+engine.held=new HeldEdits({engine,kind:editKind,blocked:editsWait,before:showQueuedProject,log:clientLog,repaint:()=>{if(engine.projectId&&!engine.patternHistory?.optimisticPending)engine.onProject(structuredClone(engine.pending||engine.sending||engine.localBase||engine.snapshot));},rebase:(local,base,saved)=>rebaseQueuedEdits(local,base,saved,{patterns:engine.savedPatternIds||{},placements:Object.fromEntries([...pendingPlacementIds,...madeClipIds])}),
  dropped:error=>fail(Object.assign(error,{message:`Not saved: ${error.message}`}))});
 /** The saved project with the edits on top that still wait. */
 function showWithHeldEdits(next,{saved=true}={}){return engine.held?engine.held.show(next,saved&&!engine.pending&&!engine.sending?engine.snapshot:null):next;}
@@ -5654,19 +5699,19 @@ function fileDropTarget(event,{entries=[]}={}){
  return{zone:'playlist',accepted:true,track,laneId:(entries.length?strictAudioLane:audioLane)?.id||null,audioLaneId:strictAudioLane?.id||null,beat,message:`Playlist · ${playlistDropLaneLabel(entries.length?strictAudioLane:audioLane,track)} · bar ${Math.floor(beat/4)+1}, beat ${Number((beat%4+1).toFixed(6))}${!event.altKey&&Number($('#snap').value)>0?' (snapped)':''}`};
 }
 function chooseDroppedProjectFormat(file){if(/\.flp$/i.test(file.name))return Promise.resolve('flp');if(/\.logicx$/i.test(file.name))return Promise.resolve('logic');const d=dialog('Import project','<p>Choose the project type inside this ZIP.</p><button class="zip-fl">FL Studio loop package</button><button class="zip-logic">Logic project bundle</button>');return new Promise(resolve=>{d.querySelector('.zip-fl').onclick=()=>{resolve('flp');d.close();};d.querySelector('.zip-logic').onclick=()=>{resolve('logic');d.close();};d.addEventListener('close',()=>resolve(null),{once:true});});}
-fileDrop=new FileDropController({element:document.body,overlayHost:$('#desktop'),getScope:fileImportScope,isEditable:()=>engine.ready&&!engine.loading,resolveTarget:fileDropTarget,onStatus:message=>fail(new Error(message)),onChange:()=>mixerView?.render(),onFiles:async(files,context)=>{
+fileDrop=new FileDropController({element:document.body,overlayHost:$('#desktop'),getScope:fileImportScope,isEditable:()=>engine.ready&&!engine.loading,resolveTarget:fileDropTarget,maxAudioBytes:MAX_AUDIO_BYTES,onWaiting:(files,target)=>target?.zone==='playlist'?showIncomingFiles(files,target):null,onStatus:message=>fail(new Error(message)),onChange:()=>mixerView?.render(),onFiles:async(files,context)=>{
  const special=context.entries.filter(entry=>entry.kind!=='audio');if(special.length&&files.length!==1)throw new Error('Drop MIDI or a DAW project by itself. Multiple audio files can be dropped together.');
  if(special[0]?.kind==='midi'){context.assertCurrent();return midiImport(files[0],{fromDrop:true});}
  if(special[0]?.kind==='project'){const format=await chooseDroppedProjectFormat(files[0]);if(!format)return;await context.settle(async()=>{if(mustWait())await whenFree('project import',()=>null);});context.beginWrite();const result=await engine.importDawProject(files[0],format),id=result.project?.id||result.projectId;if(!id||engine.projectId!==id)throw new Error('The project import returned without loading its project. Inspect the import result.');context.adoptScope(fileImportScope());toast('Project imported into Freestyle.');return result;}
  // Channels need no turn of the drop's own: the next files can be dropped at once.
  if(context.target?.zone==='rack'){context.assertCurrent();addFilesToRack(files).catch(fail);return;}
- const shown=showIncomingFiles(files,context.target?.zone==='playlist'?context.target:{});try{return await importDroppedFiles(files,context,shown);}finally{shown.done();}
+ const shown=context.shown||showIncomingFiles(files,context.target?.zone==='playlist'?context.target:{});try{return await importDroppedFiles(files,context,shown);}finally{shown.done();}
 }});
 async function importDroppedFiles(files,context,shown){
  await context.settle(async()=>{await newProjectReady();if(mustWait())await whenFree('file drop',()=>null);});
- clientLog('playlist-drop',{source:'os-file',files:files.length,track:Number.isInteger(context.target?.track)?context.target.track:null,laneId:context.target?.audioLaneId||null,snappedBeat:context.target?.beat??null,drag:null});await engine.flush();context.assertCurrent();const beat=context.target?.beat;if(typeof beat!=='number'||!Number.isFinite(beat)||beat<0)throw new Error('Choose a valid Playlist drop position.');if(flDropLive(context.target?.track))return flDropAudioFiles(files,context,context.target.track,beat);const startSeconds=project.cloud?.rawProject?.timingMap?.isConstantTempo===false?(await timingMap.convert({beat})).seconds:beat*60/project.bpm;context.assertCurrent();if(typeof startSeconds!=='number'||!Number.isFinite(startSeconds)||startSeconds<0)throw new Error('Freestyle did not confirm the audio drop time.');const results=[],dropRows=[],row=Number.isInteger(context.target?.track)?context.target.track:null;for(const file of files){context.beginWrite();const index=results.length,existing=index===0&&context.target?.audioLaneId;
+ clientLog('playlist-drop',{source:'os-file',files:files.length,track:Number.isInteger(context.target?.track)?context.target.track:null,laneId:context.target?.audioLaneId||null,snappedBeat:context.target?.beat??null,drag:null});await engine.flush();context.assertCurrent();const beat=context.target?.beat;if(typeof beat!=='number'||!Number.isFinite(beat)||beat<0)throw new Error('Choose a valid Playlist drop position.');if(flDropLive(context.target?.track))return flDropAudioFiles(files,context,context.target.track,beat);const startSeconds=project.cloud?.rawProject?.timingMap?.isConstantTempo===false?(await timingMap.convert({beat})).seconds:beat*60/project.bpm;context.assertCurrent();if(typeof startSeconds!=='number'||!Number.isFinite(startSeconds)||startSeconds<0)throw new Error('Freestyle did not confirm the audio drop time.');const results=[],dropRows=[],row=Number.isInteger(context.target?.track)?context.target.track:null;for(const file of files){context.beginWrite();const index=results.length,existing=index===0&&laneToSend(context.target?.audioLaneId);
   // Same row binding as a Browser drop: the first file's new lane takes the dropped row, later files the rows below it (FL).
-  const result=await importAudioWithHistory(file,null,{...(existing?{laneId:context.target.audioLaneId}:{}),startSeconds},{onImported:imported=>{shown.saved(index,imported.clipId);if(row===null)return;const bound=bindPlaylistDropRow(imported,row+index,{source:'os-file',file:index});if(bound)dropRows.push({...bound,clipId:imported.clipId||null});}});results.push(result);context.assertCurrent();}
+  const result=await importAudioWithHistory(file,null,{...(existing?{laneId:existing}:{}),startSeconds},{onImported:imported=>{shown.saved(index,imported.clipId);if(row===null)return;const bound=bindPlaylistDropRow(imported,row+index,{source:'os-file',file:index});if(bound)dropRows.push({...bound,clipId:imported.clipId||null});}});results.push(result);context.assertCurrent();}
  for(const bound of dropRows)clientLog('playlist-drop-row',playlistDropRowRecord(bound,bound.clipId));
  await engine.refresh();context.assertCurrent();
  const pending=results.filter(result=>result?.attachmentPending).length;if(isFlShapedProject()&&!pending){toast(`${results.length} audio file${results.length===1?'':'s'} saved in Freestyle at the drop position. FL Studio’s live room is not connected, so FL Studio does not have ${results.length===1?'it':'them'}.`);return results;}toast(pending?`${results.length} audio file${results.length===1?'':'s'} saved at the drop position; live loading is unconfirmed for ${pending}. Inspect the saved clips before importing again.`:`${results.length} audio file${results.length===1?'':'s'} imported at the drop position.`);return results;

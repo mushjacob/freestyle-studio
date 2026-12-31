@@ -2,6 +2,7 @@
 import {StudioApiClient,STUDIO_API_OPERATIONS} from './studio-api-client.js';
 import {assertCompleteCanonicalData,hasCanonicalTruncation} from './cloud-session.js';
 import {isMixRevisionConflict,mixConflictError,mixControlValue,mixEtag,mixValuesEqual,MIX_CONFLICT_NOTICE} from './mix-revision.js';
+import {MOVED_ON_WAITS_MS,movedOn} from './moving-revision.js';
 
 const clone=value=>value==null?value:structuredClone(value);
 const record=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
@@ -23,6 +24,10 @@ const controls={
 const masterControls={gain:{operation:'setMasterGain',field:'gain',saved:['masterGain'],persist:true},pan:{operation:'setMasterPan',field:'pan',saved:[],live:true}};
 const laneFields={gain:'volume',pan:'pan',mute:'muted',solo:'soloed'};
 // updateLane with a mix If-Match needs a running engine with mix revisions: without one the saved row is the whole state.
+/** Also an instrument track without its instrument yet: Freestyle answers that there is nothing on it to mute. */
+const stillLoading=failure=>laneNotLive(failure)||[400,404,412,503].includes(failure?.status??failure?.statusCode);
+const tellKey=(target,control)=>JSON.stringify([target?.kind,target?.id,control]);
+export const TELL_ENGINE_WAITS_MS=[400,800,1500,2500,4000,5000,6000];
 const laneNotLive=failure=>(failure?.status??failure?.statusCode)===409&&['target_not_loaded','engine_unavailable','engine_update_required'].includes(failure?.code);
 function currentProject(engine){return engine.project??engine.session?.project;}
 function scoped(value,projectId){for(const key of ['project_id','projectId'])if(value?.[key]!=null&&value[key]!==projectId)throw error('The mixer response belongs to another project.','studio_mixer_scope_changed');}
@@ -88,7 +93,7 @@ export const HAND_VALUE_MS=5000;
 export class StudioApiMixer{
  constructor({engine,client=new StudioApiClient(),onChange=()=>{},onApplied=async()=>{},persistLaneMix=false,savedLaneMix=false,mixRevision=null,idFactory=()=>globalThis.crypto.randomUUID()}={}){
   if(!engine?.session||typeof client?.call!=='function'||typeof idFactory!=='function')throw new TypeError('Studio API mixer needs an engine, generated client and key factory.');
-  Object.assign(this,{engine,client,onChange,onApplied,persistLaneMix,savedLaneMix,idFactory,mixRevision});this.operation=null;this.records=[];this.sequence=0;this.destroyed=false;this.generation=0;this.read=null;
+  Object.assign(this,{engine,client,onChange,onApplied,persistLaneMix,savedLaneMix,idFactory,mixRevision});this.operation=null;this.records=[];this.telling=new Map();this.sequence=0;this.destroyed=false;this.generation=0;this.read=null;
  }
  get isRestMode(){return currentProject(this.engine)?.cloud?.rawState?.studioApi===true;}
  get busy(){return !!this.operation;}
@@ -158,6 +163,8 @@ export class StudioApiMixer{
   const match=operation.parameters.find(parameter=>parameter.in==='header'&&parameter.name.toLowerCase()==='if-match');if(match?.required&&!read.etag)throw error('Read the current mixer ETag before changing this value.','studio_mixer_precondition_required');
   return{operationId:definition.operation,path,body,idempotencyKey:this.key(),...read.etag?{ifMatch:read.etag}:{}};
  }
+ /** A newer value of these controls is on its way: an older one must not reach the engine any more. */
+ replaced(changes){for(const change of changes)this.telling.delete(tellKey(change.target,change.control));}
  async send(request){return this.client.call(request.operationId,{path:clone(request.path),body:clone(request.body)},{idempotencyKey:request.idempotencyKey,...request.ifMatch?{ifMatch:request.ifMatch}:{}});}
  // A saved-lane write sets one absolute field after a fresh read and If-Match,
  // so whatever an earlier saved-lane write did (conflict, lost reply, value
@@ -166,9 +173,10 @@ export class StudioApiMixer{
  recoveryNeeded(scope){return this.records.some(entry=>same(entry.scope,scope)&&!entry.inspected&&entry.route!=='saved_lane'&&['uncertain','saved_unconfirmed','saved_read_failed','conflict'].includes(entry.status));}
  /** `expected` (history inverse guard): write only if the fresh saved value still
   * equals it; otherwise refuse before dispatch with studio_mixer_history_conflict. */
- setControl(target,control,value,{expected}={}){
+ /** `setAt`: when the person set the value; it can have waited for its turn since. */
+ setControl(target,control,value,{expected,setAt=Date.now()}={}){
   let scope,definition,intent;try{definition=targetControl(target,control,value);scope=this.capture();intent={scope,target:definition.target,control,value,...expected!==undefined?{expected}:{}};if(this.operation){if(this.operation.kind==='write'&&same(this.operation.intent,intent))return this.operation.promise;throw error('Wait for the current Studio API mixer request.','studio_mixer_busy');}if(this.engine.applying||this.engine.interacting)throw error('Finish the current edit before changing the mixer.','studio_mixer_busy');if(this.recoveryNeeded(scope))throw error('Inspect the previous mixer result before another edit. It will not be replayed.','studio_mixer_recovery_required');if(!this.savedRoute(definition,value,this.mixGuarded(scope))&&this.records.some(entry=>same(entry.intent,intent)&&entry.attempted&&!entry.savedConfirmed&&entry.status!=='not_sent'&&entry.status!=='rejected'&&entry.status!=='conflict'&&entry.status!=='confirmed_live'))throw error('This mixer apply already has an unresolved receipt. It will not be repeated.','studio_mixer_recovery_required');}catch(failure){return Promise.reject(failure);}
-  const generation=this.generation,entry={sequence:++this.sequence,scope:clone(scope),intent:clone(intent),target:clone(definition.target),control,requested:value,status:'preparing',attempted:false,liveApplyAcknowledged:false,savedConfirmed:false,audioVerified:false,before:null,after:null,request:null,receipt:null,error:null,detached:false},operation={kind:'write',startedAt:Date.now(),intent,scope,phase:'preparing',promise:null};this.operation=operation;this.records.push(entry);
+  const generation=this.generation,entry={sequence:++this.sequence,scope:clone(scope),intent:clone(intent),target:clone(definition.target),control,requested:value,status:'preparing',attempted:false,liveApplyAcknowledged:false,savedConfirmed:false,audioVerified:false,before:null,after:null,request:null,receipt:null,error:null,detached:false},operation={kind:'write',startedAt:setAt,intent,scope,phase:'preparing',promise:null};this.replaced([{target:definition.target,control}]);this.operation=operation;this.records.push(entry);
   operation.promise=(async()=>{try{
    await this.engine.flush?.();this.assert(scope,generation);
    const guarded=this.mixGuarded(scope),fast=guarded&&expected===undefined,changes=[{target:definition.target,control,value}];let expectedRevision;
@@ -191,7 +199,7 @@ export class StudioApiMixer{
    }
    if(expected!==undefined&&!matchesValue(entry.before.savedValue,expected))throw Object.assign(error('This mixer control changed after that edit. Undo will not overwrite the newer value.','studio_mixer_history_conflict'),{dispatched:false,explicitRejection:true,savedValue:entry.before.savedValue,expected});
    if(expectedRevision!=null)entry.expectedMixRevision=expectedRevision;
-   if(this.savedRoute(definition,value,expectedRevision!=null)){await this.saveLaneDirect(entry,definition,scope,generation,operation);await this.applied(entry,scope,generation);return;}
+   if(this.savedRoute(definition,value,expectedRevision!=null)){await this.saveLaneDirect(entry,definition,scope,generation,operation);void this.tellEngine(definition,scope,value).then(told=>{entry.engineTold=told;});await this.applied(entry,scope,generation);return;}
    // 338: one updateLane guarded by If-Match "mix-<n>" applies the lane's mix
    // field to the running engine (atomic compare-and-set) and saves the row.
    if(expectedRevision!=null&&this.laneMixRoute(definition,value)){await this.saveLaneGuarded(entry,definition,scope,generation,operation,expectedRevision,changes);await this.applied(entry,scope,generation);return;}
@@ -233,7 +241,7 @@ export class StudioApiMixer{
    catch(failure){
     // No running engine (or one without mix revisions, or a lane it has not
     // loaded): nothing was applied, and the saved row is the whole state.
-    if(attempt===0&&laneNotLive(failure)&&this.current(scope,generation)){entry.engineNotLoaded=true;entry.attempted=false;entry.route='saved_lane';entry.request=null;await this.patchSavedLane(entry,definition,scope,generation,operation);return;}
+    if(attempt===0&&laneNotLive(failure)&&this.current(scope,generation)){entry.engineNotLoaded=true;entry.attempted=false;entry.route='saved_lane';entry.request=null;await this.patchSavedLane(entry,definition,scope,generation,operation);void this.tellEngine(definition,scope,entry.requested).then(told=>{entry.engineTold=told;});return;}
     if(!isMixRevisionConflict(failure)||!this.current(scope,generation))throw failure;
     // 412: adopt the server mix; resend once only when every change since our baseline was ours.
     const resolution=await this.mixRevision.resolveConflict(failure);entry.mixConflicts=(entry.mixConflicts||0)+1;
@@ -286,13 +294,42 @@ export class StudioApiMixer{
   * carries it (338: If-Match "mix-<n>", see saveLaneGuarded), so this
   * project-ETag-only route is for engines without mix revisions. */
  savedRoute(definition,value,mixGuarded=false){return !mixGuarded&&this.savedLaneMix===true&&definition.target.kind==='lane'&&!definition.master&&['gain','mute','solo'].includes(definition.control)&&!(definition.control==='gain'&&!(finite(value)&&value>=0&&value<=4));}
+ /** A save without the engine's mix revision (the first seconds of a project) does not reach a running engine: it goes on with what it
+  * heard last, a value from the middle of a drag, or with what was saved when it began to load, and reports that as the newest. So it is
+  * told the saved value too, and again while it is still loading the track; until then `untold` has the value to show. An engine that
+  * does not run starts from what is saved: then this ends by itself. */
+ tellEngine(definition,scope,value,{waits=TELL_ENGINE_WAITS_MS,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
+  const key=tellKey(definition.target,definition.control),generation=this.generation,note={value},newest=()=>this.telling.get(key)===note&&this.current(scope,generation);this.telling.set(key,note);
+  const send=async()=>{
+   // As soon as the engine reports its mix, one guarded save sets the track in the engine and in the project (saveLaneGuarded).
+   if(!this.mixGuarded(scope)&&this.mixRevision?.supported!==false)this.mixRevision?.start?.(scope.projectId);// it may be resting after an engine that was not there yet
+   const revision=this.mixGuarded(scope)&&this.laneMixRoute(definition,value)?this.mixRevision.revision:null;let request;
+   if(revision!==null)request={operationId:'updateLane',path:{project_id:scope.projectId,lane_id:definition.target.id},body:{[laneFields[definition.control]]:value},idempotencyKey:this.key(),ifMatch:mixEtag(revision)};
+   else{request=this.request(definition,scope,value,{etag:null});delete request.body.persist;if(definition.control==='gain')request.body.persist=false;}
+   const changes=[{target:definition.target,control:definition.control,value}],expected=revision??this.mixRevision?.revision??null;this.mixRevision?.noteOwn?.(definition.target,definition.control,value);
+   try{const result=await this.send(request);this.mixRevision?.noteWrite?.(result,changes,{expected});}
+   catch(error){if(isMixRevisionConflict(error))await this.mixRevision?.resolveConflict?.(error).catch(()=>{});throw error;}
+  };
+  return(async()=>{
+   try{for(let tries=0;newest();tries++)try{await send();return true;}catch(error){if(tries>=waits.length||!stillLoading(error))return false;await pause(waits[tries]);}return false;}
+   finally{if(this.telling.get(key)===note){this.telling.delete(key);this.notify();}}
+  })();
+ }
+ /** A saved value the engine has not taken over yet, or null: shown instead of what the engine still reports. */
+ untold(target,control){return this.telling.get(tellKey(target,control))||null;}
  async saveLaneDirect(entry,definition,scope,generation,operation){
   const field={gain:'volume',pan:'pan',mute:'muted',solo:'soloed'}[entry.control],contract=STUDIO_API_OPERATIONS.updateLane,match=contract?.parameters?.find(parameter=>parameter.in==='header'&&parameter.name.toLowerCase()==='if-match');
   if(!contract)throw error('The Studio API lane contract is unavailable.','studio_mixer_contract_unavailable');
   if(match?.required&&!entry.before.etag)throw error('Read the current lane ETag before saving its mix.','studio_mixer_precondition_required');
-  entry.route='saved_lane';entry.request={operationId:'updateLane',path:{project_id:scope.projectId,lane_id:entry.target.id},body:{[field]:entry.requested},idempotencyKey:this.key(),...entry.before.etag?{ifMatch:entry.before.etag}:{}};
-  this.assert(scope,generation);entry.status='pending';operation.phase='saving';this.notify();entry.attempted=true;
-  const result=await this.send(entry.request);entry.receipt=clone(result.data);const data=resultData(result,scope.projectId);entry.savedAcknowledged=true;this.assert(scope,generation);
+  entry.route='saved_lane';let tag=entry.before.etag,result;
+  for(let attempt=0;;attempt++){
+   entry.request={operationId:'updateLane',path:{project_id:scope.projectId,lane_id:entry.target.id},body:{[field]:entry.requested},idempotencyKey:this.key(),...tag?{ifMatch:tag}:{}};
+   this.assert(scope,generation);entry.status='pending';operation.phase='saving';this.notify();entry.attempted=true;
+   try{result=await this.send(entry.request);break;}
+   // The project moved on (a new one does so several times in its first seconds): nothing was written, so the value goes onto a fresh read.
+   catch(failure){tag=await this.movedOnTag(failure,attempt,definition,scope,generation,operation);}
+  }
+  entry.receipt=clone(result.data);const data=resultData(result,scope.projectId);entry.savedAcknowledged=true;this.assert(scope,generation);
   // The PATCH reply carries the saved lane; confirm from it, else read back once.
   const lane=record(data.lane)&&data.lane.id===entry.target.id?data.lane:null;
   if(lane&&own(lane,field)&&matchesValue(lane[field],entry.requested)){entry.after={scope:clone(scope),target:clone(entry.target),control:entry.control,savedValue:lane[field],etag:result.etag??null,source:'updateLane'};this.read=clone(entry.after);}
@@ -311,6 +348,13 @@ export class StudioApiMixer{
   if(definition.target.kind==='bus'&&!definition.master&&control!=='gain'){operation.phase='confirming';entry.after=await this.readSaved(definition,scope,generation);entry.savedConfirmed=matchesValue(entry.after.savedValue,value);entry.status=entry.savedConfirmed?'confirmed':'saved_unconfirmed';return;}
   entry.after={scope:clone(scope),target:clone(entry.target),control,savedValue:value,etag:null,source:'setter'};entry.savedConfirmed=true;entry.status='confirmed';
  }
+ /** The tag for sending a saved value once more, a little later each time; throws the refusal when that is not allowed: somebody else
+  * changed the value a step of Undo or Redo is for, or it was tried often enough. */
+ async movedOnTag(failure,attempt,definition,scope,generation,operation,{stale=movedOn(failure)}={}){
+  if(!stale||attempt>=MOVED_ON_WAITS_MS.length||!this.current(scope,generation))throw failure;
+  if(MOVED_ON_WAITS_MS[attempt])await new Promise(resolve=>setTimeout(resolve,MOVED_ON_WAITS_MS[attempt]));this.assert(scope,generation);
+  const read=await this.readSaved(definition,scope,generation),{intent}=operation||{};if(intent&&own(intent,'expected')&&!matchesValue(read.savedValue,intent.expected))throw failure;return read.etag;
+ }
  async patchSavedLane(entry,definition,scope,generation,operation){
   const field={gain:'volume',pan:'pan',mute:'muted',solo:'soloed'}[entry.control];let tag=entry.before?.etag??null;
   const confirmFrom=read=>{entry.after=read;entry.savedConfirmed=matchesValue(read.savedValue,entry.requested);entry.status=entry.savedConfirmed?'confirmed':'saved_unconfirmed';if(entry.persistence)entry.persistence.status=entry.status;};
@@ -323,7 +367,7 @@ export class StudioApiMixer{
    catch(failure){
     const status=failure?.status??failure?.statusCode;
     // Sent again even when the project already shows the value: that can be the live message, which is not saved for good.
-    if(attempt===0&&[409,412].includes(status)&&this.current(scope,generation)){entry.heldStale=true;const read=await this.readSaved(definition,scope,generation);tag=read.etag;stage.status='conflict';continue;}
+    if((attempt===0?[409,412].includes(status):movedOn(failure))&&this.current(scope,generation)){entry.heldStale=true;stage.status='conflict';tag=await this.movedOnTag(failure,attempt,definition,scope,generation,operation,{stale:attempt===0});continue;}
     stage.error=failure.message;stage.status=explicitRejection(failure)?isConflict(failure)?'conflict':'rejected':'uncertain';throw failure;
    }
    stage.receipt=clone(result.data);const data=resultData(result,scope.projectId);stage.acknowledged=true;entry.savedAcknowledged=true;this.noteSavedTag(scope,result.etag,record(data.lane)&&data.lane.id===entry.target.id?data.lane:null);this.assert(scope,generation);
@@ -355,7 +399,7 @@ export class StudioApiMixer{
   * revision step, guarded by expected_mix_revision. Resolves with the
   * response's undo_changes for the history inverse. `expected` (history guard):
   * [{target,control,value}] each control's live value must still equal. */
- applyMix(changes,{expected=null}={}){
+ applyMix(changes,{expected=null,setAt=Date.now()}={}){
   let scope,definitions;
   try{
    if(!Array.isArray(changes)||!changes.length||changes.length>64)throw error('Choose 1–64 mixer controls for one mix step.','studio_mixer_invalid_input');
@@ -369,7 +413,7 @@ export class StudioApiMixer{
    if(this.recoveryNeeded(scope))throw error('Inspect the previous mixer result before another edit. It will not be replayed.','studio_mixer_recovery_required');
   }catch(failure){return Promise.reject(failure);}
   const generation=this.generation,items=definitions.map(({definition,value})=>applyItem(definition,value)),targets=definitions.map(({definition,value})=>({target:clone(definition.target),control:definition.control,value}));
-  const entry={sequence:++this.sequence,scope:clone(scope),kind:'apply',route:'mix_apply',target:{kind:'mix',id:'apply'},control:'apply',requested:items.length,changes:clone(targets),status:'preparing',attempted:false,liveApplyAcknowledged:false,savedConfirmed:false,audioVerified:false,request:null,receipt:null,error:null,detached:false},operation={kind:'apply',scope,phase:'preparing',promise:null};this.operation=operation;this.records.push(entry);
+  const entry={sequence:++this.sequence,scope:clone(scope),kind:'apply',route:'mix_apply',target:{kind:'mix',id:'apply'},control:'apply',requested:items.length,changes:clone(targets),status:'preparing',attempted:false,liveApplyAcknowledged:false,savedConfirmed:false,audioVerified:false,request:null,receipt:null,error:null,detached:false},operation={kind:'apply',scope,phase:'preparing',promise:null};this.replaced(changes);this.operation=operation;this.records.push(entry);
   operation.promise=(async()=>{try{
    await this.engine.flush?.();this.assert(scope,generation);
    // No pre-read on a fresh gesture (see setControl); History Undo/Redo keeps its guard read.
@@ -383,7 +427,7 @@ export class StudioApiMixer{
     catch(failure){
      if(!isMixRevisionConflict(failure)||!this.current(scope,generation))throw failure;
      const resolution=await this.mixRevision.resolveConflict(failure);entry.mixConflicts=(entry.mixConflicts||0)+1;
-     if(!this.sendAgain({intent:expected===null?{}:{expected}},attempt,resolution))throw this.mixConflict(failure,resolution);
+     if(!this.sendAgain({startedAt:setAt,intent:expected===null?{}:{expected}},attempt,resolution))throw this.mixConflict(failure,resolution);
      revision=resolution.revision;entry.expectedMixRevision=revision;
     }
    }
@@ -404,7 +448,7 @@ export class StudioApiMixer{
   * carry `before` (the value shown when the step started); it is the history
   * inverse of the per-lane writes. Resolves with {changes,inverse}: the exact
   * forward and inverse lists ({target,control,value,before}). */
- async applyChanges(changes,{expected=null}={}){
+ async applyChanges(changes,{expected=null,setAt=Date.now()}={}){
   if(!Array.isArray(changes)||!changes.length||changes.length>64)throw error('Choose 1–64 mixer controls for one mix step.','studio_mixer_invalid_input');
   for(const change of changes){targetControl(change?.target,change?.control,change?.value);if(change.before===undefined||change.before===null)throw error('Each mixer change needs the value it replaces (its Undo).','studio_mixer_invalid_input');}
   const mix=this.mixRevision?.mix,projectId=this.engine.projectId,pattern=new Set();
@@ -420,11 +464,11 @@ export class StudioApiMixer{
   let batch=changes.filter(change=>!single(change)),lanes=changes.filter(single),applied=null;
   while(batch.length){
    const guard=expected?batch.map(expectFor).filter(Boolean).map(plain):null;
-   try{applied=await this.applyMix(batch.map(plain),{expected:guard});break;}
+   try{applied=await this.applyMix(batch.map(plain),{expected:guard,setAt});break;}
    catch(failure){const index=failure?.code==='unsupported_mix_field'?failure.details?.changeIndex:null;if(!Number.isInteger(index)||!batch[index])throw failure;const moved=batch[index];if(moved.target.kind==='lane'){if(this.refusedLanes?.projectId!==projectId)this.refusedLanes={projectId,ids:new Set()};this.refusedLanes.ids.add(moved.target.id);}lanes.push(moved);batch=batch.filter((_,position)=>position!==index);}
   }
   const done=[];
-  try{for(const change of lanes){const guard=expectFor(change);await this.setControl(change.target,change.control,change.value,guard?{expected:guard.value}:{});done.push(change);}}
+  try{for(const change of lanes){const guard=expectFor(change);await this.setControl(change.target,change.control,change.value,{setAt,...guard?{expected:guard.value}:{}});done.push(change);}}
   catch(failure){
    // A per-lane write refused before it applied anything is resolved by this
    // rollback, so its receipt does not lock the mixer for inspection.

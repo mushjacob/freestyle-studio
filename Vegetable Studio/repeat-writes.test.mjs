@@ -19,8 +19,8 @@ test('answers that count come back at once, and an outage that lasts ends with i
 });
 test('about three minutes, and meanwhile it can be asked whether something repeats',async()=>{
  const total=REPEAT_DELAYS_MS.reduce((sum,ms)=>sum+ms);assert.ok(total>=165000&&total<=195000);let during=null;
- const answers=[{status:502},{status:200,data:{}}],send=withRepeats(async()=>answers.shift(),{operationOf:id=>operations[id],createKey:()=>'key-12345678',sleep:async()=>{during=writesRepeating();}});
- assert.equal(writesRepeating(),false);await send({operationId:'updateLane'});assert.equal(during,true);assert.equal(writesRepeating(),false);
+ const answers=[{status:502},{status:200,data:{}}],asked=[],send=withRepeats(async()=>{asked.push(writesRepeating());return answers.shift();},{operationOf:id=>operations[id],createKey:()=>'key-12345678',sleep:async()=>{during=writesRepeating();}});
+ assert.equal(writesRepeating(),false);await send({operationId:'updateLane'});assert.equal(during,true);assert.deepEqual(asked,[false,true],'also while the repeat itself is on its way');assert.equal(writesRepeating(),false);
 });
 test('a repeated delete that finds nothing is done; one that never went out before is not',async()=>{
  const gone=setup([{status:502},{status:404,data:{error:{code:'not_found'}}}]),answer=await gone.send({operationId:'deleteLane'});assert.equal(answer.status,200);assert.equal(answer.data.ok,true);

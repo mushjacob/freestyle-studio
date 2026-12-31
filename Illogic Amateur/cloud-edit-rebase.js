@@ -1,3 +1,4 @@
+import {isStepPianoNote} from './step-piano.js';
 /** Rebase local edits made while an earlier batch was in flight.
  *
  * `base` is the local model that batch sent, `confirmed` the saved project it
@@ -136,4 +137,59 @@ export function editTargetsUnchanged(base,next,fresh){
  }
  for(const key of Object.keys(next)){if(KEYED.includes(key)||['cloud','selectedPattern','loop'].includes(key))continue;if(!same(next[key],base[key])&&!same(fresh[key],base[key])){changedIds.push(key);label??='The project';}}
  return changedIds.length?{ok:false,ids:changedIds,label}:{ok:true};
+}
+
+const patternDto=pattern=>pattern?.cloudRaw?.data?.pattern?pattern.cloudRaw.data:pattern?.cloudRaw;
+const ppqOf=pattern=>Number(patternDto(pattern)?.ppq)>0?Number(patternDto(pattern).ppq):96;
+const drawnNotes=(pattern,channel)=>(pattern.notes?.[channel]||[]).filter(note=>!isStepPianoNote(note));
+/** What a note is: its place and length in ticks, key, velocity in 1/127 and flags. Not its id. */
+const noteValue=(note,ppq)=>JSON.stringify([Math.round(Number(note.start??0)*ppq),Math.max(1,Math.round(Number(note.duration??.25)*ppq)),Number(note.pitch??60),Math.round(Number(note.velocity??.8)*127),!!note.muted,!!note.slide]);
+/** Set one step cell of the saved pattern `out`. A step that got another id when it was saved is read back as a note of the
+ * same place, length and key: it is still that step, so it is replaced or removed, never doubled. */
+function setStep(out,at,step,value,{before,channel,was}){
+ const steps=out.steps[at]??=[],ppq=ppqOf(out);
+ if(!steps[step]){
+  const drawn=new Set(drawnNotes(before,channel).map(note=>String(note.id))),asNote=cell=>{const like=noteValue({start:step/4,velocity:typeof cell==='number'?cell:100/128},ppq);return drawnNotes(out,at).find(note=>!drawn.has(String(note.id))&&noteValue(note,ppq)===like);};
+  const old=was?asNote(was):null;if(old)out.notes[at].splice(out.notes[at].indexOf(old),1);else if(value&&asNote(value))return;
+ }
+ while(steps.length<step)steps.push(false);steps[step]=clone(value);
+}
+/** When the edit is nothing but step cells (on, off or velocity) of patterns that still exist, those cells are put onto a clone of
+ * the fresh project: every other change in it stays. Anything else returns null: another kind of edit, a pattern or channel the
+ * fresh project no longer has, or no step change at all. */
+export function rebaseRackStepEdit(base,next,fresh){
+ if(!object(base)||!object(next)||!object(fresh)||!base.id||base.id!==next.id||base.id!==fresh.id)return null;
+ const other=({patterns,selectedPattern,cloud,...rest})=>rest;
+ if(!Array.isArray(base.patterns)||!Array.isArray(next.patterns)||!Array.isArray(fresh.patterns)||base.patterns.length!==next.patterns.length||!same(other(base),other(next)))return null;
+ // The Piano roll shows rack steps as temporary notes that follow `steps`; only hand-drawn notes must be unchanged.
+ const drawn=notes=>Object.fromEntries(Object.entries(notes||{}).map(([channel,list])=>[channel,(Array.isArray(list)?list:[]).filter(note=>!isStepPianoNote(note))]));
+ const header=({steps,notes,cloudStepPiano,...rest})=>({...rest,notes:drawn(notes)});
+ const cells=[];
+ for(const [index,before] of base.patterns.entries()){
+  const after=next.patterns[index];
+  if(!object(before)||!object(after)||before.id!==after.id||!same(header(before),header(after)))return null;
+  const from=object(before.steps)?before.steps:{},to=object(after.steps)?after.steps:{};
+  if(!same(Object.keys(from).sort(),Object.keys(to).sort()))return null;
+  for(const channel of Object.keys(to)){
+   const a=Array.isArray(from[channel])?from[channel]:[],b=Array.isArray(to[channel])?to[channel]:[];
+   for(let step=0;step<Math.max(a.length,b.length);step++){
+    const was=a[step]??false,now=b[step]??false;
+    if(!same(was,now))cells.push({pattern:before.id,cloudId:before.cloudId,before,channel,step,was,value:now});
+   }
+  }
+ }
+ if(!cells.length)return null;
+ const rebased=clone(fresh);
+ for(const cell of cells){
+  const saved=rebased.patterns.find(row=>row.id===cell.pattern);
+  if(!saved||saved.cloudId!==cell.cloudId||!object(saved.steps)||!Array.isArray(saved.steps[cell.channel]))return null;
+  setStep(saved,cell.channel,cell.step,cell.value,cell);
+ }
+ return rebased;
+}
+/** Edits made while an earlier one was being saved, on top of what is saved now. Step cells are put onto the saved patterns one by
+ * one, so a step someone else added meanwhile stays; any other edit writes its whole pattern (see `rebaseLocalEdits`). */
+export function rebaseQueuedEdits(local,base,saved,ids={}){
+ const steps=rebaseRackStepEdit(base,local,saved);if(!steps)return rebaseLocalEdits(local,base,saved,ids);
+ if(!same(local.selectedPattern,base.selectedPattern))steps.selectedPattern=clone(local.selectedPattern);return steps;
 }

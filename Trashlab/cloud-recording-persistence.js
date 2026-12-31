@@ -223,14 +223,16 @@ export class RecordingTakeHistory{
  }
  /** The take needs longer: the Undo list is free for other edits, the take's step follows with commit(). */
  release(){if(!this.token||this.late)return false;this.late=this.history()?.releaseExternalCreation?.(this.token)===true;return this.late;}
- /** After release(): reads nothing itself, other edits can be on their way. `newest()`: the step goes on top of the list. */
- async commitLate(clipId,{newest=()=>false,limitMs=20000,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
-  const token=this.token,until=Date.now()+limitMs;this.token=null;
+ /** After release(): reads nothing itself, other edits can be on their way. `undone()`: the take was taken back meanwhile and goes
+  * away again; `redoable()`: nothing new was done since. */
+ async commitLate(clipId,{undone=()=>false,redoable=()=>true,limitMs=120000,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
+  const token=this.token,until=Date.now()+limitMs;let back=false;this.token=null;
   try{
    const history=this.history(),there=()=>(this.getProject()?.cloud?.rawProject?.clips||[]).some(clip=>clip?.id===clipId);
-   while(history.busy||history.externalPending||history.reserved?.length||!there()){if(Date.now()>until)throw new Error('The saved take could not enter the Undo list.');await sleep(50);}
-   this.controller.adopt({after:this.getProject(),clipId});history.finishReleasedCreation(token,{newest:newest()===true});return{undoable:true,late:true};
-  }catch(error){return{undoable:false,reason:error?.message||'The recorded region is saved, but its undo step could not be confirmed.'};}
+   while(history.busy||history.externalPending||history.reserved?.length||!there()){if(!history.belongsHere(token))return{undoable:false,elsewhere:true,reason:'Another project was opened.'};if(Date.now()>until){back=undone()===true;throw new Error('The saved take could not enter the Undo list.');}await sleep(50);}
+   this.controller.adopt({after:this.getProject(),clipId});back=undone()===true;
+   if(back)await history.withdrawReleasedCreation(token,{redoable});else history.finishReleasedCreation(token);return{undoable:true,late:true,undone:back};
+  }catch(error){return{undoable:false,undone:back,reason:error?.message||'The recorded region is saved, but its undo step could not be confirmed.'};}
  }
  async commit(clipId,options){
   if(!this.token)return{undoable:false,reason:this.reason};if(this.late)return this.commitLate(clipId,options);const token=this.token;this.token=null;

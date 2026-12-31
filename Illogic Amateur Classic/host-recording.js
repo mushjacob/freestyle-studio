@@ -166,9 +166,11 @@ export function installHostRecording(engine,{host,mode,request=options=>({laneId
   const context=engine.recordingContext;if(!context)return Promise.reject(new Error('No take is being recorded.'));
   if(context.stopPromise)return context.stopPromise;
   context.state='stopping';
+  // `ended`: Freestyle has the take. Its clip can take much longer to be in this view's project; the transport does not wait for that.
+  const stopping=recorder.stop({known:context.known,projectId:context.projectId});context.ended=stopping.then(()=>{},()=>{});
   return landing=context.stopPromise=(async()=>{
    try{
-    const take=await recorder.stop({known:context.known,projectId:context.projectId}),entry=recorder.last,current=()=>engine.projectId===context.projectId;
+    const take=await stopping,entry=recorder.last,current=()=>engine.projectId===context.projectId;
     engine.lastTake={...take,persisted:true};
     // Freestyle has the take: the next one can start while this view reads it back.
     if(engine.recordingContext===context)engine.recordingContext=null;

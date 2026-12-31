@@ -14,9 +14,11 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 // use durable clip/lane IDs; saved source metadata remains an exact guard.
 const durableAudio=clip=>{if(!clip||typeof clip!=='object')return clip;const{cloudRuntime,engineClipId,engineTrackId,...rest}=clip;return rest;};
 const near=(a,b)=>Math.abs(a-b)<=Math.max(1,Math.abs(a),Math.abs(b))*1e-10;
+/** Positions and lengths as Freestyle sends them back: it keeps six decimals (3.1466666666666665 becomes 3.146667). */
+const sameKept=(a,b)=>Math.abs(a-b)<=1e-6;
 const clips=project=>[...(project?.clips||[]),...(project?.audioClips||[])];
 const timingKeys=['start_ms','duration_sec','audio_offset_sec'];
-function sameTiming(actual,expected){return actual&&timingKeys.every(key=>finite(actual[key])&&near(actual[key],expected[key]));}
+function sameTiming(actual,expected){return actual&&timingKeys.every(key=>finite(actual[key])&&sameKept(actual[key],expected[key]));}
 /** The window Freestyle saved for `expected`: it keeps whole milliseconds. */
 function savedTiming(actual,expected){return actual&&timingKeys.every(key=>finite(actual[key])&&Math.abs(actual[key]-expected[key])<=(key==='start_ms'?1:.001));}
 function acknowledged(raw,expectedProject){const receipt=unwrapClipEditResult(raw);validateClipEditReceipt(receipt,expectedProject);if(receipt.dry_run===true||receipt.applied!==undefined&&receipt.applied!==true||receipt.applied!==true&&receipt.ok!==true)throw new Error('Retain an acknowledged cloud clipboard receipt before publishing its result.');return receipt;}
@@ -60,8 +62,11 @@ export class PlaylistClipboard{
  copy({project,selectedIds}={}){
   const value=capture(project,selectedIds);if(!value)return null;this.value=value;this.activeCut=null;this.epoch++;return this.snapshot();
  }
- /** `rest`: pattern entries that were cut in the same step and are gone already; Paste brings them back with the audio. */
- cut({project,selectedIds,rest=null}={}){
+ /** Cut was pressed: the clipboard is its own from now on, unless something else is copied or cut later. The number goes to `cut`. */
+ press(){return ++this.epoch;}
+ /** `rest`: pattern entries that were cut in the same step and are gone already; Paste brings them back with the audio.
+  * `epoch`: from `press()`, when the clips are cut later than that. */
+ cut({project,selectedIds,rest=null,epoch=this.epoch}={}){
   const value=capture(project,selectedIds),plan=planBase(project,'cut');if(!value)return plan;
   const ids=new Set(value.entries.map(entry=>entry.clip.id)),audio=value.entries.filter(entry=>entry.kind==='audio');
   if(!audio.length){this.value=value;this.activeCut=null;this.epoch++;return{...plan,clips:project.clips.filter(clip=>!ids.has(clip.id)),removedIds:[...ids],changed:true};}
@@ -69,7 +74,7 @@ export class PlaylistClipboard{
   if(audio.length>256)throw new RangeError('Cut at most 256 audio clips in one operation.');
   if(new Set(audio.map(entry=>entry.clip.cloudId)).size!==audio.length)throw new Error('Reload unique durable audio clip identities before cutting.');
   const result={...plan,clips:project.clips.filter(clip=>!ids.has(clip.id)),audioClips:(project.audioClips||[]).filter(clip=>!ids.has(clip.id)),removedIds:[...ids],audioOps:audio.map(entry=>({op:'remove',id:entry.clip.cloudId,expected:audioWindow(entry.clip,project)})),requiresNativeCut:true,changed:true};
-  this.cutPlans.set(result,{value,trackId:project.cloud?.trackId,epoch:this.epoch,fingerprint:JSON.stringify(result),inverse:null,requests:null,phase:'planned',clipboard:null});return result;
+  this.cutPlans.set(result,{value,trackId:project.cloud?.trackId,epoch,fingerprint:JSON.stringify(result),inverse:null,requests:null,phase:'planned',clipboard:null});return result;
  }
  cutEntry(plan){const entry=this.cutPlans.get(plan);if(!entry||entry.fingerprint!==JSON.stringify(plan))throw new Error('Use the unchanged audio Cut plan captured from this clipboard.');return entry;}
  /** Read-only range plans prove archived media restoration BEFORE deletion.
@@ -82,7 +87,7 @@ export class PlaylistClipboard{
   if(!results.length)throw new Error('Read Freestyle’s native restore plan before deleting audio.');
   for(const raw of results){
    const payload=unwrapClipEditResult(raw);validateClipEditReceipt(payload,plan.projectId);if(payload.projectId!==plan.projectId&&payload.project_id!==plan.projectId||payload.operation!=='delete'||payload.dry_run!==true||payload.applied!==false||payload.ripple!==false||!Array.isArray(payload.ops)||!Array.isArray(payload.inverse_ops))throw new Error('Audio Cut needs an authenticated native delete dry-run with its complete inverse.');
-   for(const request of this.cutReadRequests(plan).filter(request=>request.idempotency_key===payload.idempotency_key)){if(!same(payload.lane_ids,request.lane_ids)||!near(payload.start_ms,request.start_ms)||!near(payload.end_ms,request.end_ms))throw new Error('Freestyle returned another audio Cut planning range.');}
+   for(const request of this.cutReadRequests(plan).filter(request=>request.idempotency_key===payload.idempotency_key)){if(!same(payload.lane_ids,request.lane_ids)||!sameKept(payload.start_ms,request.start_ms)||!sameKept(payload.end_ms,request.end_ms))throw new Error('Freestyle returned another audio Cut planning range.');}
    if(!entry.requests.some(request=>request.idempotency_key===payload.idempotency_key))throw new Error('The native Cut inverse belongs to another planning request.');
    if(payload.undo?.inverse_ops!==undefined&&!same(payload.undo.inverse_ops,payload.inverse_ops))throw new Error('Freestyle returned conflicting native Cut inverses.');
    for(const item of entry.value.entries.filter(item=>item.kind==='audio')){
