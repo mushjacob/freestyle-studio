@@ -1166,17 +1166,18 @@ export async function openMixerTools(options){
   }
   syncPicker();if(picker){const content=$('.mix-content');content.textContent='Loading effects…';content.dataset.catalogState='loading';content.style.overflow='auto';content.setAttribute('aria-busy','true');}
   // Nothing locks while Freestyle saves: what is clicked meanwhile is done in its turn, and the window is drawn again when no hand is on it.
-  let line=Promise.resolve(),waiting=0,held=false,again=false;const targetKey=()=>`${controller.target?.kind}:${controller.target?.id}`;
+  let line=Promise.resolve(),waiting=0,held=false,again=false,refused='';const targetKey=()=>`${controller.target?.kind}:${controller.target?.id}`;
   const letGo=()=>{held=false;if(again&&!waiting&&dialog.isConnected){again=false;render();}};
   dialog.addEventListener('pointerdown',event=>{held=!!event.target.closest?.('input[type="range"]');});for(const name of ['pointerup','pointercancel'])dialog.addEventListener(name,()=>{if(held)setTimeout(letGo,0);});
   /** The plugin as it is now: the one clicked may have moved or changed since. */
   const now=plugin=>controller.plugins.find(row=>identity(row)&&identity(row)===identity(plugin))||plugin;
   const place=(plugin,by)=>{const row=now(plugin),next=controller.plugins[controller.plugins.indexOf(row)+by];return next?controller.move(row,next.index):undefined;};
-  const run=(task,{anywhere=false}={})=>{const target=targetKey(),free=!waiting++;status('Sending to Freestyle…');unsaved++;return line=(free?step(task):line.then(()=>/* the window went to another insert meanwhile: it is drawn again, the button that was clicked is gone with it */step(anywhere||target===targetKey()?task:()=>{}))).finally(()=>{unsaved--;});};
+  const run=(task,{anywhere=false}={})=>{const target=targetKey(),free=!waiting++;if(free)refused='';status('Sending to Freestyle…');unsaved++;return line=(free?step(task):line.then(()=>/* the window went to another insert meanwhile: it is drawn again, the button that was clicked is gone with it */step(anywhere||target===targetKey()?task:()=>{}))).finally(()=>{unsaved--;});};
   const step=async task=>{
     let failed=null;try{await task();}catch(error){failed=error;}waiting--;if(!dialog.isConnected)return;
     let drawn=null;again=waiting>0||held;if(!again)try{drawn=await render();}catch(error){failed??=error;}
-    if(failed)status(`${failed.message}${failed.retryAfterSec?` Try again in ${failed.retryAfterSec} seconds.`:''}`,true);
+    if(failed)refused=`${failed.message}${failed.retryAfterSec?` Try again in ${failed.retryAfterSec} seconds.`:''}`;
+    /* a refusal stays to be read, also when what was clicked after it is done */if(refused&&(failed||!waiting))status(refused,true);
     else if(!drawn?.error&&!waiting)status(controller.pluginMutation?.requiresInspection?'Plugin confirmation pending. Inspect before another edit.':controller.tab==='copy'?'Chain copy state updated':'Cloud mixer updated',!!controller.pluginMutation?.requiresInspection);
   };
   $('.mix-close').onclick=()=>dialog.close();dialog.addEventListener('close',()=>{viewGeneration++;dialog.remove();},{once:true});$('.mix-refresh').onclick=()=>run(()=>controller.refresh());$('.mix-inspect-operation').onclick=()=>run(()=>controller.inspectPluginOperation());

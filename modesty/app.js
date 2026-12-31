@@ -241,7 +241,7 @@ function suspendView(){
  // Another Studio view is active: go silent and pause clock/poll/render loops (the peer stays up). Playback stops
  // too, unless the host keeps the transport rolling across views (continuousTransport); a take always ends here.
  hostRefresh.stop();firstTrack.pause();
- if(recording)toggleRecord().catch(fail);audacityUi?.recordingView?.toggle({end:true}).catch(fail);
+ if(recording)toggleRecord().catch(fail);audacityUi?.suspend().catch(fail);
  const keepRolling=hostCapability('continuousTransport');
  const halt=engine.ready&&!keepRolling&&(engine.playing||engine.previewing||engine.playAttempt)?engine.pause().catch(()=>{}):Promise.resolve();
  engine.silenceMonitorSink();engine.realtime?.subscribeClock?.(false);if(!keepRolling)syncPlayButton(false);

@@ -178,6 +178,8 @@ function canonicalEnvelope(value,clipId,projectId) {
  * points. Invisible source points are retained, including after clip trims.
  * List reads and saved revisions are scoped to the current cloud project.
  */
+const changedMeanwhile=()=>new Error('The gain envelope of this clip was changed meanwhile, so the last edit of it was not saved. It shows the saved one now.');
+const samePoints=(a,b)=>JSON.stringify(a?.points)===JSON.stringify(b?.points);
 export class InlineEnvelopeController {
  constructor({cloudCall,getProject,resolveWindow=clipEnvelopeWindow,getContext=()=>null,getClipBinding=()=>null,isCurrentClip=()=>true,getAutomationContract=()=>LEGACY_AUTOMATION_CONTRACT,beforeBegin=()=>{},prepareWrite=async()=>{},enqueue=run=>run(),findClip=clip=>clip,isPicture=()=>false,notifyDiagnostics=true,onChange=()=>{},onError=()=>{},onSaved=()=>{}}={}) {
   if(typeof cloudCall!=='function'||typeof getProject!=='function'||typeof resolveWindow!=='function')throw new TypeError('InlineEnvelopeController requires cloudCall, getProject and resolveWindow callbacks.');
@@ -233,15 +235,24 @@ export class InlineEnvelopeController {
   }
   if(owners.length){const batch=Promise.resolve().then(()=>this.readMany(owners.map(owner=>owner.clip),scope));
    for(const {entry,clip,version}of owners){const ownsEntry=()=>this.current(scope)&&version===entry.loadVersion&&this.cache.get(entry.key)===entry,valid=()=>ownsEntry()&&entry.binding===this.getClipBinding(clip)&&this.isCurrentClip(clip);
-    entry.pending=(async()=>{try{const rows=await batch;if(!valid())throw aborted();const envelope=rows.get(entry.clipId);this.adopt(entry,envelope);entry.needsReload=false;entry.stale=false;entry.loading=false;return this.snapshot(entry,clip);}catch(error){if(valid()){entry.needsReload=true;entry.error=error.message;this.onError(error);}else if(ownsEntry())this.cache.delete(entry.key);throw error;}finally{if(ownsEntry()){entry.loading=false;entry.pending=null;this.notify(entry,clip);}}})();pending.set(entry.clipId,entry.pending);this.notify(entry,clip);
+    entry.pending=(async()=>{try{const rows=await batch;if(!valid())throw aborted();const envelope=rows.get(entry.clipId);entry.stale=false;this.adopt(entry,envelope);entry.needsReload=false;entry.loading=false;return this.snapshot(entry,clip);}catch(error){if(valid()){entry.needsReload=true;entry.error=error.message;this.onError(error);}else if(ownsEntry())this.cache.delete(entry.key);throw error;}finally{if(ownsEntry()){entry.loading=false;entry.pending=null;this.notify(entry,clip);}}})();pending.set(entry.clipId,entry.pending);this.notify(entry,clip);
    }
   }
   return Promise.all(clips.map(clip=>pending.get(canonicalEnvelopeClipId(clip))));
  }
  /** What Freestyle holds now. Points that are being edited or still wait to be saved stay as they are. */
  adopt(entry,envelope,saved){
-  entry.envelope=envelope;if(saved===undefined?entry.saving:entry.version!==saved)return;
+  // Read while edits wait: the next of them compares with the curve they were made on, so that one stays.
+  if(saved===undefined&&entry.saving){entry.stale=true;return;}
+  if(saved===undefined&&this.gesture?.entry===entry&&!samePoints(entry.envelope,envelope))this.gesture.overtaken=true;
+  entry.envelope=envelope;if(saved!==undefined&&entry.version!==saved)return;
   if(this.gesture?.entry===entry)this.gesture.original=copy(envelope.points);else{entry.points=copy(envelope.points);entry.dirty=false;}
+ }
+ /** Somebody else changed the saved curve. Every edit sends the whole curve, so the ones made on the old one, those that wait and the one in
+  * the hand, are not sent any more: they would undo that change. */
+ overtake(entry){
+  entry.refused=entry.version;const points=copy(entry.envelope.points);
+  if(this.gesture?.entry===entry){this.gesture.overtaken=true;this.gesture.original=points;}else entry.points=points;
  }
  begin(clip){
   this.beforeBegin();
@@ -299,6 +310,7 @@ export class InlineEnvelopeController {
  commit({within=false}={}){
   const gesture=this.active(),entry=gesture.entry;this.gesture=null;
   if(!entry.dirty)return Promise.resolve(this.snapshot(entry,gesture.clip));
+  if(gesture.overtaken){entry.points=copy(gesture.original);entry.dirty=false;this.notify(entry,gesture.clip);return Promise.reject(changedMeanwhile());}
   if(entry.points.length===0&&!knownDefault(entry.envelope)){entry.points=copy(gesture.original);entry.dirty=false;this.notify(entry,gesture.clip);return Promise.reject(missingDefault());}
   if(entry.points.length>4096){entry.points=copy(gesture.original);entry.dirty=false;this.notify(entry,gesture.clip);return Promise.reject(new Error('Freestyle accepts at most 4096 automation points.'));}
   let contract;
@@ -313,14 +325,14 @@ export class InlineEnvelopeController {
   const task=async()=>{
    let confirmed=false,dispatched=false;started=true;
    try{
-    if(!this.current(gesture.scope)||this.cache.get(entry.key)!==entry)throw aborted();
+    if(!this.current(gesture.scope)||this.cache.get(entry.key)!==entry)throw aborted();if(version<=entry.refused)throw changedMeanwhile();
     await this.prepareWrite();if(!this.current(gesture.scope)||this.cache.get(entry.key)!==entry)throw aborted();
     // The clip as it is saved now: an edit made before this one may have moved, trimmed or split it since.
     clip=this.findClip(gesture.clip)??null;if(!clip){clip=gesture.clip;throw aborted();}
     const binding=this.getClipBinding(clip);
     if(entry.stale||binding!==gesture.binding||binding!==entry.binding){
-     const fresh=await this.read(clip,gesture.scope),same=JSON.stringify(fresh.points)===JSON.stringify(entry.envelope.points);entry.envelope=fresh;entry.binding=binding;entry.stale=false;
-     if(!same)throw new Error('The gain envelope of this clip was changed meanwhile, so the last edit of it was not saved. It shows the saved one now.');
+     const fresh=await this.read(clip,gesture.scope),same=samePoints(fresh,entry.envelope);entry.envelope=fresh;entry.binding=binding;entry.stale=false;
+     if(!same){this.overtake(entry);throw changedMeanwhile();}
     }
     window=this.resolveWindow(clip,this.getProject().bpm);if(!window.editable)window=gesture.window;base=copy(entry.envelope);if(!stillOwned())throw aborted();
     if((this.getAutomationContract()??LEGACY_AUTOMATION_CONTRACT)!==contract)throw Object.assign(new Error('The verified automation contract changed while the edit was waiting. Reload before saving.'),{code:'AUTOMATION_LOSSY_WRITE',reason:'contract_changed'});
@@ -332,7 +344,7 @@ export class InlineEnvelopeController {
     // normalization. A write acknowledgement alone never becomes a guessed id.
     const saved=await this.read(clip,gesture.scope);entry.writeReceipt.readback=copy(saved);if(!stillOwned())throw aborted();this.adopt(entry,saved,version);entry.needsReload=false;entry.error='';
     const differences=automationReadbackDifferences(write,saved);if(saved.persisted!==true||typeof saved.id!=='string'||!saved.id||!Number.isSafeInteger(saved.revision))differences.push('persisted_identity');
-    if(differences.length){const error=Object.assign(new Error(`Freestyle's authoritative automation readback changed the requested ${differences.join(', ')}. Exact data was not preserved; the original request and saved readback are retained.`),{code:'AUTOMATION_READBACK_MISMATCH',reason:'canonical_mismatch',differences});entry.writeReceipt.status='mismatched';entry.writeReceipt.reason=error.reason;entry.writeReceipt.differences=differences;entry.error=error.message;entry.needsReload=true;throw error;}
+    if(differences.length){const error=Object.assign(new Error(`Freestyle's authoritative automation readback changed the requested ${differences.join(', ')}. Exact data was not preserved; the original request and saved readback are retained.`),{code:'AUTOMATION_READBACK_MISMATCH',reason:'canonical_mismatch',differences});entry.writeReceipt.status='mismatched';entry.writeReceipt.reason=error.reason;entry.writeReceipt.differences=differences;entry.error=error.message;entry.needsReload=true;this.overtake(entry);throw error;}
     entry.writeReceipt.after=copy(saved);entry.writeReceipt.status='verified';
     confirmed=true;const state={...this.snapshot(entry,clip),saving:false};await this.onSaved(state,clip);return state;
    }catch(error){
@@ -344,7 +356,7 @@ export class InlineEnvelopeController {
      entry.envelope=base;back();entry.needsReload=true;entry.error=error.message;
      // A failed write can be ambiguous (e.g. connection lost after commit).
      // Read, never retry a mutation, to reconcile it when possible.
-     if(!entry.writeReceipt.idempotencyInProgress)try{const actual=await this.read(clip,gesture.scope);entry.envelope=actual;back();entry.needsReload=false;entry.writeReceipt.reconciledReadback=copy(actual);}catch{}
+     if(!entry.writeReceipt.idempotencyInProgress)try{const actual=await this.read(clip,gesture.scope);entry.envelope=actual;/* neither as before nor as sent */if(!samePoints(actual,base)&&automationReadbackDifferences(entry.writeReceipt.request,actual).length)this.overtake(entry);back();entry.needsReload=false;entry.writeReceipt.reconciledReadback=copy(actual);}catch{}
      this.onError(error);
     }else{entry.error=error.message;entry.needsReload=true;if(this.cache.get(entry.key)===entry)this.cache.delete(entry.key);}
     throw error;

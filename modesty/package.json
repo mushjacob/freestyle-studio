@@ -5,6 +5,6 @@
   "type": "module",
   "scripts": {
     "start": "python3 server.py",
-    "test": "node --test take-start.test.mjs next-take.test.mjs leave-and-stop.test.mjs waveform-recovery.test.mjs group-move-finished.test.mjs mic-choice.test.mjs host-recording.test.mjs keep-clicks.test.mjs bus-effects.test.mjs host-refresh.test.mjs midi.test.mjs project-pages.test.mjs project-layers.test.mjs effect-steps.test.mjs on-screen.test.mjs repeat-writes.test.mjs placement-again.test.mjs"
+    "test": "node --test take-start.test.mjs next-take.test.mjs leave-and-stop.test.mjs waiting-curve.test.mjs waveform-recovery.test.mjs group-move-finished.test.mjs mic-choice.test.mjs host-recording.test.mjs keep-clicks.test.mjs bus-effects.test.mjs host-refresh.test.mjs midi.test.mjs project-pages.test.mjs project-layers.test.mjs effect-steps.test.mjs on-screen.test.mjs repeat-writes.test.mjs placement-again.test.mjs"
   }
 }

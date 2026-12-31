@@ -16,7 +16,7 @@ test('the plugin tools window stays usable while it saves',async()=>{
  await Promise.all([first,second]);assert.deepEqual(done,['moved','bypass 1'],'in order, and on the plugin that was clicked');assert.equal(q.drawn.length,1,'drawn once, when all is done');assert.equal(q.shown.at(-1)[0],'Cloud mixer updated');
 });
 test('a refused action does not stop the next one; another insert takes no click meant for the last one',async()=>{
- const q=queue([]),done=[];await Promise.all([q.run(async()=>{throw new Error('Refused.');}),q.run(()=>{done.push('next');})]);assert.deepEqual(done,['next']);assert.ok(q.shown.some(([text,bad])=>text==='Refused.'&&bad));
+ const q=queue([]),done=[];await Promise.all([q.run(async()=>{throw new Error('Refused.');}),q.run(()=>{done.push('next');})]);assert.deepEqual(done,['next']);assert.deepEqual(q.shown.at(-1),['Refused.',true],'still to be read when the next one is done');
  await Promise.all([q.run(async()=>{await slot(5);q.controller.target={kind:'lane',id:'b'};},{anywhere:true}),q.run(()=>{done.push('wrong insert');})]);assert.deepEqual(done,['next']);
  assert.equal(q.drawn.length,2,'drawn for the other insert, so that the clicked button does not stay turned over');assert.equal(q.shown.at(-1)[0],'Cloud mixer updated');
  await q.run(()=>{done.push('b');});assert.deepEqual(done,['next','b']);
