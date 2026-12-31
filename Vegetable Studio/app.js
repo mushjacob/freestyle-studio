@@ -163,6 +163,7 @@ import {mountStudioIcons} from './studio-icons.js';
 import {RemotePluginEditor} from './remote-plugin.js';
 import {CloudPluginEditorLifecycle} from './cloud-plugin-editor.js';
 import {PluginGuiView,pluginGuiSupported,createGuiParameterSync,BUS_PLUGIN_GUI_OPERATIONS} from './plugin-gui-view.js';
+import {busWindowNote,slotsToRead,savedSlotPosition} from './native-bus.js';
 import {editorAvailability,editorNotAvailable,masterEditorBinding} from './plugin-editor-availability.js';
 import {StudioApiClient} from './studio-api-client.js';
 import {LaneInstrumentReplace} from './lane-instrument-replace.js';
@@ -261,7 +262,7 @@ let activeRackCancel=null,rackStepElement=null,rackStepPointer=null,useBothStepB
 try{useBothStepButtons=localStorage.getItem('vegetable:step-mouse-mode')==='both';}catch{}
 const rackStepStyles=new Map(),rackMembershipAttempts=new Map();
 let rackMembershipBusy=false,rackMembershipLocalCommit=false;
-const mixerFxStates=new Map(),mixerFxReadRequests=new Set();
+const mixerFxStates=new Map();
 let rackGraph=null,rackGraphLocalCommit=false,rackSelector=null,rackClipboard=null,rackClipboardBusy=false,rackClipboardWriter=null,selectedRackRow=null,rackViewCache=null,rackViewError=null;
 const patternSlices=new Map();
 const audioSlices=[];
@@ -1822,7 +1823,7 @@ function pluginParameterAutomation(controller,plugin,parameter){
  */
 function savedChainPlugins(chain){
  const rows=Array.isArray(chain)?chain:[],slots=new Set(),plugins=[];
- for(const item of rows){if(!item||typeof item!=='object'||!Number.isInteger(item.position)||item.position<0||typeof item.pluginKey!=='string'||!item.pluginKey||slots.has(item.position))return[];slots.add(item.position);plugins.push({...item,index:item.position,instance_id:item.pluginKey,...(typeof item.type==='string'&&item.type?{type_id:item.type}:{}),name:pluginDisplayName(item),bypassed:item.bypassed===true,savedChain:true});}
+ for(const item of rows){const position=savedSlotPosition(item);if(position===null||typeof item.pluginKey!=='string'||!item.pluginKey||slots.has(position))return[];slots.add(position);plugins.push({...item,index:position,instance_id:item.pluginKey,...(typeof item.type==='string'&&item.type?{type_id:item.type}:{}),name:pluginDisplayName(item),bypassed:item.bypassed===true,savedChain:true});}
  return plugins.sort((a,b)=>a.index-b.index);
 }
 /** The channel's plugin window target: a live indexed slot, else an instrument channel's saved instrument slot. */
@@ -2409,7 +2410,7 @@ mixerMaster=new CloudMasterGain({engine,onChange:state=>{if(state.readStatus==='
 mixerLive=new CloudLiveMixer({engine,mixerState,onChange:state=>{if(state.liveReadStatus==='unread'&&state.readRequestSequence>(mixerLiveReadRequest?.sequence||0))mixerLiveReadRequest={sequence:state.readRequestSequence,rawState:project.cloud?.rawState};if(state.liveReadStatus==='ready'&&state.liveReadSequence>mixerLiveReadSequence){mixerLiveReadSequence=state.liveReadSequence;mixerLiveRawState=!!mixerLiveReadRequest&&state.completedReadRequestSequence===mixerLiveReadRequest.sequence&&state.readRequestSequence===mixerLiveReadRequest.sequence&&mixerLiveReadRequest.rawState===project.cloud?.rawState?mixerLiveReadRequest.rawState:null;}mixerChanged();}});
 mixerRouting=new CloudMixerRouting({engine,mixerState,typedAction:new TypedMixerActions({engine}),getModel:currentMixerModel,onChange:mixerChanged});
 mixerRoutingDialog=new CloudMixerRoutingDialog({routing:mixerRouting,getModel:currentMixerModel,getScope:mixerScope,isEditable:()=>directLevelEditable()&&!engine.interacting,onStatus:toast,onApplied:async()=>{await engine.refresh();renderMixer();},onInspected:async()=>{await engine.refresh();renderMixer();}});
-mixerView=new MixerStripView({onStripRendered:(strip,row)=>{mixerSendRoutes.decorate(strip,row);if(hostRecords){flRecord.scope(engine.projectId);flRecord.decorateStrip(strip,row,{enabled:()=>engine.ready&&!engine.recordingContext});}},onPainted:()=>mixerSendRoutes.paint(),onTrace:data=>clientLog('mixer-toggle',data),levelScale:flFaderLevelScale,getMeter:row=>mixerMeterDisplay(row),onTypeLevel:packet=>{try{return typeMixerLevel(packet);}catch(error){fail(error);}},onControlMenu:(event,{row,typeLevel})=>menu(event,mixerControlMenuItems(row,'gain',typeLevel)),element:$('#mixer-strips'),getModel:currentMixerModel,getScope:mixerScope,getSelectedKey:()=>currentMixerRow()?.key??null,getSelectedKeys:mixerSelectedKeys,onToggleMany:packet=>mixerToggleMany(packet),onSelect:(key,clicked,modifiers={})=>{const primary=mixerSelectStrip(key,modifiers),row=primary===key?clicked:currentMixerModel().rows.find(item=>item.key===primary)||clicked;selectedMixerKey=row.key;mixerChannel=row.id;mixerFxReadRequests.add(mixerFxKey(row));renderEffects();requestMixerInspection();},onLevel:packet=>mixerControl(packet,'gain'),onLevelLive:packet=>liveMixerControl(packet,'gain'),onPan:packet=>mixerControl(packet,'pan'),onPanLive:packet=>liveMixerControl(packet,'pan'),onMute:packet=>mixerControl(packet,'mute'),onSolo:packet=>packet.exclusive?soloExclusive(packet):mixerControl(packet,'solo'),canEditMasterGain:()=>restMixer?.isRestMode||(mixerMaster.snapshot().readStatus==='ready'&&mixerMasterRawState===project.cloud?.rawState),canEditRow:(row,control)=>restMixer?.isRestMode?row.controls[control]?.enabled:row.kind==='lane'||row.kind==='bus'&&(row.id==='master'?control==='gain'&&mixerMaster.snapshot().readStatus==='ready'&&mixerMasterRawState===project.cloud?.rawState:mixerLive.snapshot().liveReadStatus==='ready'&&mixerLiveRawState===project.cloud?.rawState),isEditable:()=>mixerControlEditable()&&!activeRackKnob,onInteraction:active=>{engine.interacting=active;if(!active&&mixerRenderPending){mixerRenderPending=false;queueMicrotask(()=>renderMixer());}},onStatus:toast});
+mixerView=new MixerStripView({onStripRendered:(strip,row)=>{mixerSendRoutes.decorate(strip,row);if(hostRecords){flRecord.scope(engine.projectId);flRecord.decorateStrip(strip,row,{enabled:()=>engine.ready&&!engine.recordingContext});}},onPainted:()=>mixerSendRoutes.paint(),onTrace:data=>clientLog('mixer-toggle',data),levelScale:flFaderLevelScale,getMeter:row=>mixerMeterDisplay(row),onTypeLevel:packet=>{try{return typeMixerLevel(packet);}catch(error){fail(error);}},onControlMenu:(event,{row,typeLevel})=>menu(event,mixerControlMenuItems(row,'gain',typeLevel)),element:$('#mixer-strips'),getModel:currentMixerModel,getScope:mixerScope,getSelectedKey:()=>currentMixerRow()?.key??null,getSelectedKeys:mixerSelectedKeys,onToggleMany:packet=>mixerToggleMany(packet),onSelect:(key,clicked,modifiers={})=>{const primary=mixerSelectStrip(key,modifiers),row=primary===key?clicked:currentMixerModel().rows.find(item=>item.key===primary)||clicked;selectedMixerKey=row.key;mixerChannel=row.id;renderEffects();requestMixerInspection();},onLevel:packet=>mixerControl(packet,'gain'),onLevelLive:packet=>liveMixerControl(packet,'gain'),onPan:packet=>mixerControl(packet,'pan'),onPanLive:packet=>liveMixerControl(packet,'pan'),onMute:packet=>mixerControl(packet,'mute'),onSolo:packet=>packet.exclusive?soloExclusive(packet):mixerControl(packet,'solo'),canEditMasterGain:()=>restMixer?.isRestMode||(mixerMaster.snapshot().readStatus==='ready'&&mixerMasterRawState===project.cloud?.rawState),canEditRow:(row,control)=>restMixer?.isRestMode?row.controls[control]?.enabled:row.kind==='lane'||row.kind==='bus'&&(row.id==='master'?control==='gain'&&mixerMaster.snapshot().readStatus==='ready'&&mixerMasterRawState===project.cloud?.rawState:mixerLive.snapshot().liveReadStatus==='ready'&&mixerLiveRawState===project.cloud?.rawState),isEditable:()=>mixerControlEditable()&&!activeRackKnob,onInteraction:active=>{engine.interacting=active;if(!active&&mixerRenderPending){mixerRenderPending=false;queueMicrotask(()=>renderMixer());}},onStatus:toast});
 // FL right-click on a fader/pan: Create automation clip (lane gain is clip-gain automation; pan/bus/master have no API target).
 // FL: the mixer strip area never shows the browser's page menu.
 $('#mixer-strips').addEventListener('contextmenu',event=>event.preventDefault(),true);
@@ -2449,9 +2450,15 @@ function previewMixerChain({laneId,transform}){
  return()=>{if(!mixerFxStates.get(key)?.preview)return;if(prior)mixerFxStates.set(key,prior);else mixerFxStates.delete(key);renderEffects();};
 }
 function mixerFxKey(row){return JSON.stringify([engine.projectId,row?.kind,row?.id]);}
+const mixerShown=()=>!$('#mixer').classList.contains('hidden'),mixerFxReadable=()=>engine.ready&&!engine.interacting&&!workspaceBusy()&&!rangeBusy();
+/** The selected strip of a visible Mixer gets its live slots without a click on it: after the project opened, and when the
+ * window comes up. A moment later, so a click that brought the window to the front still lands on the button under it;
+ * while Freestyle is busy it tries again, for at most 20 seconds. */
+let mixerFxWait=null;
+function readShownMixerFx(tries=40){clearTimeout(mixerFxWait);mixerFxWait=setTimeout(()=>{if(!mixerShown())return;const row=currentMixerRow();if(!slotsToRead(row,mixerRowChannel(row)?.plugins))return;if(!mixerFxReadable()){if(tries>0)readShownMixerFx(tries-1);return;}renderEffects();},tries===40?200:500);}
 async function readMixerFxSlots(c,row,scope){
  // A background display read: while history or another cloud edit runs it waits for the next render instead of failing (that failure was reported as the running Undo's error).
- const key=mixerFxKey(row),prior=mixerFxStates.get(key);if(prior?.busy||prior?.reading||engine.interacting||workspaceBusy()||rangeBusy()||activeEditor()!=='mixer'||scope!==JSON.stringify(mixerScope()))return;
+ const key=mixerFxKey(row),prior=mixerFxStates.get(key);if(prior?.busy||prior?.reading||engine.interacting||workspaceBusy()||rangeBusy()||!mixerShown()||scope!==JSON.stringify(mixerScope()))return;
  const owner=project,options=scopedMixerOptions(c),controller=new MixerToolsController(options),state={...prior,controller,reading:true,requestScope:scope,requestProject:owner,readError:null};mixerFxStates.set(key,state);renderEffects();
  try{await controller.refreshPlugins();options.assertScope();if(project!==owner||scope!==JSON.stringify(mixerScope())||mixerFxStates.get(key)!==state)return;state.plugins=controller.plugins;state.savedOnly=controller.savedOnlyPlugins();state.knownBypass=controller.knownBypassIndexes;state.readScope=scope;state.acceptedProject=owner;}
  catch(error){if(project===owner&&scope===JSON.stringify(mixerScope())&&mixerFxStates.get(key)===state)state.readError=error.message;}
@@ -2577,7 +2584,7 @@ function mountMixerSidePanel(row,c){
  host.append(mixerEqSection.element);
 }
 function renderEffects(){if(flLive?.renderEffects(currentMixerRow())){$('#mixer-selected-title').textContent='- '+(currentMixerRow()?.name||'Mixer');return;}const owner=project,row=currentMixerRow(),base=mixerRowChannel(row),scope=JSON.stringify(mixerScope()),state=mixerFxStates.get(mixerFxKey(row)),cached=!state?.reading&&state?.acceptedProject===owner&&state?.readScope===scope&&Array.isArray(state.plugins),c=cached?{...base,plugins:state.plugins}:base,name=c?.name||'Mixer',plugins=normalizeLoadedPlugins(c?.plugins),recovery=!!state?.controller?.pluginMutation?.requiresInspection;$('#mixer-selected-title').textContent='- '+name;
- if(restMixer?.isRestMode&&activeEditor()==='mixer'&&mixerFxReadRequests.has(mixerFxKey(row))&&row?.kind==='lane'&&base?.plugins.some(plugin=>plugin.index===null)&&!cached&&!state?.reading&&!state?.busy&&(state?.requestScope!==scope||state?.requestProject!==owner))queueMicrotask(()=>readMixerFxSlots(base,row,scope).catch(fail));
+ if(restMixer?.isRestMode&&mixerShown()&&slotsToRead(row,base?.plugins)&&!cached&&!state?.reading&&!state?.busy&&(state?.requestScope!==scope||state?.requestProject!==owner)){if(mixerFxReadable())queueMicrotask(()=>readMixerFxSlots(base,row,scope).catch(fail));else readShownMixerFx();}
  const indexed=new Map(plugins.filter(plugin=>Number.isInteger(plugin.index)&&plugin.index>=0).map(plugin=>[plugin.index,plugin])),pending=savedSlotPlugins(plugins,indexed),count=Math.max(10,...[...indexed.keys(),...pending.keys()].map(index=>index+1));
  const slots=Array.from({length:count},(_,index)=>{const plugin=indexed.get(index),saved=pending.get(index),shown=plugin?.pending?plugin:!plugin?saved:null;if(shown)return `<div class="effect-slot effect-slot-loaded effect-slot-pending" aria-busy="true"><button class="cloud-plugin-slot" disabled title="Slot ${index+1} · ${esc(shown.name)} (reading its live slot…)"><span class="effect-slot-arrow" aria-hidden="true">▸</span><span class="effect-slot-name">${esc(shown.name)}</span></button></div>`;if(!plugin)return `<button class="effect-slot empty-effect-slot" data-add-effect title="Add an effect to the next free slot" ${!engine.ready?'disabled':''}><span class="effect-slot-arrow" aria-hidden="true">▸</span><span class="effect-slot-name">Slot ${index+1}</span></button>`;
   const known=cached?state.knownBypass?.has(index):(c?.plugins||[]).some(raw=>(raw.index??raw.plugin_index)===index&&typeof raw.bypassed==='boolean'),label=recovery?'Inspect effect operation':`${plugin.name} enabled`,hint=recovery?'Inspect the previous plugin operation before changing bypass':known?`${plugin.bypassed?'Enable':'Bypass'} ${plugin.name}`:'Read this effect’s bypass state in FX options';
@@ -2686,6 +2693,7 @@ async function pluginDialog(c,plugin,{nativeFirst=false}={}){
   const noEditor=reason=>{remoteButton.disabled=true;remoteButton.textContent='No editor window';remoteButton.title=reason;const tab=content.querySelector('[data-plugin-tab="gui"]');if(tab){tab.disabled=true;tab.title=reason;}content.querySelector('.native-plugin-viewport')?.remove();if(d.dataset.pluginTab==='gui')showPluginTab('parameters');d.dataset.pluginNoEditor='true';};
   const typeId=plugin.type_id??plugin.typeId??null,catalogEntry=typeId?[...(pluginCatalogs.effects||[]),...(pluginCatalogs.instruments||[])].find(item=>item?.id===typeId)||null:null;
   const availability=editorAvailability(plugin,catalogEntry);if(!availability.gui)noEditor(availability.reason);
+  const busNote=busWindowNote(editorController.target);if(busNote)noEditor(busNote);
   remoteButton.onclick=async()=>{
    if(remoteButton.disabled)return;
    remoteButton.disabled=true;
@@ -2695,7 +2703,7 @@ async function pluginDialog(c,plugin,{nativeFirst=false}={}){
    const current=()=>d.isConnected&&d.open&&(!viewer||remoteEditor===viewer);
    const allowReopen=()=>{if(current()){remoteButton.disabled=false;remoteButton.textContent='Reopen original cloud plugin GUI';}};
    // Issue #3: Master slots have their own editor routes (same index as listBusPlugins); REST frames, no lane stream.
-   if(editorController.isRestMode&&editorController.target.kind==='bus'&&editorController.target.id==='master'&&pluginGuiSupported(BUS_PLUGIN_GUI_OPERATIONS.filter(id=>editorController.operations.has(id))))try{
+   if(editorController.isRestMode&&editorController.target.kind==='bus'&&editorController.target.id==='master'&&BUS_PLUGIN_GUI_OPERATIONS.every(id=>editorController.operations.has(id)))try{
     assertActive();await engine.flush();assertActive();
     const reply=(await new StudioApiClient().call('listBusPlugins',{path:{project_id:editorController.projectId,bus_id:'master'}})).data;assertActive();
     const resolved=masterEditorBinding(reply,plugin);if(resolved.noEditor){noEditor(resolved.error);toast(resolved.error);return;}if(resolved.error)throw new Error(resolved.error);
@@ -3397,7 +3405,7 @@ async function addChannel(type='keys',name){
 }
 // In an FL Studio project a channel added here is a Freestyle lane only: said wherever one is added.
 function cloudLaneNote(){return isFlShapedProject()?` ${FL_CLOUD_LANE_NOTE}`:'';}
-function showWindow(id,force=true){activePianoCancel?.();if(activeRackCancel)rackCancelWhy='window-shown:'+id;activeRackCancel?.();activePlaylistCancel?.();const win=$('#'+id);if(force)win.classList.remove('hidden');else win.classList.toggle('hidden',windows.toggleAction(win)==='hide');if(!win.classList.contains('hidden')){windows.raise(win);win.classList.add('front');if(id==='piano'){renderPiano();}if(id==='mixer')requestMixerInspection();}$$(`[data-window="${id}"]`).forEach(b=>b.classList.toggle('lit',!win.classList.contains('hidden')));}
+function showWindow(id,force=true){activePianoCancel?.();if(activeRackCancel)rackCancelWhy='window-shown:'+id;activeRackCancel?.();activePlaylistCancel?.();const win=$('#'+id);if(force)win.classList.remove('hidden');else win.classList.toggle('hidden',windows.toggleAction(win)==='hide');if(!win.classList.contains('hidden')){windows.raise(win);win.classList.add('front');if(id==='piano'){renderPiano();}if(id==='mixer'){requestMixerInspection();readShownMixerFx();}}$$(`[data-window="${id}"]`).forEach(b=>b.classList.toggle('lit',!win.classList.contains('hidden')));}
 function closeAllWindows(){for(const id of ['rack','mixer','piano','playlist']){const w=$('#'+id);if(w&&!w.classList.contains('hidden')){w.classList.add('hidden');$$('[data-window="'+id+'"]').forEach(b=>b.classList.remove('lit'));}}}
 $$('[data-window]').forEach(b=>b.onclick=()=>showWindow(b.dataset.window,false));
 let pianoMaximizedView=null;

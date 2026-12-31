@@ -166,7 +166,8 @@ export function openLogicPluginMenu(document,{anchor,rect:anchorRect=null,entrie
   if(!rows){const note=document.createElement('p');note.className='logic-plugin-menu-note';note.textContent='Loading plug-ins…';list.append(note);return;}
   const query=search.value.trim().toLowerCase();
   if(query){const found=rows.filter(entry=>`${entry.name} ${entry.category||''}`.toLowerCase().includes(query));if(!found.length){const note=document.createElement('p');note.className='logic-plugin-menu-note';note.textContent='No matching plug-ins';list.append(note);}for(const entry of found)list.append(item(entry,`${entry.name}${entry.category?` — ${entry.category}`:''}`));return;}
-  const groups=new Map();for(const entry of rows){const name=entry.category||'Other';if(!groups.has(name))groups.set(name,[]);groups.get(name).push(entry);}
+  for(const entry of rows.filter(entry=>entry.top))list.append(item(entry));
+  const groups=new Map();for(const entry of rows){if(entry.top)continue;const name=entry.category||'Other';if(!groups.has(name))groups.set(name,[]);groups.get(name).push(entry);}
   for(const [name,members]of [...groups.entries()].sort((a,b)=>a[0].localeCompare(b[0]))){
    const group=document.createElement('div');group.className='logic-plugin-menu-group';group.classList.toggle('open',openCategory===name);
    const head=document.createElement('button');head.type='button';head.className='logic-plugin-menu-category';head.setAttribute('aria-haspopup','menu');head.setAttribute('aria-expanded',String(openCategory===name));head.textContent=name;
@@ -180,12 +181,12 @@ export function openLogicPluginMenu(document,{anchor,rect:anchorRect=null,entrie
  search.oninput=()=>paint();menu.addEventListener('logic-close',close);
  document.body.append(menu);
  // Anchor at the slot (a rectangle read before any repaint, else the live anchor), like Logic's insert menu.
- const view=document.defaultView,live=anchor?.isConnected!==false?anchor?.getBoundingClientRect?.():null,menuHeight=Math.min(360,Math.round((view?.innerHeight||800)*.7));
- const place=logicMenuPosition(anchorRect||live,{height:menuHeight,viewWidth:view?.innerWidth||1200,viewHeight:view?.innerHeight||800})||{left:Math.max(4,((view?.innerWidth||1200)-240)/2),top:Math.max(4,((view?.innerHeight||800)-menuHeight)/2)};
- menu.style.position='fixed';menu.style.left=`${Math.round(place.left)}px`;menu.style.top=`${Math.round(place.top)}px`;menu.dataset.placement=place.flipped?'above':'below';
+ const view=document.defaultView,live=anchor?.isConnected!==false?anchor?.getBoundingClientRect?.():null,slot=anchorRect||live;
+ const position=()=>{const menuHeight=Math.ceil(menu.getBoundingClientRect?.().height||0)||Math.min(360,Math.round((view?.innerHeight||800)*.7)),place=logicMenuPosition(slot,{height:menuHeight,viewWidth:view?.innerWidth||1200,viewHeight:view?.innerHeight||800})||{left:Math.max(4,((view?.innerWidth||1200)-240)/2),top:Math.max(4,((view?.innerHeight||800)-menuHeight)/2)};
+ menu.style.position='fixed';menu.style.left=`${Math.round(place.left)}px`;menu.style.top=`${Math.round(place.top)}px`;menu.dataset.placement=place.flipped?'above':'below';};
  document.addEventListener('pointerdown',outside,true);document.addEventListener('keydown',keys,true);
- rows=Array.isArray(entries)?entries:null;paint();try{search.focus({preventScroll:true});}catch{}
- return{element:menu,close,setEntries(next){if(closed)return;rows=Array.isArray(next)?next:[];paint();},get closed(){return closed;}};
+ rows=Array.isArray(entries)?entries:null;paint();position();try{search.focus({preventScroll:true});}catch{}
+ return{element:menu,close,setEntries(next){if(closed)return;rows=Array.isArray(next)?next:[];paint();position();},get closed(){return closed;}};
 }
 /**
  * Logic's channel strip Setting menu items: Copy / Paste Channel Strip Setting.

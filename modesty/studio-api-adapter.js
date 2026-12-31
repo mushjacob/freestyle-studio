@@ -483,7 +483,7 @@ export class StudioApiAdapter {
       const pluginId = opaque(args.plugin_id, 'catalog plugin id');
       if (/[/\\]/.test(pluginId) || [...pluginId].some(c => c.charCodeAt(0) < 32)) throw new StudioOperationError('catalog_plugin_required', 'Host file paths cannot identify a catalog plug-in.');
     }
-    if ((op === 'setLaneEqBand' || op === 'setPatternPlacementEqBand') && own(args, 'band')) {
+    if ((op === 'setLaneEqBand' || op === 'setBusEqBand' || op === 'setPatternPlacementEqBand') && own(args, 'band')) {
       let band = args.band;
       if (typeof band === 'string' && /^\d+$/.test(band)) band = Number.parseInt(band, 10);
       if (!isInteger(band) || band < 0 || band > 7) throw new StudioOperationError('invalid_eq_band', 'EQ band must be an integer from 0 to 7.');

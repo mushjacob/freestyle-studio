@@ -147,6 +147,7 @@ import {RemotePluginEditor} from './remote-plugin.js';
 import {CloudPluginEditorLifecycle} from './cloud-plugin-editor.js';
 import {PluginGuiView,pluginGuiSupported,busPluginGuiSupported,createGuiParameterSync,editorFrameWokenFrom} from './plugin-gui-view.js';
 import {pluginHasEditor,editorNotAvailable,NO_EDITOR_MESSAGE} from './plugin-editor-availability.js';
+import {busWindowNote,slotsToRead,savedSlotPosition} from './native-bus.js';
 import {EditorFrameStream} from './editor-frame-stream.js';
 import {PluginGestureRecorder,cachedGestureSnapshot,readGestureSnapshot,applyGestureChanges,applyGestureChangesGuarded,fastGestureEligible,gestureStepLabel,formatPluginValueText} from './plugin-gesture-history.js';
 import {mountPluginEqTab,mountLaneEqWindow,eqEditsInFlight} from './eq-plugin-tab.js';
@@ -1216,7 +1217,7 @@ function pluginParameterAutomation(controller,plugin,parameter){
  */
 function savedChainPlugins(chain){
  const rows=Array.isArray(chain)?chain:[],slots=new Set(),plugins=[];
- for(const item of rows){if(!item||typeof item!=='object'||!Number.isInteger(item.position)||item.position<0||typeof item.pluginKey!=='string'||!item.pluginKey||slots.has(item.position))return[];slots.add(item.position);plugins.push({...item,index:item.position,instance_id:item.pluginKey,...(typeof item.type==='string'&&item.type?{type_id:item.type}:{}),name:pluginDisplayName(item),bypassed:item.bypassed===true,savedChain:true});}
+ for(const item of rows){const position=savedSlotPosition(item);if(position===null||typeof item.pluginKey!=='string'||!item.pluginKey||slots.has(position))return[];slots.add(position);plugins.push({...item,index:position,instance_id:item.pluginKey,...(typeof item.type==='string'&&item.type?{type_id:item.type}:{}),name:pluginDisplayName(item),bypassed:item.bypassed===true,savedChain:true});}
  return plugins.sort((a,b)=>a.index-b.index);
 }
 /** The channel's plugin window target: a live indexed slot, else an instrument channel's saved instrument slot. */
@@ -1868,6 +1869,14 @@ async function readMixerFxSlots(c,row,scope,{anyEditor=false}={}){
  catch(error){if(project===owner&&scope===JSON.stringify(mixerScope())&&mixerFxStates.get(key)===state)state.readError=error.message;}
  finally{state.reading=false;renderEffects();}
 }
+/** Right after a project opens a slot's on/off state is not read yet: one click reads it, then switches that same plug-in. */
+async function bypassLogicSlot(row,plugin,{waitMs=4000,stepMs=60}={}){
+ const id=plugin.instance_id??plugin.instanceId??plugin.id,owner=project,projectId=engine.projectId;
+ const find=()=>{const current=currentMixerModel().rows.find(item=>item.key===row.key),{plugins=[],c=null,state=null}=current?logicRowPlugins(current):{},item=plugins.find(item=>(item.instance_id??item.instanceId??item.id)===id);return item?.bypassKnown&&!state?.busy&&!state?.reading?{current,c,item}:null;};
+ if(!plugin.bypassKnown){selectLogicStrip(row);for(let waited=0;!find()&&waited<waitMs&&engine.projectId===projectId;waited+=stepMs)await new Promise(done=>setTimeout(done,stepMs));if(engine.projectId!==projectId)return;}
+ const now=find();if(!now){if(plugin.bypassKnown)return bypassEffectSlot(logicRowPlugins(row).c,plugin,row,JSON.stringify(mixerScope()),owner);return toast(`${logicPluginName(plugin)}’s on/off state could not be read. Try again in a moment.`);}
+ return bypassEffectSlot(now.c,now.item,now.current,JSON.stringify(mixerScope()),project);
+}
 async function bypassEffectSlot(c,plugin,row,scope,owner){
  if(owner!==project||scope!==JSON.stringify(mixerScope()))throw new Error('The Mixer changed. Use its current effect control.');
  const key=mixerFxKey(row),prior=mixerFxStates.get(key);if(prior?.busy||prior?.reading)return false;
@@ -1974,7 +1983,7 @@ function retryMixerEqWhenIdle(laneId,projectId,{deferred=false}={}){
  })().catch(error=>clientLog('mixer-eq-load-retry',{laneId,message:String(error?.message||error).slice(0,160)}));
 }
 function renderEffects(){const owner=project,row=currentMixerRow(),base=mixerRowChannel(row),scope=JSON.stringify(mixerScope()),state=mixerFxStates.get(mixerFxKey(row)),cached=!state?.reading&&state?.acceptedProject===owner&&state?.readScope===scope&&Array.isArray(state.plugins),c=cached?{...base,plugins:state.plugins}:base,name=c?.name||'Mixer',plugins=normalizeLoadedPlugins(c?.plugins),recovery=!!state?.controller?.pluginMutation?.requiresInspection;$('#mixer-selected-title').textContent='- '+name;
- if(restMixer?.isRestMode&&activeEditor()==='mixer'&&mixerFxReadRequests.has(mixerFxKey(row))&&row?.kind==='lane'&&base?.plugins.some(plugin=>plugin.index===null)&&!cached&&!state?.reading&&!state?.busy&&(state?.requestScope!==scope||state?.requestProject!==owner))queueMicrotask(()=>readMixerFxSlots(base,row,scope).catch(fail));
+ if(restMixer?.isRestMode&&activeEditor()==='mixer'&&mixerFxReadRequests.has(mixerFxKey(row))&&slotsToRead(row,base?.plugins)&&!cached&&!state?.reading&&!state?.busy&&(state?.requestScope!==scope||state?.requestProject!==owner))queueMicrotask(()=>readMixerFxSlots(base,row,scope).catch(fail));
  // Logic: the selected track's channel strip (Inspector and Mixer) shows its real chain. Read the live
  // slots (listLanePlugins) once per selection and scope, whichever pane is open.
  queueStripChainRead(row);
@@ -2003,7 +2012,7 @@ function logicRowPlugins(row){
  const scope=JSON.stringify(mixerScope()),state=mixerFxStates.get(mixerFxKey(row)),cached=!state?.reading&&state?.acceptedProject===project&&state?.readScope===scope&&Array.isArray(state.plugins),base=mixerRowChannel(row),c=cached?{...base,plugins:state.plugins}:base;
  const known=index=>cached?!!state.knownBypass?.has(index):(base?.plugins||[]).some(raw=>(raw.index??raw.plugin_index)===index&&typeof raw.bypassed==='boolean');
  const live=normalizeLoadedPlugins(c?.plugins).filter(plugin=>Number.isInteger(plugin.index)&&plugin.index>=0).map(plugin=>({...plugin,bypassKnown:known(plugin.index)}));
- const saved=row.kind==='lane'&&!cached?savedChainPlugins(row.rawPersisted?.pluginChain).filter(plugin=>!live.some(item=>item.index===plugin.index)).map(plugin=>({...plugin,bypassKnown:false})):[];
+ const saved=!cached?savedChainPlugins(row.rawPersisted?.pluginChain).filter(plugin=>!live.some(item=>item.index===plugin.index)).map(plugin=>({...plugin,bypassKnown:false})):[];
  return{plugins:[...live,...saved].sort((a,b)=>a.index-b.index),c,state,cached};
 }
 function logicStripColor(row){if(row?.kind!=='lane')return row?.id==='master'?'#8a8d93':'#4f86c6';const channel=(project.channels||[]).find(item=>!item.patternSource&&item.laneId===row.id);return channelColor(channel?.color)||colors[Math.max(0,(project.cloud?.timelineLaneIds||[]).indexOf(row.id))%colors.length];}
@@ -2197,7 +2206,7 @@ function logicStripHandlers(){
   onCopyPlugin:(row,drop)=>copyLogicPlugin(row,drop),
   // The slot's rectangle is read before selecting the strip (selection repaints the strips and detaches the slot).
   onAddPlugin:(row,slot,event)=>{const node=event?.target?.closest?.('.logic-fx-slot,.logic-audio-fx')||event?.target,rect=node?.getBoundingClientRect?.()||null;selectLogicStrip(row);return addLogicPlugin(row,event,rect);},
-  onBypass:(row,plugin)=>{if(!plugin.bypassKnown){selectLogicStrip(row);toast(`Reading ${logicPluginName(plugin)}’s live bypass state; click its power button again once the slot is read.`);return;}return bypassEffectSlot(logicRowPlugins(row).c,plugin,row,JSON.stringify(mixerScope()),project);},
+  onBypass:(row,plugin)=>bypassLogicSlot(row,plugin),
   onSlotMenu:(row,plugin,event)=>logicSlotMenu(row,plugin,event),
   onReplaceMenu:(row,plugin,event)=>{const node=event?.target?.closest?.('.logic-fx-slot')||event?.target,rect=node?.getBoundingClientRect?.()||null;selectLogicStrip(row);return replaceLogicPlugin(row,plugin,event,rect);},
   onMove:(row,plugin,to)=>editEffectSlot(logicRowPlugins(row).c,plugin,row,JSON.stringify(mixerScope()),project,async(controller,current)=>{await controller.move(current,to);return `${logicPluginName(plugin)} moved to slot ${to+1}.`;}),
@@ -2239,7 +2248,7 @@ async function replaceLogicPlugin(row,plugin,event,rect=null){
  try{controller=new MixerToolsController(scopedMixerOptions(c));await controller.readCatalog({checkHost:true,cached:true});}
  catch(error){popup.close();throw error;}
  const id=item=>controller.isRestMode?item.id:item.path,category=item=>typeof item.category==='string'&&item.category.trim()?item.category.trim():'Other';
- popup.setEntries([{id:'__no_plugin__',name:'No Plug-in',category:'No Plug-in',title:`Remove ${name} from this slot`},...(controller.catalog||[]).filter(item=>id(item)).map(item=>({id:id(item),name:item.name||item.label||id(item),category:category(item),disabled:!!item.hostGated,title:item.hostGated?'Not installed on this Freestyle host':''}))]);
+ popup.setEntries([{id:'__no_plugin__',name:'No Plug-in',top:true,title:`Remove ${name} from this slot`},...(controller.catalog||[]).filter(item=>id(item)).map(item=>({id:id(item),name:item.name||item.label||id(item),category:category(item),disabled:!!item.hostGated,title:item.hostGated?'Not installed on this Freestyle host':''}))]);
 }
 async function addLogicPlugin(row,event,rect=null){
  if(!engine.ready)return openCloudPanel();
@@ -2545,8 +2554,8 @@ async function pluginDialog(c,plugin,{nativeFirst=false}={}){
   };
   for(const tab of content.querySelectorAll('[data-plugin-tab]'))tab.onclick=()=>{showPluginTab(tab.dataset.pluginTab);if(tab.dataset.pluginTab==='gui'&&!remoteEditor&&!remoteButton.disabled)remoteButton.onclick();};
   // #6: a built-in effect (hasEditor:false) has no editor window: open its Controls directly, never request an editor.
-  const noEditor=pluginHasEditor(plugin)===false;
-  if(noEditor){remoteButton.disabled=true;remoteButton.textContent='No editor window (built-in effect)';remoteButton.title=NO_EDITOR_MESSAGE;content.querySelector('[data-plugin-tab="gui"]')?.setAttribute('disabled','');clientLog('plugin-window-no-editor',{type:plugin.type_id??plugin.type??null,hasEditor:plugin.hasEditor??null});if(!eqTab)showPluginTab('parameters');}
+  const builtIn=pluginHasEditor(plugin)===false,busNote=busWindowNote(editorController.target),noEditor=builtIn||!!busNote;
+  if(noEditor){remoteButton.disabled=true;remoteButton.textContent=builtIn?'No editor window (built-in effect)':'No editor window on this bus';remoteButton.title=builtIn?NO_EDITOR_MESSAGE:busNote;content.querySelector('[data-plugin-tab="gui"]')?.setAttribute('disabled','');clientLog('plugin-window-no-editor',{type:plugin.type_id??plugin.type??null,hasEditor:plugin.hasEditor??null});if(!eqTab)showPluginTab('parameters');}
   // Single-click channel opening shows the native GUI at once, like FL; typed parameters keep loading behind it.
   if(nativeFirst&&!eqTab&&!noEditor)remoteButton.onclick();
  const openStarted=Date.now();let openPath='';

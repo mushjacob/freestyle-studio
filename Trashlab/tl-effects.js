@@ -34,6 +34,8 @@ export function tunerText(setting,value){const words=TUNER[slug(setting)];return
 /** A stop on one of the named settings; other values stay as they are. */
 export function tunerStop(setting,value){const words=TUNER[slug(setting)];return Array.isArray(words)?half(clamp(value,0,1)*(words.length-1))/(words.length-1):value;}
 const isEq=plugin=>typeOf(plugin)==='native-eq';
+/** Tracks and buses, Master included, have EQs whose bands can be read and written. */
+export const eqRow=row=>['lane','bus'].includes(row?.kind);
 
 // ── what a parameter is
 export const logScaled=({min,max})=>min>0&&max/min>=40;
@@ -164,7 +166,7 @@ class EffectCard{
   if(this.loading)return this.loading;const run=(async()=>{
    try{
     if(!hasCard(this.plugin)){this.state='ready';this.renderPlugin();return;}
-    if(isEq(this.plugin)&&this.row?.kind!=='lane'){this.state='ready';this.renderPlugin();return;}
+    if(isEq(this.plugin)&&!eqRow(this.row)){this.state='ready';this.renderPlugin();return;}
     // Bound to the project and track of this moment, before any wait: a card left behind never reads for the next one.
     if(isEq(this.plugin))this.eq=this.panel.deps.eq(this);else this.controller=this.panel.deps.controller(this);
     await this.panel.deps.idle?.();if(this.gone)return;
@@ -338,7 +340,7 @@ class EffectCard{
  }
  /** The EQ of a multi-effect keeps its bands where an EQ slot does. */
  async showModuleEq(host){
-  if(this.row?.kind!=='lane'){host.innerHTML='<p class="tl-fxc-note">This EQ can be edited on a track.</p>';return;}
+  if(!eqRow(this.row)){host.innerHTML='<p class="tl-fxc-note">This EQ can be edited on a track or a bus.</p>';return;}
   host.innerHTML='<p class="tl-fxc-note" role="status">Reading the EQ…</p>';
   try{if(!this.moduleEq){this.moduleEq=this.panel.deps.eq(this);await this.moduleEq.load();this.moduleEq.addEventListener?.('change',()=>this.paintEq?.());}if(this.gone||host.dataset.module!=='eq_'||!host.isConnected&&this.element.isConnected)return;this.renderEqSlot(this.moduleEq,host);}
   catch(error){this.moduleEq=null;if(this.gone)return;host.innerHTML='<p class="tl-fxc-note" role="status"></p>';host.firstElementChild.textContent=`The EQ could not be read. ${error?.message||''}`.trim();const again=this.doc.createElement('button');again.type='button';again.textContent='Try again';again.addEventListener('click',()=>this.showModuleEq(host));host.firstElementChild.append(again);}

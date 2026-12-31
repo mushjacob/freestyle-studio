@@ -10,6 +10,7 @@ import {presetUndoStep,readPresetSnapshot,restoreBody,sharedPluginStateRing} fro
 import {isPluginParameterConflict,pluginConflictValue,PLUGIN_CONFLICT_NOTICE} from './mix-revision.js';
 import {hostFetch} from './freestyle-host-transport.js';
 import {pluginDisplayName} from './plugin-names.js';
+import {clipOnlyEffect,nativeBusEffects,askNativeBusEffects} from './native-bus.js';
 // Freestyle's native plug-in catalog (the live list comes from the plugins API).
 export const NATIVE_PLUGIN_CATALOG = Object.freeze([
   {
@@ -646,12 +647,16 @@ export class MixerToolsController {
   }
   /** A descriptor is available only for the current, validated parameter row.
    * REST lanes use their advertised write form; buses/legacy stay normalized. */
+  /** Typed values, real units included: every effect of a lane, and Freestyle's own effects on a bus. */
+  typedParameters(plugin=this.plugins.find(item=>identity(item)!==null&&identity(item)===this.parameterState?.scope?.instance)){
+    return this.isRestMode&&(this.target.kind==='lane'||this.target.kind==='bus'&&/^native-/.test(String(plugin?.type_id??plugin?.typeId??plugin?.type??'')));
+  }
   parameterControl(parameter){
     try{
       if(!record(parameter)||parameter.stale)return null;
       const matches=this.parameters.filter(row=>row.index===parameter.index);if(matches.length!==1||stable(matches[0])!==stable(parameter))return null;
       if(this.isRestMode)this.assertParameterScope(this.parameterState,{display:true});
-      if(this.isRestMode&&this.target.kind==='lane')return pluginParameterControl(matches[0],{targetKind:'lane'});
+      if(this.typedParameters())return pluginParameterControl(matches[0],{targetKind:this.target.kind});
       const value=matches[0].normalized;if(typeof value!=='number'||!Number.isFinite(value)||value<0||value>1)return null;
       return {form:'normalized',bodyField:'value_norm',value,min:0,max:1,step:.001,unit:parameter.unit??null,valueUnit:'normalized'};
     }catch{return null;}
@@ -660,11 +665,11 @@ export class MixerToolsController {
     const parameterState=this.parameterState;
     if(this.isRestMode){try{this.assertParameterScope(parameterState);if(parameterState.scope.instance!==identity(plugin)||parameterState.scope.index!==plugin.index)throw new Error('Read the parameters of this exact plugin instance before editing.');}catch(error){return Promise.reject(error);}}
     if(this.parameterPending||parameterState?.status==='loading')return Promise.reject(new Error('Wait for the current parameter page.'));
-    const rows=this.parameters.filter(parameter=>parameter.index===index),parameter=rows.length===1?rows[0]:null,control=this.parameterControl(parameter),typedLane=this.isRestMode&&this.target.kind==='lane';
+    const rows=this.parameters.filter(parameter=>parameter.index===index),parameter=rows.length===1?rows[0]:null,control=this.parameterControl(parameter),typedLane=this.isRestMode&&this.target.kind==='lane',typed=typedLane||this.typedParameters(plugin),targetKind=this.target.kind;
     if(!control)return Promise.reject(new Error('Read this plugin’s actual parameter list with a verified normalized value or advertised physical write form before changing a parameter.'));
-    if(typedLane){try{pluginParameterWriteBody(parameter,value,{targetKind:'lane',form:control.form});}catch(error){return Promise.reject(error);}}
+    if(typed){try{pluginParameterWriteBody(parameter,value,{targetKind,form:control.form});}catch(error){return Promise.reject(error);}}
     else if(!finite(value)||Number(value)<0||Number(value)>1)return Promise.reject(new Error('Plugin parameters use normalized values from 0 to 1.'));
-    const amount=typedLane?value:Number(value),captured=copyData(parameter);
+    const amount=typed?value:Number(value),captured=copyData(parameter);
     if(this.isRestMode)return this.pluginOperation('parameter',async()=>{
       // No slot pre-read for a lane write: it is pinned to the exact instance
       // (expected_plugin_instance_id / _type → 409 plugin_instance_mismatch) and
@@ -677,14 +682,14 @@ export class MixerToolsController {
       // Compare-and-set: the last known valueNorm (our own realtime value when
       // this gesture streamed one) — 412 plugin_parameter_conflict otherwise.
       if(typedLane){const context=this.context(),body=pluginParameterWriteBody(fresh,amount,{targetKind:'lane',form:control.form,...context.track_id?{trackId:context.track_id}:{}}),expectedNorm=this.expectedParameterNorm(current,index,fresh);return{name:'set_plugin_parameter',args:{project_id:this.projectId,lane_id:this.target.id,plugin_index:current.index,parameter_index:index,...body,...expectedPluginFields(current),...expectedNorm!==null?{expected_value_norm:expectedNorm}:{}}};}
-      return {name:'execute_pro_action',args:{...this.context(),action:'set_bus_plugin_parameter',arguments:{bus_id:this.target.id,plugin_index:current.index,parameter_index:index,value_norm:amount}}};
+      return {name:'execute_pro_action',args:{...this.context(),action:'set_bus_plugin_parameter',arguments:{bus_id:this.target.id,plugin_index:current.index,parameter_index:index,...typed?pluginParameterWriteBody(fresh,amount,{targetKind,form:control.form}):{value_norm:amount}}}};
     },async()=>{
       // The reply is only "queued for next audio block" (no applied value), so
       // one instance-checked page read confirms what the engine reports.
       if(!this.plugins.some(current=>identity(current)===identity(plugin)&&current.index===plugin.index))return false;await this.refreshParameterPage(index);
       const current=this.parameters.find(row=>row.index===index);if(!current||current.stale||current.id!==captured.id)return false;
-      if(typedLane){try{pluginParameterControl(current,{targetKind:'lane',form:control.form});}catch{return false;}}
-      const reported=typedLane&&control.form==='physical'?current.physicalValue:current.normalized;return typeof reported==='number'&&Number.isFinite(reported)&&Math.abs(reported-amount)<=1e-6;
+      if(typed){try{pluginParameterControl(current,{targetKind,form:control.form});}catch{return false;}}
+      const reported=typed&&control.form==='physical'?current.physicalValue:current.normalized;return typeof reported==='number'&&Number.isFinite(reported)&&Math.abs(reported-amount)<=1e-6;
     }).then(result=>{this.liveParameterValues?.delete(this.parameterKey(plugin,index));return result;},error=>{this.liveParameterValues?.delete(this.parameterKey(plugin,index));throw this.adoptParameterConflict(error,index);});
     return this.changed(async()=>{const current=await this.ensurePlugin(plugin);return this.target.kind==='lane'?this.call('set_plugin_parameter',{...this.context(),lane_id:this.target.id,plugin_index:current.index,parameter_index:index,value_norm:amount}):this.invokeAction('set_bus_plugin_parameter',{bus_id:this.target.id,plugin_index:current.index,parameter_index:index,value_norm:amount});});
   }
@@ -754,12 +759,21 @@ export class MixerToolsController {
     const rows=[],seen=new Set();let cursor;
     for(let page=0;page<100;page++){const data=await this.call(name,{...args,...(cursor?{cursor}:{})});const collection={list_plugin_catalog:'plugins',list_vocal_chain_presets:'presets',list_effect_presets:'presets'}[name],pageRows=data.data??data[collection];if(!Array.isArray(pageRows)||typeof data.pagination?.hasMore!=='boolean')throw new Error('Read a complete catalog page before selecting an item.');rows.push(...pageRows);if(!data.pagination.hasMore){if(data.pagination.nextCursor!=null)throw new Error('The catalog returned conflicting completion metadata.');return rows;}const next=data.pagination.nextCursor;if(typeof next!=='string'||!next||next.length>512||seen.has(next))throw new Error('The catalog returned an invalid or repeated cursor.');seen.add(next);cursor=next;}throw new Error('The catalog exceeded its bounded page budget.');
   }
+  /** Freestyle's own effects are closed on a bus until its engine says it runs them (native-bus.js). */
+  /** Clip effects are not offered on a bus. */
+  fitsTarget(entry){return this.target.kind!=='bus'||!clipOnlyEffect(entry.id);}
+  busBlocks(entry){return this.target.kind==='bus'&&entry.format!=='vst3'&&!nativeBusEffects(this.projectId,this.target.id);}
+  async askBus(){
+    const {kind,id}=this.target,projectId=this.projectId;if(kind!=='bus'||!id||!this.isRestMode||!this.operations.has('listBusPlugins'))return;
+    await askNativeBusEffects(projectId,id,()=>this.studioCall({operationId:'listBusPlugins',path:{project_id:projectId,bus_id:id}}));
+  }
+  catalogKey(checkHost){const {kind,id}=this.target;return JSON.stringify([this.projectId,kind,checkHost,...kind==='bus'?[id,nativeBusEffects(this.projectId,id)]:[]]);}
   async readCatalog({checkHost=true,cached=false}={}){
     // History steps re-add a known catalog id: a catalog read in the last 5 min is enough (it took up to 1.5 s live).
-    const cacheKey=JSON.stringify([this.projectId,this.target.kind,checkHost]),hit=cached?catalogCache.get(cacheKey):null;if(hit&&Date.now()-hit.at<300000){this.catalog=copyData(hit.catalog);this.catalogLoaded=true;return this.catalog;}
+    const hit=cached?catalogCache.get(this.catalogKey(checkHost)):null;if(hit&&Date.now()-hit.at<300000){this.askBus();this.catalog=copyData(hit.catalog);this.catalogLoaded=true;return this.catalog;}
     if(!this.isRestMode){this.catalog=pluginCatalog(this.state);return this.catalog;}if(!this.canLoadPlugin)throw unavailable('Plugin catalog');
-    const rows=await this.paged('list_plugin_catalog',{kind:'effect',limit:200,...(checkHost?{project_id:this.projectId,include_presets:true}:{})}),ids=new Set();
-    this.catalog=rows.map(entry=>{if(typeof entry.id!=='string'||!entry.id||ids.has(entry.id)||entry.kind!=='effect'||!['native','vst3'].includes(entry.format)||typeof entry.name!=='string'||typeof entry.availability?.checked!=='boolean'||![true,false,null].includes(entry.availability.installed))throw new Error('The catalog returned an ambiguous plugin identity or availability.');ids.add(entry.id);return{...entry,hostGated:entry.availability.installed===false||this.target.kind==='bus'&&entry.format!=='vst3'};});this.catalogLoaded=true;catalogCache.set(cacheKey,{at:Date.now(),catalog:copyData(this.catalog)});return this.catalog;
+    const [rows]=await Promise.all([this.paged('list_plugin_catalog',{kind:'effect',limit:200,...(checkHost?{project_id:this.projectId,include_presets:true}:{})}),this.askBus()]),ids=new Set();
+    this.catalog=rows.map(entry=>{if(typeof entry.id!=='string'||!entry.id||ids.has(entry.id)||entry.kind!=='effect'||!['native','vst3'].includes(entry.format)||typeof entry.name!=='string'||typeof entry.availability?.checked!=='boolean'||![true,false,null].includes(entry.availability.installed))throw new Error('The catalog returned an ambiguous plugin identity or availability.');ids.add(entry.id);return{...entry,hostGated:entry.availability.installed===false||this.busBlocks(entry)};}).filter(entry=>this.fitsTarget(entry));this.catalogLoaded=true;catalogCache.set(this.catalogKey(checkHost),{at:Date.now(),catalog:copyData(this.catalog)});return this.catalog;
   }
   async pluginOperation(kind,prepare,verify){
     if(this.pluginMutation?.requiresInspection)throw new Error('Inspect the previous plugin operation before submitting another one.');let receipt;

@@ -20,7 +20,8 @@ function bounded(value,min,max,label){
 }
 function optionalDefault(value,min,max){return value==null?null:bounded(value,min,max,'Parameter default');}
 
-/** Choose one explicitly advertised form. `auto` prefers lane physical units.
+/** Choose one explicitly advertised form. `auto` prefers physical units.
+ * On a bus only Freestyle's own effects are read this way (typedParameters in mixer-tools.js).
  * Malformed preferred metadata does not silently switch to another form.
  * A caller may explicitly choose another advertised form after inspecting it.
  * `step: "any"` preserves precision when no physical step was advertised;
@@ -34,7 +35,7 @@ export function pluginParameterControl(parameter,settings={}){
  if(parameter.stale===true)throw failure('Reload this stale parameter page before editing.','plugin_parameter_stale');
  if(parameter.unit!=null&&typeof parameter.unit!=='string')throw failure('The parameter unit must be its advertised string or null.');
  if(!Array.isArray(parameter.writeForms)||parameter.writeForms.some(field=>!forms.has(field)))throw failure('Read this parameter’s advertised writeForms before editing.');
- const physicalAllowed=targetKind==='lane'&&parameter.writeForms.includes('value'),normalizedAllowed=parameter.writeForms.includes('value_norm');
+ const physicalAllowed=parameter.writeForms.includes('value'),normalizedAllowed=parameter.writeForms.includes('value_norm');
  const chosen=form==='auto'?(physicalAllowed?'physical':'normalized'):form;
  if(chosen==='physical'&&!physicalAllowed||chosen==='normalized'&&!normalizedAllowed)throw failure('This parameter does not advertise that write form for this target.','plugin_parameter_form_unavailable');
  let value,min,max,step='any',defaultValue;

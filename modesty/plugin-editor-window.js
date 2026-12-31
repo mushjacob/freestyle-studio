@@ -25,9 +25,9 @@ const instanceOf=plugin=>String(plugin?.instance_id??plugin?.instanceId??plugin?
 const typeOf=plugin=>String(plugin?.type_id??plugin?.typeId??plugin?.type??'').trim();
 
 /** Editor target from a channel/lane plugin row (runtime `instance_id`/`type_id` or persisted `pluginKey`/`type`). */
-export function editorTargetFromPlugin(plugin,{laneId,index}={}){
+export function editorTargetFromPlugin(plugin,{laneId,busId,index}={}){
   const pluginIndex=Number.isInteger(plugin?.index)?plugin.index:Number.isInteger(plugin?.plugin_index)?plugin.plugin_index:Number.isInteger(plugin?.position)?plugin.position:index;
-  return{laneId:String(laneId||''),pluginIndex:Number.isInteger(pluginIndex)?pluginIndex:null,instanceId:instanceOf(plugin),type:typeOf(plugin),name:String(pluginDisplayName(plugin,'Plug-in'))};
+  return{laneId:String(laneId||''),...busId?{busId:String(busId)}:{},pluginIndex:Number.isInteger(pluginIndex)?pluginIndex:null,instanceId:instanceOf(plugin),type:typeOf(plugin),name:String(pluginDisplayName(plugin,'Plug-in'))};
 }
 /** Show the engine's text while it still describes the value, else a percentage. */
 export function parameterText(parameter,value=parameter?.normalized){const numeric=Math.max(0,Math.min(1,Number(value)||0));return Math.abs(numeric-Number(parameter?.normalized))<5e-4&&parameter?.display?String(parameter.display):`${Math.round(numeric*1000)/10}%`;}
@@ -252,7 +252,7 @@ function openNativeEqWindow({call,action,projectId,contextTrackId,target,cachedS
   dialog.innerHTML=`<header><span class="plugin-editor-dot"></span><strong>${esc(target?.name||'EQ')}</strong><small class="plugin-editor-slot">SLOT ${Number.isInteger(target?.pluginIndex)?target.pluginIndex+1:'?'} · NATIVE EQ</small><button type="button" class="plugin-editor-close" aria-label="Close EQ">×</button></header><div class="plugin-editor-body"><section class="plugin-editor-eq"></section></div>`;
   document.body.append(dialog);
   try{if(document.querySelector('dialog[open]:modal'))dialog.showModal();else dialog.show();}catch{try{dialog.showModal();}catch{dialog.setAttribute('open','');}}
-  const editor=new NativeEqEditor({call:async(name,args)=>unpackMixerResult(await call(name,args)),action,projectId,contextTrackId,laneId:target.laneId,pluginIndex:target.pluginIndex,instanceId:target.instanceId,cachedState});
+  const editor=new NativeEqEditor({call:async(name,args)=>unpackMixerResult(await call(name,args)),action,projectId,contextTrackId,laneId:target.laneId,busId:target.busId,pluginIndex:target.pluginIndex,instanceId:target.instanceId,cachedState});
   dialog.eqEditor=editor;editor.mount(dialog.querySelector('.plugin-editor-eq'));
   const close=async()=>{editor.destroy();dialog.close?.();dialog.remove();return{released:true,leased:false};};
   dialog.closeEditor=close;dialog.querySelector('.plugin-editor-close').onclick=()=>close();dialog.addEventListener('cancel',event=>{event.preventDefault();close();});

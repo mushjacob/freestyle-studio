@@ -6,6 +6,7 @@
  * application passes in (`api`, see the end of app.js); controls the engine cannot back stay disabled
  * with the reason as their tooltip.
  */
+import {outputEq} from './sb-eq-pane.js';
 import {gainToDb,dbToGain,formatDb,VOLUME_FLOOR_DB,VOLUME_CEIL_DB,SB_TRACK_ICONS} from './logic-shell.js';
 import {PATCH_CATEGORIES,FAMILY_NAMES,samePatch,patchLoadMessage} from './logic-patch-library.js';
 
@@ -291,10 +292,12 @@ export function installStreetBandShell(api){
   renderSmartInspector({master,row,hasRow,kind,plugins});
   state.knobs=[];
   if(state.view==='eq'){
-   const reason=master?'The master output has no EQ stage. Add an EQ plug-in to the output from Plug-ins.':!hasRow?(api.ready?.()?'Select a track to see its EQ.':'Open a Freestyle project to use the EQ.'):api.eqReason(selected);
+   const onOutput=master?outputEq(chain.effects):null;
+   if(master&&!onOutput){destroyEq();const note=message(api.ready?.()?'No EQ on the output yet.':'Open a Freestyle project to use the EQ.','sb-eq-placeholder'),add=el('button','sb-push sb-add-eq');add.type='button';add.textContent='Add EQ';add.disabled=!api.ready?.();add.addEventListener('click',()=>{add.disabled=true;Promise.resolve().then(()=>api.addOutputEq()).then(()=>renderSmart(true)).catch(error=>{add.disabled=false;api.fail(error);});});note.append(add);smartMain.replaceChildren(note);return;}
+   const reason=master?null:!hasRow?(api.ready?.()?'Select a track to see its EQ.':'Open a Freestyle project to use the EQ.'):api.eqReason(selected);
    if(reason){destroyEq();smartMain.replaceChildren(message(reason,'sb-eq-placeholder'));return;}
-   const eqKey=`${api.projectId?.()}|${laneId}`;
-   if(state.eqKey!==eqKey||!state.eq?.element?.isConnected){destroyEq();try{state.eq=api.mountEq(selected);state.eqKey=eqKey;smartMain.replaceChildren(state.eq.element);}catch(error){smartMain.replaceChildren(message(error?.message||'The EQ is unavailable for this track.','sb-eq-placeholder'));}}
+   const eqKey=`${api.projectId?.()}|${laneId}|${onOutput?instanceOf(onOutput):''}`;
+   if(state.eqKey!==eqKey||!state.eq?.element?.isConnected){destroyEq();try{state.eq=master?api.mountEq('master',onOutput):api.mountEq(selected);state.eqKey=eqKey;smartMain.replaceChildren(state.eq.element);}catch(error){smartMain.replaceChildren(message(error?.message||'The EQ is unavailable for this track.','sb-eq-placeholder'));}}
    return;
   }
   destroyEq();
@@ -314,12 +317,12 @@ export function installStreetBandShell(api){
    :`<details class="sb-insp" data-section="sensitivity"${open('sensitivity')}><summary><span>Keyboard Sensitivity</span>${SB_ICONS.chevron}</summary><div class="sb-insp-body"><div class="sb-sens"><input type="range" class="sb-sens-slider" min="0" max="100" step="1" value="${slider}" aria-label="Keyboard Sensitivity" title="Velocity ${velocity} for notes played with Musical Typing (⌘K)"><div class="sb-sens-scale" aria-hidden="true"><span>Less</span><span>Neutral</span><span>More</span></div></div><p>Drag the slider to adjust the velocity level of notes you play.</p></div></details>`;
   const rows=plugins.map((plugin,index)=>`<li><button type="button" class="sb-plugin-row" data-plugin="${index}" title="Open ${esc(api.pluginName(plugin))}"><i class="sb-plugin-led${plugin.bypassed===true?' off':''}" aria-hidden="true"></i><span>${esc(api.pluginName(plugin))}</span>${SB_ICONS.chevron}</button></li>`).join('');
   const none=!hasRow?(api.ready?.()?'Select a track to see its plug-ins.':'Open a Freestyle project to see a track’s plug-ins.'):plugins.length?'':'No plug-ins on this '+(master?'output':'track')+' yet.';
-  smartInspector.innerHTML=`${first}<details class="sb-insp" data-section="plugins"${open('plugins')}><summary><span>Plug-ins</span>${SB_ICONS.chevron}</summary><div class="sb-insp-body">${rows?`<ul class="sb-plugin-list">${rows}</ul>`:`<p>${esc(none)}</p>`}<button type="button" class="sb-push sb-add-plugin"${hasRow&&!master&&api.ready?.()?'':' disabled'} title="${hasRow&&!master?'Add, reorder, bypass or remove this track’s plug-ins.':master?'Select a track to edit plug-ins; the output’s plug-ins open from the list above.':'Select a track first.'}">Edit Plug-ins…</button></div></details>`;
+  smartInspector.innerHTML=`${first}<details class="sb-insp" data-section="plugins"${open('plugins')}><summary><span>Plug-ins</span>${SB_ICONS.chevron}</summary><div class="sb-insp-body">${rows?`<ul class="sb-plugin-list">${rows}</ul>`:`<p>${esc(none)}</p>`}<button type="button" class="sb-push sb-add-plugin"${hasRow&&api.ready?.()?'':' disabled'} title="${hasRow?`Add, reorder, bypass or remove ${master?'the output':'this track'}’s plug-ins.`:'Select a track first.'}">Edit Plug-ins…</button></div></details>`;
   for(const details of smartInspector.querySelectorAll('details'))details.addEventListener('toggle',()=>store.set('insp:'+details.dataset.section,details.open));
   const sens=smartInspector.querySelector('.sb-sens-slider');
   if(sens)sens.addEventListener('input',()=>{const next=sensitivityToVelocity(sens.value);try{api.setTypingVelocity(next);}catch{}sens.title=`Velocity ${next} for notes played with Musical Typing (⌘K)`;});
   for(const button of smartInspector.querySelectorAll('[data-plugin]'))button.addEventListener('click',safe(()=>api.openPlugin(row,plugins[Number(button.dataset.plugin)])));
-  smartInspector.querySelector('.sb-add-plugin')?.addEventListener('click',safe(()=>api.addPlugin()));
+  smartInspector.querySelector('.sb-add-plugin')?.addEventListener('click',safe(()=>api.addPlugin(row)));
  }
  on(smart,'click',event=>{const button=event.target?.closest?.('[data-sb-scope],[data-sb-view]');if(!button||button.disabled)return;if(button.dataset.sbScope)state.scope=button.dataset.sbScope;else state.view=button.dataset.sbView;renderSmart(true);});
  on(smart,'keydown',event=>{if(event.target?.matches?.('input[type="number"],input[type="search"],select'))event.stopPropagation();});

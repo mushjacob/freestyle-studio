@@ -1,10 +1,11 @@
-/** Native EQ band editor for lane `native-eq` slots (328-op contract).
+/** Native EQ band editor for `native-eq` slots of a lane (328-op contract) or of a bus, Master included.
  *
  * Read:  getLaneEq {project_id, lane_id} → {live, eq, inserts[{instanceId, pluginIndex, typeId, eq:{bands[8]}}], racks, types[16]}
  *        bands: {band, enabled, type, type_index, frequency_hz, gain_db, q}. The slot's insert is matched by instance id.
  * Write: setLaneEqBand {project_id, lane_id, band 0–7, enabled, frequency_hz 20–20000, gain_db ±18, q 0.1–18, type,
  *        plugin_index, expected_plugin_instance_id, expected_plugin_type, persist}. persist:false is an engine-only drag
  *        tick; the final value goes with persist:true. A slot mismatch is 409 plugin_instance_mismatch and nothing is written.
+ * On a bus the calls are getBusEq / setBusEqBand with {bus_id}; they pin the slot by instance id only.
  * Band values are only ever taken from what Freestyle returns; nothing is invented. Older backends without getLaneEq
  * fall back to the slot/engine-state read (readNativeEq) and set_track_eq_band.
  */
@@ -43,15 +44,15 @@ export function findEqBands(value,{instanceId}={}){
   return Array.isArray(value.bands)?value.bands:null;
 }
 
-/** Typed read: the slot's insert (by instance id) from getLaneEq. */
-export async function readLaneEq({call,projectId,contextTrackId,laneId,instanceId,pluginIndex}){
-  const data=unpack(await call('getLaneEq',{project_id:projectId,lane_id:laneId,...contextTrackId?{track_id:contextTrackId}:{}}));
-  if(data.projectId!==undefined&&data.projectId!==projectId||data.laneId!==undefined&&data.laneId!==laneId)throw new EditorError('The EQ read belongs to another lane.',{code:'eq_target_mismatch',stage:'native-eq:read'});
+/** Typed read: the slot's insert (by instance id) from getLaneEq, or getBusEq for a bus. */
+export async function readLaneEq({call,projectId,contextTrackId,laneId,busId,instanceId,pluginIndex}){
+  const source=busId?'getBusEq':'getLaneEq',data=unpack(await call(source,{project_id:projectId,...busId?{bus_id:busId}:{lane_id:laneId},...contextTrackId?{track_id:contextTrackId}:{}}));
+  if(data.projectId!==undefined&&data.projectId!==projectId||(busId?data.busId!==undefined&&data.busId!==busId:data.laneId!==undefined&&data.laneId!==laneId))throw new EditorError('The EQ read belongs to another channel.',{code:'eq_target_mismatch',stage:'native-eq:read'});
   const inserts=list(data.inserts),instance=norm(instanceId);
   const insert=instance?inserts.find(row=>norm(row?.instanceId??row?.instance_id)===instance):inserts.find(row=>row?.pluginIndex===pluginIndex);
-  if(!insert)throw new EditorError('This EQ is no longer on the lane. Refresh the plug-in chain.',{code:'plugin_instance_not_found',stage:'native-eq:read'});
+  if(!insert)throw new EditorError('This EQ is no longer on this channel. Refresh the plug-in chain.',{code:'plugin_instance_not_found',stage:'native-eq:read'});
   const parsed=list(insert.eq?.bands).map((band,position)=>normalizeEqBand(band,position));
-  return{bands:parsed.filter(Boolean),unreadable:parsed.filter(band=>!band).length,types:list(data.types).filter(type=>typeof type==='string'&&type).length?list(data.types).filter(type=>typeof type==='string'&&type):[...EQ_TYPES],live:data.live!==false,pluginIndex:Number.isInteger(insert.pluginIndex)?insert.pluginIndex:null,instanceId:String(insert.instanceId??insert.instance_id??''),source:'getLaneEq'};
+  return{bands:parsed.filter(Boolean),unreadable:parsed.filter(band=>!band).length,types:list(data.types).filter(type=>typeof type==='string'&&type).length?list(data.types).filter(type=>typeof type==='string'&&type):[...EQ_TYPES],live:data.live!==false,pluginIndex:Number.isInteger(insert.pluginIndex)?insert.pluginIndex:null,instanceId:String(insert.instanceId??insert.instance_id??''),source};
 }
 
 /** Legacy read (pre-328): the slot's own state first, then the lane's live track in the engine snapshot. */
@@ -98,10 +99,10 @@ const sliderToFreq=value=>Math.round(20*1000**(Number(value)/1000)*10)/10;
 const rejected=error=>[409,412].includes(Number(error?.status))||/plugin_instance_mismatch|plugin_instance_not_found|lane_has_no_live_chain|precondition|conflict/.test(String(error?.code||''));
 
 export class NativeEqEditor extends EventTarget{
-  constructor({call,action=null,projectId,contextTrackId,laneId,pluginIndex,instanceId,cachedState=null,setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id),now=()=>globalThis.performance?.now?.()??Date.now(),tickMs=80,typed=null}={}){
+  constructor({call,action=null,projectId,contextTrackId,laneId,busId,pluginIndex,instanceId,cachedState=null,setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id),now=()=>globalThis.performance?.now?.()??Date.now(),tickMs=80,typed=null}={}){
     super();if(typeof call!=='function')throw new Error('A Freestyle call function is required for the native EQ.');
-    if(!projectId||!laneId||!Number.isInteger(pluginIndex))throw new Error('Choose a saved lane EQ slot.');
-    Object.assign(this,{call,action,projectId,contextTrackId:contextTrackId||null,laneId,pluginIndex,instanceId:instanceId||'',cachedState,setTimer,clearTimer,now,tickMs});
+    if(!projectId||!laneId===!busId||!Number.isInteger(pluginIndex))throw new Error('Choose the EQ slot of one lane or bus.');
+    Object.assign(this,{call,action,projectId,contextTrackId:contextTrackId||null,laneId:laneId||null,busId:busId||null,pluginIndex,instanceId:instanceId||'',cachedState,setTimer,clearTimer,now,tickMs});
     this.typed=typed;this.types=[...EQ_TYPES];this.acked=new Map();this.shown=new Map();this.dragging=new Set();this.tickTimers=new Map();this.inflight=new Map();this.queuedFinal=new Set();this.lastTickAt=new Map();
     this.history=[];this.future=[];this.generation=0;this.statusText='';this.readable=false;
   }
@@ -109,8 +110,8 @@ export class NativeEqEditor extends EventTarget{
   pending(){return this.inflight.size>0||this.tickTimers.size>0||this.dragging.size>0||this.queuedFinal.size>0;}
   async read(){
     if(this.typed!==false){
-      try{const result=await readLaneEq({call:this.call,projectId:this.projectId,contextTrackId:this.contextTrackId,laneId:this.laneId,instanceId:this.instanceId,pluginIndex:this.pluginIndex});this.typed=true;return result;}
-      catch(error){if(this.typed===true||!unsupported(error))throw error;this.typed=false;}
+      try{const result=await readLaneEq({call:this.call,projectId:this.projectId,contextTrackId:this.contextTrackId,laneId:this.laneId,busId:this.busId,instanceId:this.instanceId,pluginIndex:this.pluginIndex});this.typed=true;return result;}
+      catch(error){if(this.typed===true||this.busId||!unsupported(error))throw error;this.typed=false;}
     }
     return readNativeEq({call:this.call,projectId:this.projectId,contextTrackId:this.contextTrackId,laneId:this.laneId,pluginIndex:this.pluginIndex,instanceId:this.instanceId,cachedState:typeof this.cachedState==='function'?this.cachedState():this.cachedState});
   }
@@ -184,7 +185,7 @@ export class NativeEqEditor extends EventTarget{
   }
   async write(band,values,{persist}){
     if(this.typed){
-      return unpack(await this.call('setLaneEqBand',{project_id:this.projectId,lane_id:this.laneId,...this.contextTrackId?{track_id:this.contextTrackId}:{},band,enabled:values.enabled,frequency_hz:values.frequency,gain_db:values.gain_db,q:values.q,...values.type?{type:values.type}:{},plugin_index:this.pluginIndex,...this.instanceId?{expected_plugin_instance_id:this.instanceId}:{},expected_plugin_type:'native-eq',persist,idempotency_key:uid()}));
+      return unpack(await this.call(this.busId?'setBusEqBand':'setLaneEqBand',{project_id:this.projectId,...this.busId?{bus_id:this.busId}:{lane_id:this.laneId},...this.contextTrackId?{track_id:this.contextTrackId}:{},band,enabled:values.enabled,frequency_hz:values.frequency,gain_db:values.gain_db,q:values.q,...values.type?{type:values.type}:{},plugin_index:this.pluginIndex,...this.instanceId?{expected_plugin_instance_id:this.instanceId}:{},...this.busId?{}:{expected_plugin_type:'native-eq'},persist,idempotency_key:uid()}));
     }
     const args={track_id:this.laneId,...this.contextTrackId?{scope_track_id:this.contextTrackId}:{},band,enabled:values.enabled,frequency:values.frequency,gain_db:values.gain_db,q:values.q,...values.type?{type:values.type}:{}};
     return unpack(this.action?await this.action('set_track_eq_band',args,{refresh:false}):await this.call('execute_pro_action',{project_id:this.projectId,...this.contextTrackId?{track_id:this.contextTrackId}:{},action:'set_track_eq_band',arguments:args,idempotency_key:uid()}));

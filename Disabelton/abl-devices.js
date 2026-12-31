@@ -18,6 +18,7 @@
  *
  * `hooks` come from app.js (every engine-facing action reuses its guarded paths).
  */
+import {clipOnlyEffect} from './native-bus.js';
 import {AblDeviceView} from './abl-dev-view.js';
 import {AblMixer} from './abl-mixer.js';
 import {AblPluginCatalog,openAblDeviceMenu} from './abl-dev-catalog.js';
@@ -31,7 +32,7 @@ export function installAblDevices(hooks={}){
  let catalogInstance=null;
  const catalog=()=>{if(!hooks.readCatalogPage)return null;const scope=String(hooks.catalogScope?.()??'');if(!catalogInstance||catalogInstance.scope!==scope)catalogInstance=new AblPluginCatalog({scope,readPage:page=>hooks.readCatalogPage(page)});return catalogInstance;};
  if(hooks.readCatalogPage){const legacy=hooks.openAddMenu;hooks.openAddMenu=(laneId,event,rect)=>{const source=catalog();if(!source)return legacy?.(laneId,event,rect);
-  return openAblDeviceMenu(document,{anchor:event?.target||null,rect,catalog:source,title:'Add Device',log:(kind,data)=>{try{hooks.log?.(kind,data);}catch{}},entryState:entry=>entry.kind==='instrument'?{disabled:true,title:ABL_INSTRUMENT_PICK_REASON}:{},onPick:entry=>{api.addPlugin(laneId,{id:entry.id,name:entry.name}).catch(error=>{try{hooks.fail?.(error);}catch{}});}});};}
+  return openAblDeviceMenu(document,{anchor:event?.target||null,rect,catalog:source,title:'Add Device',log:(kind,data)=>{try{hooks.log?.(kind,data);}catch{}},entryState:entry=>entry.kind==='instrument'?{disabled:true,title:ABL_INSTRUMENT_PICK_REASON}:clipOnlyEffect(entry.id)&&devices.chainOf(laneId)?.laneKind==='bus'?{disabled:true,title:`${entry.name} works on clips: add it to a track.`}:{},onPick:entry=>{api.addPlugin(laneId,{id:entry.id,name:entry.name}).catch(error=>{try{hooks.fail?.(error);}catch{}});}});};}
  // Presets (abl-dev-presets.js): the Studio API client and the global history come from abl-engine-tools.js
  // (installed by app.js) unless app.js passes them directly.
  hooks.studioClient??=()=>window.ablEngineTools?.studioClient?.()??null;

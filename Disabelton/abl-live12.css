@@ -198,6 +198,9 @@ footer.status-bar.abl-status-bar{background:#818181!important;border-top:2px sol
 #playlist #track-lanes>.abl-return-row,#playlist #track-lanes>.abl-main-row{position:relative;height:20px;border-top:1px solid #6e6e6e!important;background:#a5a5a5!important}
 #playlist #track-lanes>.track-lane+.abl-return-row,#playlist #track-lanes>.track-lane+.abl-main-row{border-top:2px solid #6e6e6e!important}
 #playlist #track-lanes>.abl-return-row>.abl-main-row-label,#playlist #track-lanes>.abl-main-row>.abl-main-row-label{position:sticky;left:calc(var(--abl-arr-viewport-w,100%) - var(--playlist-gutter));z-index:11;width:var(--playlist-gutter);height:100%;box-sizing:border-box;display:flex;align-items:stretch;gap:0;padding:0 4px 0 0!important;border-left:2px solid #6e6e6e!important;background:#bcbcbc!important;color:#121212!important;font:600 12px var(--abl-font)!important}
+/* The Return or Main whose devices are shown is highlighted like a selected track, and no track is then. */
+#playlist #track-lanes>.abl-return-row>.abl-main-row-label.abl-selected,#playlist #track-lanes>.abl-main-row>.abl-main-row-label.abl-selected{background:#dedede!important}
+#playlist #track-lanes.abl-bus-selected .track-label.abl-track-header{background:#bcbcbc!important}
 #playlist .abl-bus-name{flex:1 1 auto;min-width:0;display:flex;align-items:center;padding:0 6px 0 22px;background:var(--abl-track-color,#4ba1e8);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;position:relative}
 #playlist .abl-bus-name::before{content:"";position:absolute;left:6px;top:50%;width:9px;height:9px;margin-top:-6px;border:1.3px solid #121212;border-radius:50%}
 #playlist .abl-main-row .abl-bus-name{background:var(--abl-l12-main)}
