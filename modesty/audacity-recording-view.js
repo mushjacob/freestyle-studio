@@ -34,15 +34,17 @@ export function levelColumns(levels,{rate=LEVEL_HZ,fromSec=0,toSec,pixelsPerSeco
  return columns;
 }
 
+/** So long a press of Record waits for the last take. A microphone that opens much later would surprise. */
+export const NEXT_TAKE_MS=15000;
 export class AudacityRecordingView{
- constructor(workspace,{createTrack=null,onError=()=>{},onTakeFailed=null,microphoneReady=null,now=()=>performance.now(),raf=callback=>requestAnimationFrame(callback),cancelRaf=id=>cancelAnimationFrame(id)}={}){
-  Object.assign(this,{w:workspace,createTrack,onError,onTakeFailed,microphoneReady,now,raf,cancelRaf});this.take=null;this.timings={};this.listeners=[];
+ constructor(workspace,{createTrack=null,onError=()=>{},onTakeFailed=null,microphoneReady=null,now=()=>performance.now(),raf=callback=>requestAnimationFrame(callback),cancelRaf=id=>cancelAnimationFrame(id),later=(fn,ms)=>setTimeout(fn,ms)}={}){
+  Object.assign(this,{later,w:workspace,createTrack,onError,onTakeFailed,microphoneReady,now,raf,cancelRaf});this.take=null;this.timings={};this.listeners=[];
   /** Takes that are being saved while the next one is already wanted: they stay drawn until their clips are there. */
-  this.earlier=new Set();/** Record was pressed while a take was being saved: the next one starts as soon as it can. */this.next=null;
+  this.earlier=new Set();/** Record was pressed while a take was being saved: the next one starts as soon as it can. */this.next=null;/** Goes up with every Stop: a press from before it starts nothing any more. */this.stops=0;
  }
  get engine(){return this.w.engine;}
  get recorder(){return this.engine.recorder;}
- get active(){return !!this.take&&this.take.phase!=='saving';}
+ get active(){return !!this.next||!!this.take&&this.take.phase!=='saving';}
  attach(){
   const recorder=this.recorder;if(!recorder?.addEventListener||this.attached===recorder)return this;this.detach();this.attached=recorder;
   const on=(type,fn)=>{recorder.addEventListener(type,fn);this.listeners.push(()=>recorder.removeEventListener(type,fn));};
@@ -57,7 +59,7 @@ export class AudacityRecordingView{
  mark(){const button=this.button(),phase=this.next?'arming':this.take?.phase;if(button){button.classList.toggle('active',phase==='arming'||phase==='recording');button.classList.toggle('au-record-arming',phase==='arming');button.setAttribute('aria-pressed',String(phase==='arming'||phase==='recording'));}}
  /** Record button / R / ⇧R. `end`: Stop, which ends a take and never begins one. */
  async toggle({newTrack=false,end=false}={}){
-  const take=this.take;
+  const take=this.take;if(end)this.stops++;const {stops}=this;
   if(this.next){this.next=null;this.mark();this.status('Recording cancelled.');return null;}
   if(take?.phase==='recording')return this.stop();
   if(take?.phase==='arming')return this.cancel();
@@ -66,10 +68,12 @@ export class AudacityRecordingView{
   const ready=take?.saved?null:this.engine.recordingReady?.();
   if(ready||take?.phase==='saving'&&!take.saved){
    const next=this.next={},{projectId}=this.engine;this.mark();this.status('Recording starts as soon as the last take is saved…');
-   await(ready??take.ended);if(this.next!==next)return null;this.next=null;this.mark();if(this.engine.projectId!==projectId)return null;
+   let timer;const saved=await Promise.race([Promise.resolve(ready??take.ended).then(()=>true),new Promise(resolve=>{timer=this.later(()=>resolve(false),NEXT_TAKE_MS);})]);clearTimeout(timer);
+   if(this.next!==next)return null;this.next=null;this.mark();if(this.engine.projectId!==projectId||take?.failed)return null;
+   if(!saved){this.onError(new Error('The last take is still being saved. Press Record again in a moment.'));return null;}
   }
   if(this.take?.phase==='saving'){this.earlier.add(this.take);this.leave();}
-  if(this.microphoneReady&&!await this.microphoneReady(()=>this.toggle({newTrack})))return null;if(this.take||this.next)return null;
+  if(this.microphoneReady&&!await this.microphoneReady(()=>this.toggle({newTrack})))return null;if(this.take||this.next||this.stops!==stops)return null;
   return this.start({newTrack});
  }
  /** Whether Stop has something to end here. */
@@ -116,7 +120,7 @@ export class AudacityRecordingView{
   take.duration=(this.now()-take.startedAt)/1000;take.phase='saving';this.stopLoop();this.mark();this.meter(0);this.paint();this.status('Saving the recorded take in Freestyle…');
   const stopped=this.now();
   try{
-   const stopping=engine.stopRecording();take.ended=Promise.resolve(stopping).then(()=>{},()=>{});const result=await stopping;this.timings.placedMs=Math.round(this.now()-stopped);
+   const stopping=engine.stopRecording();take.ended=Promise.resolve(stopping).then(()=>{},()=>{take.failed=true;/* its audio is offered first */if(this.next){this.next=null;this.mark();}});const result=await stopping;this.timings.placedMs=Math.round(this.now()-stopped);
    // Placed: the clip is on its track and already plays; Freestyle finishes scanning and storing it in the background.
    const confirming=!!result?.placed&&!result?.persisted&&typeof result?.confirmed?.then==='function';
    this.status(result?.placementPending?'Take uploaded to Freestyle; its timeline placement is waiting for engine sync.':confirming?'Take is on the track. Freestyle is finishing the save…':'Recording saved.');

@@ -27,6 +27,7 @@ import {openPluginEditorWindow,editorTargetFromPlugin,abortableStudioCall} from 
 import {openCloudPanel,openProjectPicker,getCloudStatus,setCloudPanelProject} from './cloud-panel.js';
 import {embeddedInFreestyle,openFreestyleMozart,openFreestyleShare,hostCan,importFreestyleYouTube} from './freestyle-host-actions.js';
 import {attachHostLifecycle,hostCapability,hostProjectId,prefetchStudioContract,prepareMediaUrl,studioViewActive} from './freestyle-host-transport.js';
+import {editsSaved} from './audacity-edit-queue.js';
 import {presentationPattern,presentationChannel,presentationChannelId} from './app-presentation.js';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const uid=()=>crypto.randomUUID().slice(0,8), clone=x=>JSON.parse(JSON.stringify(x)), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -206,6 +207,10 @@ audacityUi=new AudacityWorkspace({getProject:()=>project,engine,edit,menu,dialog
 // Recording: take clip on the record track, grows while recording, settles into Freestyle's saved clip.
 /** The microphone question and the list of inputs, in this view's menu rows. */
 const microphoneRows=(event,items)=>menu(event,items.map(item=>Array.isArray(item)?item:[item.label,'',()=>{},item.disabled===true]));
+engine.beforeLeaving=()=>{
+ const waits=editsSaved(audacityUi);if(!waits)return null;engine.onStatus('Saving the last edits before the other project is opened…');
+ return waits.then(left=>{if(left)fail(new Error(`Freestyle did not answer in time: ${left===1?'the last edit was':`the last ${left} edits were`} not saved in the project you left.`));});
+};
 audacityUi.microphone={label:()=>engine.micChoice?.label||'',open:button=>microphoneMenu(engine.micChoice,{menu:microphoneRows,button})};
 audacityUi.recordingView=new AudacityRecordingView(audacityUi,{onError:fail,microphoneReady:start=>microphoneReady(engine.micChoice,{menu:microphoneRows,button:$('#au-record')||$('#record'),start:()=>start().catch(fail)}),
  createTrack:async()=>{const {laneId}=await createCloudAudioTrack(engine,{name:'Audio '+(audacityUi.tracks.length+1)});return {laneId};},
@@ -236,7 +241,7 @@ function suspendView(){
  // Another Studio view is active: go silent and pause clock/poll/render loops (the peer stays up). Playback stops
  // too, unless the host keeps the transport rolling across views (continuousTransport); a take always ends here.
  hostRefresh.stop();firstTrack.pause();
- if(recording)toggleRecord().catch(fail);
+ if(recording)toggleRecord().catch(fail);audacityUi?.recordingView?.toggle({end:true}).catch(fail);
  const keepRolling=hostCapability('continuousTransport');
  const halt=engine.ready&&!keepRolling&&(engine.playing||engine.previewing||engine.playAttempt)?engine.pause().catch(()=>{}):Promise.resolve();
  engine.silenceMonitorSink();engine.realtime?.subscribeClock?.(false);if(!keepRolling)syncPlayButton(false);

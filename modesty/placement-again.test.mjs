@@ -16,11 +16,11 @@ test('a clip somebody else moved or removed is left alone; other refusals and ot
  }
 });
 test('the session sends the repeat with the new key, and names it when the answer stays away',async()=>{
- const calls=[];let answer=null;const session=new CloudSession({call:async(name,args)=>{calls.push([name,structuredClone(args)]);if(name==='get_project')return{project:{placements:[row('a')]}};if(calls.filter(([n])=>n===name).length===1)throw moved();if(answer)throw answer;return{ok:true,id:'n'};}});
+ const calls=[];let answer=null;const session=new CloudSession({call:async(name,args)=>{calls.push([name,structuredClone(args)]);if(name==='get_project')return{project:{placements:[]}};if(args.action==='list_pattern_placements')return{ok:true,placements:[row('a')]};if(calls.filter(([n,a])=>n===name&&a.action!=='list_pattern_placements').length===1)throw moved();if(answer)throw answer;return{ok:true,id:'n'};}});
  Object.assign(session,{projectId:'x',trackId:'t',rawProject:{placements:[row('a')]}});await session.action('create_pattern_placement',{placement:row('n')},{refresh:false,idempotencyKey:'first-key'});
- const sent=calls.filter(([n])=>n==='execute_pro_action').map(([,args])=>args);assert.equal(sent.length,2);assert.equal(sent[0].idempotency_key,'first-key');assert.notEqual(sent[1].idempotency_key,'first-key');assert.deepEqual(sent[1].arguments,sent[0].arguments);
+ const writes=()=>calls.filter(([n,args])=>n==='execute_pro_action'&&args.action!=='list_pattern_placements'),sent=writes().map(([,args])=>args);assert.deepEqual(calls.map(([n,args])=>args.action||n),['create_pattern_placement','get_project','list_pattern_placements','create_pattern_placement'],'first the revision, then the clips with all their fields');assert.equal(sent.length,2);assert.equal(sent[0].idempotency_key,'first-key');assert.notEqual(sent[1].idempotency_key,'first-key');assert.deepEqual(sent[1].arguments,sent[0].arguments);
  calls.length=0;answer=Object.assign(new Error('gone'),{status:504});const error=await session.action('create_pattern_placement',{placement:row('n')},{refresh:false,idempotencyKey:'second-key'}).catch(error=>error);
- assert.equal(error.status,504);assert.equal(error.idempotencyKey,calls.filter(([n])=>n==='execute_pro_action')[1][1].idempotency_key);
+ assert.equal(error.status,504);assert.equal(error.idempotencyKey,writes()[1][1].idempotency_key);
 });
 test('a project read in the middle of a write: the list of instrument clips counts, not the number beside it',async()=>{
  const calls=[],complete={sourceBusOverrides:{},busId:'master',name:'P'},session=new CloudSession({call:async(name,args)=>{calls.push(args.action||name);return{ok:true,placements:[row('a',0,complete),row('b',2000,complete)]};}});Object.assign(session,{projectId:'x',trackId:'t'});
@@ -30,17 +30,20 @@ test('a project read in the middle of a write: the list of instrument clips coun
 test('a copy that is undone before the project was read again, and a clip moved twice, are known from what Freestyle confirmed',async()=>{
  for(const answer of [{ok:true,id:'n'},{ok:true,placement:row('n',4000)},{structuredContent:{ok:true,response:{placement:row('n',4000)}}}]){
   const known=new Map(),was=()=>[row('a')];let saved=[row('a'),row('n',4000)];const read=async()=>({placements:saved}),write=async(name,args,result={ok:true})=>{let sent=0;const done=await repeatPlacement(name,args,{was,known,read,sleep:none,send:async()=>{if(!sent++)throw moved();return result;}}).then(()=>true,()=>false);return[done,sent];};
-  assert.deepEqual(await write('create_pattern_placement',{placement:{patternId:'p',laneId:'l',startMs:4000,durationMs:2000}},answer),[true,2]);
+  assert.deepEqual(await write('create_pattern_placement',{placement:(({id,...fields})=>fields)(row('n',4000))},answer),[true,2]);
   assert.deepEqual(await write('update_pattern_placement',{placement_id:'n',placement:{startMs:5000}}),[true,2]);saved=[row('a'),row('n',5000)];
   assert.deepEqual(await write('update_pattern_placement',{placement_id:'n',placement:{startMs:6000}}),[true,2],'moved again');saved=[row('a'),row('n',6000)];
   assert.deepEqual(await write('delete_pattern_placement',{placement_id:'n'}),[true,2]);assert.deepEqual(await write('restore_pattern_placement',{placement_id:'n'}),[true,2]);
   saved=[row('a'),row('n',9000)];assert.deepEqual(await write('delete_pattern_placement',{placement_id:'n'}),[false,1],'somebody else moved it');saved=[row('a')];assert.deepEqual(await write('delete_pattern_placement',{placement_id:'n'}),[false,1],'somebody else removed it');
  }
 });
-test('the saved project lists its clips in a short form: the same clip is known in it, a moved one is not',()=>{
- const short=(id,startMs,durationMs=2000)=>({id,patternId:'p',laneId:'l',name:'P',startMs,durationMs,repeatCount:1});
- for(const name of ['update_pattern_placement','delete_pattern_placement','split_pattern_placement']){
-  assert.equal(holdsNow(name,{placement_id:'a'},[row('a')],[short('a',0)]),true,name);assert.equal(holdsNow(name,{placement_id:'n'},[row('a')],[short('n',4000)],new Map([['n',row('n',4000)]])),true,name+' of a copy');
-  for(const other of [short('a',500),short('a',0,900),{...short('a',0),laneId:'other'}])assert.equal(holdsNow(name,{placement_id:'a'},[row('a')],[other]),false,name);
+test('a repeat never puts an older value back: every field that is sent is compared, a value that is not known is a refusal',async()=>{
+ const sent=row('a',500,{sourceBusOverrides:{},busId:'master',muted:false,name:'P'}),before=row('a',0,{sourceBusOverrides:{},busId:'master',muted:false,name:'P'});
+ assert.equal(holdsNow('update_pattern_placement',{placement_id:'a',placement:sent},[before],[before]),true);
+ for(const other of [{offsetMs:500},{loopDurationMs:1000},{windowMs:900},{sourceBusOverrides:{'plugin:labs':'bus-1'}},{muted:true},{busId:'bus-2'},{name:'Chorus'}]){
+  assert.equal(holdsNow('update_pattern_placement',{placement_id:'a',placement:sent},[before],[{...before,...other}]),false,JSON.stringify(other));
+  let writes=0;await assert.rejects(repeatPlacement('update_pattern_placement',{placement_id:'a',placement:sent},{was:()=>[before],sleep:none,read:async()=>({placements:[{...before,...other}]}),send:async()=>{writes++;throw moved();}}));assert.equal(writes,1);
  }
+ const {offsetMs,...unknown}=before;assert.equal(holdsNow('update_pattern_placement',{placement_id:'a',placement:sent},[unknown],[{...before,offsetMs:500}]),false,'not known here, but set there');assert.equal(holdsNow('delete_pattern_placement',{placement_id:'a'},[unknown],[before]),true,'nothing set there');
+ assert.equal(holdsNow('delete_pattern_placement',{placement_id:'a'},[before],[{...before,name:'Chorus'}]),true,'a new name does not keep a clip from being deleted');
 });

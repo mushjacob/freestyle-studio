@@ -19,6 +19,13 @@ export class EditQueue{
   return run;
  }
 }
+/** Before another project is opened: null when nothing waits, else a promise. An edit belongs to the project it was made in, so the ones that
+ * wait are saved first. Resolves to how many are left when it takes longer than `limitMs`. */
+export const LEAVE_MS=30000;
+export function editsSaved(w,limitMs=LEAVE_MS){
+ const queue=w.editQueue;if(!queue?.busy)return null;
+ return new Promise(resolve=>{let off=()=>{};const timer=setTimeout(()=>{off();resolve(queue.depth);},limitMs);off=queue.onChange(depth=>{if(!depth){clearTimeout(timer);off();resolve(0);}});});
+}
 export const editQueue=w=>w.editQueue??=new EditQueue();
 /** True while an owned write is in flight or queued (not a gesture). */
 export const writesInFlight=w=>!!(w.busy||w.engine?.applying||w.engine?.inFlight||w.engine?.pending||w.editQueue?.busy);

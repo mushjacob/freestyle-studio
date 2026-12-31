@@ -52,9 +52,14 @@ export class CloudEngine{
   if(this.project!==project)this.accept(project);return project;
  }
  load(projectId,trackId){return this.transitionProject(()=>this.performLoad(projectId,trackId));}
+ /** `beforeLeaving()`: the view's own edits that are still to be saved, null when there are none. Until they are, nothing changes for them. */
  transitionProject(load){
   this.cancelInitialMonitorWarmup();
   this.cancelPendingPlay('The cloud project is changing.','transport_scope_changed');
+  const turn=this.leaving={},waits=this.ready?this.beforeLeaving?.():null;if(!waits)return this.beginTransition(load);
+  return waits.then(()=>this.leaving===turn?this.beginTransition(load):null);
+ }
+ beginTransition(load){
   const version=(this.loadVersion||0)+1;this.loadVersion=version;
   this.loadQueue=(this.loadQueue||Promise.resolve()).catch(()=>{}).then(async()=>{
    if(version!==this.loadVersion)return null;this.loading=true;

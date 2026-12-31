@@ -1246,7 +1246,7 @@ export async function openMixerTools(options){
   /** The plugin as it is now: the one clicked may have moved or changed since. */
   const now=plugin=>controller.plugins.find(row=>identity(row)&&identity(row)===identity(plugin))||plugin;
   const place=(plugin,by)=>{const row=now(plugin),next=controller.plugins[controller.plugins.indexOf(row)+by];return next?controller.move(row,next.index):undefined;};
-  const run=(task,{anywhere=false}={})=>{const target=targetKey(),free=!waiting++;status('Sending to Freestyle…');unsaved++;return line=(free?step(task):line.then(()=>anywhere||target===targetKey()?step(task):void waiting--)).finally(()=>{unsaved--;});};
+  const run=(task,{anywhere=false}={})=>{const target=targetKey(),free=!waiting++;status('Sending to Freestyle…');unsaved++;return line=(free?step(task):line.then(()=>/* the window went to another insert meanwhile: it is drawn again, the button that was clicked is gone with it */step(anywhere||target===targetKey()?task:()=>{}))).finally(()=>{unsaved--;});};
   const step=async task=>{
     let failed=null;try{await task();}catch(error){failed=error;}waiting--;if(!dialog.isConnected)return;
     let drawn=null;again=waiting>0||held;if(!again)try{drawn=await render();}catch(error){failed??=error;}

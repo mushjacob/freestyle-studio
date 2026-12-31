@@ -2,13 +2,13 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {AudacityRecordingView,planRecordTarget} from './audacity-recording-view.js';
 const tick=()=>new Promise(done=>setTimeout(done,0));
-function setup(){
+function setup({limits=[],errors=[]}={}){
  let clock=0,free=null;const starts=[],stops=[],tracks=[{index:0,laneId:'l',clips:[],channel:{type:'audio'}}];
  const engine={ready:true,projectId:'p',playing:false,recorder:new EventTarget(),startRecording:async options=>{starts.push(options);return{laneId:'l'};},
   // Freestyle has the take when `has` is called, its clip is in the project when `lands` is.
-  stopRecording(){let has,lands;const saving=new Promise(done=>{has=done;}),landed=new Promise(done=>{lands=done;});free=saving;stops.push({has:sec=>{engine.lastTake={laneId:'l',startSec:starts.at(-1).startSec,durationSec:sec};free=null;has();},lands});return(async()=>{await saving;await landed;return{clipId:null};})();},
+  stopRecording(){let has,lands;const saving=new Promise(done=>{has=done;}),landed=new Promise(done=>{lands=done;});let fails;const failing=new Promise((_,no)=>{fails=no;});free=saving;stops.push({has:sec=>{engine.lastTake={laneId:'l',startSec:starts.at(-1).startSec,durationSec:sec};free=null;has();},lands,fails:()=>{free=null;fails(new Error('Not saved.'));has();}});return(async()=>{await Promise.race([saving,failing]);await landed;return{clipId:null};})();},
   recordingReady:()=>free};
- const view=new AudacityRecordingView({engine,tracks,selectedTracks:new Set([0]),seconds:value=>value,root:null},{now:()=>clock,raf:()=>1,cancelRaf(){}});
+ const view=new AudacityRecordingView({engine,tracks,selectedTracks:new Set([0]),seconds:value=>value,root:null},{now:()=>clock,raf:()=>1,cancelRaf(){},later:fn=>{limits.push(fn);return 0;},onError:error=>errors.push(error.message)});
  return{view,engine,tracks,starts,stops,later:ms=>{clock+=ms;}};
 }
 test('Record right after Stop: the next take starts as soon as Freestyle has the last one, behind it',async()=>{
@@ -27,4 +27,12 @@ test('Stop never begins a take',async()=>{
 test('a take begins behind one whose clip is not in the project yet, on the same track only',()=>{
  const tracks=[{index:0,laneId:'l',clips:[{start:0,length:1}]}],plan=landing=>planRecordTarget({tracks,selectedTracks:new Set([0]),landing}).startSec;
  assert.equal(plan([]),1);assert.equal(plan([{laneId:'l',endSec:2.5}]),2.5);assert.equal(plan([{laneId:'x',endSec:9}]),1);
+});
+test('a take that waits is given up when the view is left, when the last take fails, and after a while',async()=>{
+ const left=setup();await left.view.toggle();left.view.stop();const hidden=left.view.toggle();await tick();await left.view.toggle({end:true});left.stops[0].has(1);assert.equal(await hidden,null);assert.equal(left.starts.length,1,'the microphone stays off in a hidden view');
+ const bad=setup();await bad.view.toggle();const failed=bad.view.stop().catch(error=>error.message),wait=bad.view.toggle();await tick();bad.stops[0].fails();assert.equal(await failed,'Not saved.');assert.equal(await wait,null);assert.equal(bad.starts.length,1);assert.equal(bad.view.next,null);
+ const limits=[],errors=[],slow=setup({limits,errors});await slow.view.toggle();slow.view.stop();const late=slow.view.toggle();await tick();limits.at(-1)();assert.equal(await late,null);assert.match(errors[0],/still being saved/);slow.stops[0].has(1);await tick();assert.equal(slow.starts.length,1);
+});
+test('Stop while the browser is still asked about its microphones starts nothing',async()=>{
+ const t=setup();let answer;t.view.microphoneReady=()=>new Promise(done=>{answer=done;});const press=t.view.toggle();await tick();await t.view.toggle({end:true});answer(true);assert.equal(await press,null);assert.equal(t.starts.length,0);
 });

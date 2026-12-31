@@ -18,6 +18,7 @@ test('the plugin tools window stays usable while it saves',async()=>{
 test('a refused action does not stop the next one; another insert takes no click meant for the last one',async()=>{
  const q=queue([]),done=[];await Promise.all([q.run(async()=>{throw new Error('Refused.');}),q.run(()=>{done.push('next');})]);assert.deepEqual(done,['next']);assert.ok(q.shown.some(([text,bad])=>text==='Refused.'&&bad));
  await Promise.all([q.run(async()=>{await slot(5);q.controller.target={kind:'lane',id:'b'};},{anywhere:true}),q.run(()=>{done.push('wrong insert');})]);assert.deepEqual(done,['next']);
+ assert.equal(q.drawn.length,2,'drawn for the other insert, so that the clicked button does not stay turned over');assert.equal(q.shown.at(-1)[0],'Cloud mixer updated');
  await q.run(()=>{done.push('b');});assert.deepEqual(done,['next','b']);
 });
 test('a slider in the hand is not drawn away',async()=>{

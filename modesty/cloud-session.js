@@ -511,7 +511,9 @@ export class CloudSession extends EventTarget {
     }catch(error){record.recoveryError=error.message;throw error;}finally{delete record.verifying;}})();record.verifying=task;return task;
   }
   /** A write about an instrument clip is sent again when only something else had changed (placement-again.js). */
-  placementWrite(name,args,send){const projectId=this.projectId;return repeatPlacement(name,args,{was:()=>this.rawProject?.placements,known:this.writtenPlacements??=new Map(),send,read:async()=>{const data=body(unpack(await this.call('get_project',{project_id:projectId})));return data?.project??data;}});}
+  placementWrite(name,args,send){const projectId=this.projectId;return repeatPlacement(name,args,{was:()=>this.rawState?.patternPlacements?.placements??this.rawProject?.placements,known:this.writtenPlacements??=new Map(),send,read:async()=>{
+    // The project gives the new revision, but lists its clips without their loop, offset, window and buses: the list has everything.
+    await this.call('get_project',{project_id:projectId});return body(await this.call('execute_pro_action',{project_id:projectId,track_id:this.trackId,action:'list_pattern_placements',arguments:{}}));}});}
   action(name,args={},options={}) {
     try{assertCompleteCanonicalData(args,'cloud action payload');if(['preview_pattern','update_pattern','create_pattern'].includes(name)&&args.pattern)assertCompletePattern(args.pattern.pattern?args.pattern:{pattern:args.pattern});}catch(error){return Promise.reject(error);}
     const task=async()=>{
