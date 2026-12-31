@@ -17,8 +17,9 @@ export function flRecordPress({popup,playing,waiting,go=false,force=false}){
  return waiting?'disarm':'arm';
 }
 export class FlRecord{
- constructor({storage=globalThis.localStorage,dialog,listInputs=async()=>[],setInput=()=>{},onChange=()=>{}}={}){
-  Object.assign(this,{storage,dialog,listInputs,setInput,onChange});this.waiting=false;this.armed=null;this.projectId=null;this.inputs=[];this.deviceId='';
+ constructor({storage=globalThis.localStorage,dialog,listInputs=async()=>[],setInput=()=>{},choice=null,onChange=()=>{}}={}){
+  Object.assign(this,{storage,dialog,listInputs,setInput,onChange});this.waiting=false;this.armed=null;this.projectId=null;this.inputs=[];this.deviceId=choice?.deviceId||'';this.choice=choice;
+  choice?.addEventListener('change',()=>{this.deviceId=choice.deviceId;if(choice.known.length)this.inputs=choice.known;this.onChange();});
  }
  get popup(){try{return this.storage?.getItem(POPUP_KEY)!=='1';}catch{return true;}}
  set popup(on){try{this.storage?.setItem(POPUP_KEY,on?'0':'1');}catch{}}
@@ -27,13 +28,13 @@ export class FlRecord{
  arm(laneId){this.armed=laneId||null;this.onChange();}
  toggleArm(laneId){this.arm(this.armed===laneId?null:laneId);return this.armed===laneId;}
  wait(on){if(this.waiting===!!on)return;this.waiting=!!on;this.onChange();}
- async refreshInputs(){const inputs=await this.listInputs().catch(()=>[]);this.inputs=inputs.filter(item=>item.deviceId&&item.deviceId!=='default');if(this.deviceId&&!this.inputs.some(item=>item.deviceId===this.deviceId))this.choose('');return this.inputs;}
- choose(deviceId){this.deviceId=deviceId||'';this.setInput({deviceId:this.deviceId});}
- inputName(laneId){if(this.armed!==laneId)return'(none)';return this.inputs.find(item=>item.deviceId===this.deviceId)?.label||'Default microphone';}
+ async refreshInputs(){if(this.choice)return this.inputs=await this.choice.inputs({permission:false});const inputs=await this.listInputs().catch(()=>[]);this.inputs=inputs.filter(item=>item.deviceId&&item.deviceId!=='default');if(this.deviceId&&!this.inputs.some(item=>item.deviceId===this.deviceId))this.choose('');return this.inputs;}
+ choose(deviceId){if(this.choice&&deviceId){this.choice.choose(this.inputs.find(item=>item.deviceId===deviceId)||{deviceId});return;}this.deviceId=deviceId||'';this.setInput({deviceId:this.deviceId});}
+ inputName(laneId){if(this.armed!==laneId)return'(none)';return this.inputs.find(item=>item.deviceId===this.deviceId)?.label||this.choice?.label||'Default microphone';}
  /** FL's input picker: choosing an input arms the track, (none) disarms it. */
  inputItems(laneId){
   const armed=this.armed===laneId,pick=deviceId=>()=>{this.choose(deviceId);this.arm(laneId);};
-  return[['(none)',armed?'':'●',()=>this.arm(null)],null,['Default microphone',armed&&!this.deviceId?'●':'',pick('')],...this.inputs.map(item=>[item.label||'Microphone',armed&&item.deviceId===this.deviceId?'●':'',pick(item.deviceId)])];
+  return[['(none)',armed?'':'●',()=>this.arm(null)],null,...this.choice&&this.inputs.length?[]:[['Default microphone',armed&&!this.deviceId?'●':'',pick('')]],...this.inputs.map(item=>[item.label||'Microphone',armed&&item.deviceId===this.deviceId?'●':'',pick(item.deviceId)])];
  }
  /** Resolves with the chosen filter, or null when closed. */
  ask(){

@@ -33,8 +33,8 @@ export function levelColumns(levels,{rate=LEVEL_HZ,fromSec=0,toSec,pixelsPerSeco
 }
 
 export class AudacityRecordingView{
- constructor(workspace,{createTrack=null,onError=()=>{},onTakeFailed=null,now=()=>performance.now(),raf=callback=>requestAnimationFrame(callback),cancelRaf=id=>cancelAnimationFrame(id)}={}){
-  Object.assign(this,{w:workspace,createTrack,onError,onTakeFailed,now,raf,cancelRaf});this.take=null;this.timings={};this.listeners=[];
+ constructor(workspace,{createTrack=null,onError=()=>{},onTakeFailed=null,microphoneReady=null,now=()=>performance.now(),raf=callback=>requestAnimationFrame(callback),cancelRaf=id=>cancelAnimationFrame(id)}={}){
+  Object.assign(this,{w:workspace,createTrack,onError,onTakeFailed,microphoneReady,now,raf,cancelRaf});this.take=null;this.timings={};this.listeners=[];
  }
  get engine(){return this.w.engine;}
  get recorder(){return this.engine.recorder;}
@@ -59,6 +59,7 @@ export class AudacityRecordingView{
   // Saved and only waiting for its waveform to show: the next take can start.
   if(take?.saved)this.clear();
   else if(take?.phase==='saving')return this.status('The previous take is still being saved in Freestyle.');
+  if(this.microphoneReady&&!await this.microphoneReady(()=>this.toggle({newTrack})))return null;if(this.take)return null;
   return this.start({newTrack});
  }
  async start({newTrack=false}={}){

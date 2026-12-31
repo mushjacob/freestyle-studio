@@ -60,7 +60,7 @@ export class PatternPreviewArm{
  /** Current request (same fields as preview_pattern) and its arm signature, or null. */
  describe({patternLoop=true,preview={}}={}){
   let request=null;try{request=this.engine.patternPreviewRequest({patternLoop,preview});}catch{return null;}
-  if(!request||!(request.dto?.pattern?.events||[]).length)return null;
+  if(!request||!(request.dto?.pattern?.events||[]).length&&!this.engine.previewBars)return null;
   const {pattern,bpm,bars,ppq,length_ticks,repeat_count}=request.body;
   const signature=armedPatternSignature(JSON.stringify({project:this.engine.projectId,pattern:request.chosen.id,bpm,bars,ppq,length_ticks,repeat_count,content:pattern}),this.sessionEpoch());
   return {request,signature,body:request.body};

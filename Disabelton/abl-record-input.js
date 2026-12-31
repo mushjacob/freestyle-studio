@@ -12,7 +12,7 @@ export async function listAudioInputs(mediaDevices=globalThis.navigator?.mediaDe
  if(!mediaDevices?.enumerateDevices)return[];let devices=[];try{devices=await mediaDevices.enumerateDevices();}catch{return[];}
  return devices.filter(device=>device.kind==='audioinput').map((device,index)=>({deviceId:device.deviceId,label:device.label||(device.deviceId==='default'?'Default input':`Input ${index+1}`)}));
 }
-export function installAblRecordInput({document:doc=globalThis.document,window:win=globalThis.window,recorder,mediaDevices=win?.navigator?.mediaDevices}={}){
+export function installAblRecordInput({document:doc=globalThis.document,window:win=globalThis.window,recorder,choice=null,mediaDevices=win?.navigator?.mediaDevices}={}){
  const state={inputs:[],deviceId:recorder?.input?.deviceId||'',mode:recorder?.input?.mode||'voice',monitor:recorder?.input?.monitor||'auto'};
  const hosts=new Set();
  const markup=()=>`<label class="abl-ri-f"><span>Audio From</span><select data-ri="device" aria-label="Audio From">${[{deviceId:'',label:'Default input'},...state.inputs.filter(item=>item.deviceId&&item.deviceId!=='default')].map(item=>`<option value="${esc(item.deviceId)}"${item.deviceId===state.deviceId?' selected':''}>${esc(item.label)}</option>`).join('')}</select></label>
@@ -20,7 +20,7 @@ export function installAblRecordInput({document:doc=globalThis.document,window:w
 <div class="abl-ri-monitor" role="radiogroup" aria-label="Monitor">${Object.entries(ABL_MONITOR_LABELS).map(([key,label])=>`<button type="button" data-ri-monitor="${key}" aria-pressed="${state.monitor===key}" class="${state.monitor===key?'lit':''}" title="Monitor ${label}: ${key==='in'?'always hear the input through Freestyle':key==='auto'?'hear the input while recording':'never hear the input'}">${label}</button>`).join('')}</div>`;
  const paint=()=>{for(const host of hosts){if(!host.isConnected){hosts.delete(host);continue;}host.innerHTML=markup();}};
  const apply=()=>{recorder?.setInput?.({deviceId:state.deviceId,mode:state.mode,monitor:state.monitor});paint();};
- const bind=host=>{host.classList.add('abl-record-input');host.addEventListener('change',event=>{const which=event.target?.dataset?.ri;if(which==='device')state.deviceId=event.target.value;else if(which==='mode')state.mode=event.target.value;else return;apply();});
+ const bind=host=>{host.classList.add('abl-record-input');host.addEventListener('change',event=>{const which=event.target?.dataset?.ri;if(which==='device'){state.deviceId=event.target.value;const picked=state.inputs.find(item=>item.deviceId===state.deviceId);if(choice&&picked){choice.choose(picked);return;}}else if(which==='mode')state.mode=event.target.value;else return;apply();});
   host.addEventListener('click',event=>{const button=event.target.closest?.('[data-ri-monitor]');if(!button)return;event.preventDefault();state.monitor=button.dataset.riMonitor;apply();});hosts.add(host);host.innerHTML=markup();return host;};
  let popover=null;
  const api={state,
@@ -32,6 +32,7 @@ export function installAblRecordInput({document:doc=globalThis.document,window:w
   close(){if(popover)popover.hidden=true;},
  };
  doc.addEventListener('contextmenu',event=>{const button=event.target?.closest?.('#record');if(!button)return;event.preventDefault();event.stopPropagation();api.open(button);},true);
+ choice?.addEventListener('change',()=>{state.deviceId=choice.deviceId;if(!state.inputs.some(item=>item.deviceId===state.deviceId))state.inputs=[...choice.known];apply();});
  mediaDevices?.addEventListener?.('devicechange',()=>api.refresh());
  apply();if(win)win.ablRecordInput=api;return api;
 }

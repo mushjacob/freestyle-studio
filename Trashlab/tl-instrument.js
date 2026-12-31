@@ -77,9 +77,11 @@ ${['chords','arp'].map(id=>`<section class="tl-in-fx" data-fx="${id}" aria-label
  const writing=event=>!!event.target?.closest?.('input,select,textarea,[contenteditable=true],dialog')||!!doc.querySelector('dialog[open]')||!!doc.querySelector('#context-menu:not(.hidden)');
  /** True when the key was the panel's (the application then leaves it alone). */
  function keyDown(event){
-  if(!open||!target||!typing||writing(event)||event.isComposing)return false;if(event.key==='Shift'){player.sustain(true);return true;}if(event.ctrlKey||event.metaKey||event.altKey)return false;
+  if(!open||!target||!typing||writing(event)||event.isComposing)return false;if(event.key==='Shift'){if(event.ctrlKey||event.metaKey||event.altKey)return false;player.sustain(true);return true;}
+  // The key-up of Shift went to another window (⇧⌘4 for a screenshot): no pedal without Shift.
+  if(player.pedal&&!event.shiftKey)player.sustain(false);if(event.ctrlKey||event.metaKey||event.altKey)return false;
   const code=typingCode(event);if(code==='KeyZ'||code==='KeyX'){if(!event.repeat)setOctave(settings.octave+(code==='KeyZ'?-1:1));return true;}
-  if(!Object.hasOwn(KEY_STEPS,code??''))return false;const pitch=typedPitch(code,{octave:settings.octave,smart:smart()});if(pitch!==null&&!event.repeat)player.press(code,pitch);return true;
+  if(!Object.hasOwn(KEY_STEPS,code??''))return false;const pitch=typedPitch(code,{octave:settings.octave,smart:smart()});if(pitch!==null&&!event.repeat){player.release(code);/* still held: its key-up went to another window */player.press(code,pitch);}return true;
  }
  function keyUp(event){if(event.key==='Shift'){if(!player.pedal)return false;player.sustain(false);return true;}return player.release(typingCode(event));}
 

@@ -7,6 +7,7 @@ import {askBeforeLeaving,createSaving} from './leave-guard.js';
 import {writesRepeating} from './repeat-writes.js';
 import {rebaseQueuedEdits} from './cloud-edit-rebase.js';
 import {installHostRecording} from './host-recording.js';
+import {microphoneReady,microphoneMenu} from './mic-choice.js';
 import {createSlowTakes,undoneTakeNotice} from './slow-takes.js';
 import {RecordingTakeHistory} from './recording-take-history.js';
 import {keepClicks} from './keep-clicks.js';
@@ -190,7 +191,7 @@ import {installLiveDaw} from './live-daw.js';
 import {installLiveMixer} from './abl-native-room.js';
 import {installLiveSet} from './abl-live-set.js';
 import {ablLayout} from './abl-layout.js';
-const engine=new CloudEngine();installHostRecording(engine,{host:ablWaveformHost(),mode:'live-ingest',request:options=>({laneId:laneToSend(options.laneId)||undefined,startSec:options.startSec??undefined,countInBeats:options.countInBeats}),onHostEnded:()=>toggleRecord().catch(fail)});
+const engine=new CloudEngine();installHostRecording(engine,{host:ablWaveformHost(),mode:'live-ingest',request:options=>({laneId:laneToSend(options.laneId)||undefined,startSec:options.startSec??undefined,countInBeats:options.countInBeats??0}),onHostEnded:()=>toggleRecord().catch(fail)});
 let liveDaw=null,liveSet=null;
 // Automation envelopes live inside clips ; the Playlist shows them as FL automation clips.
 const automationStore=new AutomationStore({call:(name,args,options)=>engine.session.call(name,args,options),studio:{call:(...args)=>restMixer.client.call(...args)},getProjectId:()=>engine.ready?project?.cloud?.projectId||project?.id||null:null});
@@ -3925,6 +3926,7 @@ async function toggleRecord({transportStop=false}={}){
   // A Set without any audio track has nothing to arm: Freestyle adds the track and records into it.
   const audioLanes=(engine.session.rawProject?.lanes||project.cloud?.rawProject?.lanes||[]).some(lane=>['audio','vocal'].includes(lane.kind));
   if(!engine.recorder.recording&&!engine.recordingContext&&!target.laneId&&audioLanes){clientLog('abl-record-unarmed',{playing:!!engine.playing});toast(NO_ARMED_TRACK_MESSAGE);if(!engine.playing&&mode==='song')await togglePlay();return;}
+  if(!engine.recorder.recording&&!transportStop&&!await microphoneReady(engine.micChoice,{menu,button:$('#record'),start:()=>toggleRecord().catch(fail)}))return;
   if(!engine.recorder.recording){engine.recorder.studio=studioRecordingHooks({client:ablStudioClient(),projectId:engine.projectId,countInBeats:()=>target.countInBeats||0,bpm:()=>Number(project.bpm)||null});recordingHistory=engine.hostRecording===true&&engine.session.rawState?.studioApi===true?recordingTakeHistory():null;const starting=engine.startRecording({...target,startSec:recordStartSec()});paintRecordingButton();const result=await starting;recordingHistory?.prepare();paintRecordingButton();toast(result.mode==='capture-upload'?'Recording microphone for upload to Freestyle.':result.mode==='live-ingest'?`Recording into the Freestyle cloud engine${result.countIn?.beats?` (after a ${result.countIn.beats}-beat count-in)`:''}.`:'Recording into the Freestyle cloud engine.');}
   else{const stopping=saving.during(engine.stopRecording());paintRecordingButton();const result=await stopping;toast(result.currentProject===false?'Recording saved in its original Freestyle project.':result.placementPending||result.liveReloadPending?'Take saved in Freestyle. Its live timeline placement is waiting for engine sync.':'Recording saved in Freestyle.');}
  }catch(error){
@@ -4512,6 +4514,9 @@ const typingAudition=new TypingPianoAudition({getChannel:channel,onError:fail,st
  return{ready:engine.noteOn(current,pitch),release(){}};
 }});
 // FL: a hardware MIDI keyboard plays the selected Channel Rack channel.
+/** Somebody is about to play: the connection opens and the engine gets ready before the first key. */
+function warmKeys(){try{if(engine.ready)engine.getInstrumentAudition().warm();}catch{}}
+document.addEventListener('pointerover',event=>{if(event.target.closest?.('#piano-keys,#musical-typing,.tl-in-keys'))warmKeys();});
 midiInput=new WebMidiInput({getChannel:()=>liveDaw?.connected?liveMidiInput:channel(),startVoice:(current,pitch,velocity)=>typingAudition.startVoice(current,pitch,velocity),onError:fail,onChange:state=>paintMidiKeys(state.pitches)});
 /* Web MIDI notes join an armed MIDI take (Clip View ● Rec / arm + ●); they still sound through WebMidiInput. */
 {const noteOn=midiInput.noteOn.bind(midiInput),noteOff=midiInput.noteOff.bind(midiInput),key=(i,c,p)=>`webmidi:${i}:${c}:${p}`;
@@ -4610,7 +4615,7 @@ const musicalTyping=new LogicMusicalTyping({onChange:()=>paintMusicalTyping()});
 const musicalTypingAudition=new TypingPianoAudition({getChannel:channel,onError:fail,startVoice:(current,pitch,velocity)=>typingAudition.startVoice(current,pitch,velocity),pitchFor:event=>musicalTyping.pitchFor(event),velocityFor:()=>musicalTyping.velocityFor(),keyFor:typingCode});
 const musicalTypingOpen=()=>!$('#musical-typing').classList.contains('hidden');
 function paintMusicalTyping(){const body=$('#musical-typing-body');if(body&&musicalTypingOpen())body.innerHTML=musicalTypingMarkup(musicalTyping,new Set(musicalTypingAudition.held.keys()));}
-function toggleMusicalTyping(force){const win=$('#musical-typing'),open=typeof force==='boolean'?force:!musicalTypingOpen();win.classList.toggle('hidden',!open);if(!open)musicalTypingAudition.releaseAll();paintMusicalTyping();return open;}
+function toggleMusicalTyping(force){const win=$('#musical-typing'),open=typeof force==='boolean'?force:!musicalTypingOpen();win.classList.toggle('hidden',!open);if(open)warmKeys();else musicalTypingAudition.releaseAll();paintMusicalTyping();return open;}
 $('#musical-typing-close').onclick=()=>toggleMusicalTyping(false);
 $('#musical-typing-body').addEventListener('pointerdown',e=>{const key=e.target.closest?.('.mt-key');if(!key||e.button!==0)return;e.preventDefault();let voice=null;try{voice=typingAudition.startVoice(channel(),Number(key.dataset.pitch),musicalTyping.velocityFor());}catch(error){fail(error);return;}key.classList.add('down');const release=()=>{key.classList.remove('down');try{voice?.release?.();}catch(error){fail(error);}window.removeEventListener('pointerup',release);window.removeEventListener('pointercancel',release);};window.addEventListener('pointerup',release);window.addEventListener('pointercancel',release);Promise.resolve(voice?.ready).catch(fail);});
 // While Musical Typing is open its keys win over editor shortcuts (Logic); ⌘/⌥/⌃ chords and Space still pass.
@@ -5136,7 +5141,7 @@ const ablClipView=installAblClipView({document,window,
 window.vegetableStudio.clipView=ablClipView;
 /* QA r14 seams (integration tests): the insert marker a take from a stopped transport starts at. */
 Object.assign(window.vegetableStudio,{recordStartSec,setInsertMarkerBeat:beat=>setPlaylistCursor(beat),toggleRecord:options=>toggleRecord(options),automationStatus,clearAutomationReadouts});
-try{window.vegetableStudio.recordInput=installAblRecordInput({document,window,recorder:engine.recorder});}catch(error){console.warn('record input chooser',error);}
+try{window.vegetableStudio.recordInput=installAblRecordInput({document,window,recorder:engine.recorder,choice:engine.micChoice});}catch(error){console.warn('record input chooser',error);}
 /* LABS / instrument patches (abl-dev-presets.js): Pro's instrument_patch_apply over the open mozart-control channel
  * (this tiny raw-send hook: cloud-monitor's sendControl allowlist has no patch type), saved via engine_set_labs_preset. */
 /** The saved preset NAME of lane laneId's plug-in at pluginIndex (getProject lanes[].pluginChain[].preset); null when unknown. */

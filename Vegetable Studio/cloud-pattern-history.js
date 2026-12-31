@@ -8,6 +8,7 @@ import {rebindPlaylistCloneAudioSide} from './playlist-clone.js';
 import {capturePlaylistMove,confirmPlaylistMove,executePlaylistMove,playlistMoveProtected} from './cloud-playlist-move.js';
 import {placementRestoreArguments,validatePlacementRestore,redactPlacementRestoreSecrets} from './cloud-placement-restore.js';
 import {clientLog} from './client-diagnostics.js';
+import {newClipsOf,newPatternOf,patternCreateStep} from './pattern-create-history.js';
 import {withoutObservedModelState,withoutObservedChannel,withoutObservedSavedState} from './cloud-history-observed.js';
 const signedPlacementUndo=new WeakMap();
 // 338 placement batches: each journal entry's signed inverse ops (Undo) and,
@@ -238,7 +239,10 @@ export class CloudPatternHistory{
  hintLabel(label,{kind='placement'}={}){this.labelHint=typeof label==='string'&&label?{label,kind,at:Date.now()}:null;}
  captureEdit(before,next){const plan=this.classifyEdit(before,next),hint=this.labelHint;this.labelHint=null;if(hint&&plan&&plan.kind===hint.kind&&Date.now()-hint.at<30000)plan.label=hint.label;if(plan?.kind==='unsupported'){try{plan.paths=driftPaths(fingerprint(before),fingerprint(next));}catch{}historyLog('history-unsupported-edit',{reason:plan.reason||null,paths:plan.paths||[],clips:[before.clips?.length,next.clips?.length],audioClips:[before.audioClips?.length,next.audioClips?.length]});}return plan;}
  classifyEdit(before,next){
-  const scope=this.context(),base=fingerprint(before),after=fingerprint(next);if(!same(scope,this.scope))this.observe(before);
+  const scope=this.context(),base=fingerprint(before);if(!same(scope,this.scope))this.observe(before);
+  // A new pattern has no saved form to compare yet: what counts is that nothing else changed.
+  const made=newPatternOf(before,next);if(made&&same(base,fingerprint(made.rest)))return{kind:'pattern_create',scope:clone(scope),localId:made.localId,clips:made.clips};
+  const after=fingerprint(next);
   if(same(base,after))return{kind:'selection',scope};
   // FL Rename track: one Playlist/Mixer track name and nothing else.
   if(same(base.patterns,after.patterns)&&same(base.savedMetadata,after.savedMetadata)&&same({...base.outside,trackNames:undefined},{...after.outside,trackNames:undefined})){
@@ -246,8 +250,9 @@ export class CloudPatternHistory{
    if(keys.length===1&&String(keys[0]).startsWith('lane:')&&typeof names[1][keys[0]]==='string'&&names[1][keys[0]]){const laneId=String(keys[0]).slice(5),previous=savedLaneName(before,laneId);if(id(laneId)&&previous!==undefined)return{kind:'lane_rename',scope:clone(scope),laneId,before:previous,after:names[1][keys[0]]};}
   }
   const a=base.patterns,b=after.patterns;if(same(a,b)&&same({...base.outside,clips:undefined,audioClips:undefined},{...after.outside,clips:undefined,audioClips:undefined})){const move=capturePlaylistMove(before,next);if(move)return{...move,scope:clone(scope)};const mixed=this.captureMixedDelete(before,next);if(mixed)return{...mixed,scope:clone(scope)};}
-  if(same(a,b)&&same({...base.outside,clips:undefined},{...after.outside,clips:undefined})){const restoreSupported=this.engine.session.supportsPlacementRestore?.()===true,phaseWritable=this.engine.session.supportsPlacementPhase?.(next.clips.length===before.clips.length?'update':'create')===true,placement=capturePlacementHistory(before,next,{allowRestore:restoreSupported,phaseWritable});if(placement)return{...placement,restoreSupported,phaseWritable,scope:clone(scope)};const removed=before.clips.filter(clip=>!next.clips.some(row=>row.id===clip.id));if(removed.length&&before.clips.length===next.clips.length+removed.length){try{for(const clip of removed)placementCreationBody(placementHistorySide(before,clip.cloudId));}catch(error){return{kind:'unsupported',scope:clone(scope),reason:'Undo is unavailable for this placement deletion: '+error.message};}}}
-  if(same(a,b)&&same({...base.outside,audioClips:undefined},{...after.outside,audioClips:undefined})){const audio=captureAudioHistory(before,next)||captureAudioMoveHistory(before,next);if(audio)return{...audio,scope:clone(scope)};return{kind:'unsupported',scope};}if(!same(base.outside,after.outside)||!same(a.map(row=>row.id),b.map(row=>row.id)))return{kind:'unsupported',scope};
+  if(same(a,b)&&same({...base.outside,clips:undefined},{...after.outside,clips:undefined})){const restoreSupported=this.engine.session.supportsPlacementRestore?.()===true,phaseWritable=this.engine.session.supportsPlacementPhase?.(next.clips.length===before.clips.length?'update':'create')===true,placement=capturePlacementHistory(before,next,{allowRestore:restoreSupported,phaseWritable});if(placement)return{...placement,restoreSupported,phaseWritable,scope:clone(scope)};const localIds=newClipsOf(before,next,same);if(localIds)return{kind:'clips_create',scope:clone(scope),localIds};const removed=before.clips.filter(clip=>!next.clips.some(row=>row.id===clip.id));if(removed.length&&before.clips.length===next.clips.length+removed.length){try{for(const clip of removed)placementCreationBody(placementHistorySide(before,clip.cloudId));}catch(error){return{kind:'unsupported',scope:clone(scope),reason:'Undo is unavailable for this placement deletion: '+error.message};}}}
+  if(same(a,b)&&same({...base.outside,audioClips:undefined},{...after.outside,audioClips:undefined})){const audio=captureAudioHistory(before,next)||captureAudioMoveHistory(before,next);if(audio)return{...audio,scope:clone(scope)};return{kind:'unsupported',scope};}
+  if(!same(base.outside,after.outside)||!same(a.map(row=>row.id),b.map(row=>row.id)))return{kind:'unsupported',scope};
   const changed=b.filter((row,index)=>!samePattern(row.serialized,a[index].serialized));if(changed.length!==1||!id(changed[0].id))return{kind:'unsupported',scope};
   const patternId=changed[0].id;return{kind:'pattern',scope:clone(scope),patternId,before:side(before,patternId),wanted:clone(changed[0].serialized)};
  }
@@ -386,6 +391,15 @@ export class CloudPatternHistory{
   if(!same(plan.scope,this.context()))return this.invalidate('The project changed while the edit was being saved.');
   if(plan.kind==='selection'){this.observe(project);return;}
   if(plan.kind==='mixed_delete')return this.recordMixedDelete(plan,project,requests);
+  if(plan.kind==='pattern_create'||plan.kind==='clips_create'){
+   try{
+    const ids=this.engine.session.lastApplyIdMap||{},patternId=ids.patterns?.[plan.localId]??null,pattern=(project.cloud?.rawProject?.patterns||[]).find(row=>row.id===patternId),made=(plan.localIds||[]).map(id=>ids.placements?.[id]),clips=project.clips.filter(clip=>patternId?clip.cloudRaw?.patternId===patternId:made.includes(clip.cloudId));
+    if(plan.localId?!pattern||clips.length!==plan.clips:clips.length!==made.length)throw failure('Freestyle has not confirmed the new pattern and its clips.');const phaseWritable=this.engine.session.supportsPlacementPhase?.('create')===true;
+    const step=patternCreateStep({engine:this.engine,patternId,eventIds:(pattern?.pattern?.events||[]).map(event=>event.id),placements:clips.map(clip=>({id:clip.cloudId,body:placementCreationBody(placementHistorySide(project,clip.cloudId),{phaseWritable})}))});
+    if(this.recordExternalStep({kind:plan.kind,label:plan.label||(patternId?'New pattern':'New pattern clip'),scope:plan.scope,...step})){this.baseline=fingerprint(project);this.notify();return;}
+    throw failure('The new pattern could not be kept for Undo.');
+   }catch(error){this.invalidate(error.message,{force:true,code:'record_unconfirmed:'+plan.kind,paths:[]});this.baseline=fingerprint(project);return;}
+  }
   if(plan.kind==='playlist_move'){
    try{const receipt=this.engine.session.lastPlaylistMove;if(receipt?.status!=='confirmed'||!same(receipt.scope,{projectId:plan.scope.projectId,trackId:plan.scope.trackId,contextVersion:plan.scope.contextVersion})||!same(receipt.plan.members,plan.members)||(receipt.batched===true?requests.length!==1||requests[0].name!=='apply_pattern_placement_batch'||requests[0].studioApi?.operationId!=='applyPatternPlacementBatch':requests.length!==plan.members.length))throw failure('The selected move has no complete retained sequence of confirmed receipts.');const members=confirmPlaylistMove(plan,project);for(let index=0;index<members.length;index++)if(members[index].kind==='audio'){members[index].undoInverse=clone(receipt.steps[index].inverse);members[index].redoInverse=null;}
     if(this.records.some(record=>same(record.scope,plan.scope)&&record.status==='uncertain'))throw failure('Inspect the uncertain history request before retaining newer moves.');
@@ -1023,7 +1037,7 @@ export class CloudPatternHistory{
  holdRender(){if(this.heldRender)return;this.heldRender=this.engine.onProject;this.engine.onProject=()=>{};}
  releaseRender(){if(!this.heldRender)return;this.engine.onProject=this.heldRender;this.heldRender=null;this.showConfirmed();}
  /** UI areas a step's preview can change; the confirmed model still renders everything once the chain settles. */
- previewAreas(entry){return entry?.kind==='pattern'?['playlist','patterns','rack','piano']:entry?.kind==='external_step'?entry.stepKind==='rack_channel'?['playlist','patterns','rack','piano']:['playlist','mixer']:['playlist'];}
+ previewAreas(entry){return entry?.kind==='pattern'?['playlist','patterns','rack','piano']:entry?.kind==='external_step'?['rack_channel','pattern_create'].includes(entry.stepKind)?['playlist','patterns','rack','piano']:['playlist','mixer']:['playlist'];}
  /** Previews repaint only the affected areas when the app offers that (FL: instant); else the full project render. */
  showPreview(project,areas=null){try{const light=this.engine.onProjectPreview;if(areas&&typeof light==='function')light(clone(project),areas);else (this.heldRender||this.engine.onProject)?.(clone(project));}catch{}}
  showConfirmed(){try{if(this.engine.project)(this.heldRender||this.engine.onProject)?.(clone(this.engine.project));}catch{}}

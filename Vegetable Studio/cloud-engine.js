@@ -2,7 +2,7 @@ import {flEntryPattern} from './fl-playlist-rows.js';
 /** UI-facing cloud controller. Every sound and project mutation is handled by Freestyle. */
 import {CloudSession,PREVIEW_ACTIONS,assertCompletePattern,cloudOperationError,hasCanonicalTruncation} from './cloud-session.js';
 import {staleContextTrack} from './context-track.js';
-import {assertPreviewScheduled,previewScheduleStatus,patternPreviewPosition} from './preview-clock.js';
+import {previewScheduleStatus,patternPreviewPosition} from './preview-clock.js';
 import {CloudMonitor} from './cloud-monitor.js';
 import {PlayheadSmoother} from './playhead-smoother.js';
 import {PatternPreviewArm} from './cloud-pattern-arm.js';
@@ -297,7 +297,7 @@ export class CloudEngine{
  }
  // The local model stays editable while a batch is in flight: newer edits
  // coalesce into one pending model that is rebased and sent next.
- update(p,{held=false,waited=false}={}){if(!held&&!waited&&this.held?.take(p))return;if(held&&this.held)p=this.held.own(p);if(this.historyPending||this.patternHistory.busy||this.patternHistory.optimisticPending)throw new Error('Wait for the current pattern history request before editing.');if(!this.ready)return;this.sendRealtimeChanges(this.pending||this.sending||this.localBase||this.snapshot,p);this.pending=clone(p);this.pendingBatch||={};this.held?.sent(this.pending);this.editSeq=(this.editSeq||0)+1;clearTimeout(this.timer);this.timer=null;if(!this.interacting&&!this.inFlight)this.scheduleIdleFlush();}
+ update(p,{held=false,waited=false}={}){p=this.ownTake?.without(p)??p;if(!held&&!waited&&this.held?.take(p))return;if(held&&this.held)p=this.held.own(p);if(this.historyPending||this.patternHistory.busy||this.patternHistory.optimisticPending)throw new Error('Wait for the current pattern history request before editing.');if(!this.ready)return;this.sendRealtimeChanges(this.pending||this.sending||this.localBase||this.snapshot,p);this.pending=clone(p);this.pendingBatch||={};this.held?.sent(this.pending);this.editSeq=(this.editSeq||0)+1;clearTimeout(this.timer);this.timer=null;if(!this.interacting&&!this.inFlight)this.scheduleIdleFlush();}
  /** Resolves true once the edits made so far are saved, false once a save of them was refused (the model is then rolled back). Never forces a flush. */
  whenSaved(seq=this.editSeq||0){if((this.savedSeq||0)>=seq)return Promise.resolve(true);if((this.failedSeq||0)>=seq)return Promise.resolve(false);return new Promise(resolve=>{(this.saveWaiters||=[]).push({seq,resolve});});}
  settleSaveWaiters(){const waiters=this.saveWaiters||[];this.saveWaiters=waiters.filter(waiter=>{const done=(this.savedSeq||0)>=waiter.seq?true:(this.failedSeq||0)>=waiter.seq?false:null;if(done===null)return true;waiter.resolve(done);return false;});}
@@ -539,14 +539,16 @@ export class CloudEngine{
     if(!patternContent)receipt=await this.patternArm.start({patternLoop,preview,cancelled:()=>{try{checkCurrent();return false;}catch{return true;}}});
     // A Stop already covered this request id: Mozart refused it as stale.
     if(receipt?.stopped)throw Object.assign(new Error('Cloud playback was cancelled.'),{name:'AbortError',code:'transport_cancelled'});
-    if(!receipt)receipt=await this.session.action('preview_pattern',{project_id:projectId,pattern:patternContent?structuredClone(patternContent):dto.pattern,bpm:current.bpm,bars:chosen.bars,ppq:dto.ppq||96,length_ticks:dto.lengthTicks||chosen.bars*384,...previewOptions,...this.previewPeer()},{refresh:false});}
+    if(!receipt)receipt=await this.session.action('preview_pattern',{project_id:projectId,pattern:patternContent?structuredClone(patternContent):dto.pattern,bpm:current.bpm,bars:Math.max(chosen.bars,this.previewBars||0),ppq:dto.ppq||96,length_ticks:Math.max(dto.lengthTicks||chosen.bars*384,(this.previewBars||0)*4*(dto.ppq||96)),...previewOptions,...this.previewPeer()},{refresh:false});}
    catch(error){checkCurrent();if(this.monitor.generation!==generation)throw Object.assign(new Error('The cloud audio session changed while its preview was opening.'),{name:'AbortError',code:'transport_scope_changed'});receipt=previewFailureReceipt(error);if(!receipt){await cleanup();throw error;}}
    finally{attempt.previewPending=false;}
    checkCurrent();
    if(this.monitor.generation!==generation)throw Object.assign(new Error('The cloud session changed while its pattern preview was opening.'),{name:'AbortError',code:'transport_scope_changed'});
    this.previewReceipt=receipt;
-   try{assertPreviewScheduled(receipt);}catch(error){await cleanup();throw error;}
-   const status=previewScheduleStatus(receipt);this.previewWarning=status.warning;
+   let status={warning:null};
+   // A note take into an empty pattern: there is nothing to hear yet, but the pattern runs.
+   try{status=previewScheduleStatus(receipt);}catch(error){if(!this.previewBars||error.code!=='pattern_preview_silent'){await cleanup();throw error;}}
+   this.previewWarning=status.warning;
    this.previewPatternId=chosen.id;this.previewContext={generation,epoch:this.session.liveClock?.payload?.session_epoch,bpm:current.bpm};this.previewing=true;this.previewCompletionReported=false;this.previewFinalPosition=null;
    if(status.warning)this.onStatus(status.warning);
    else if(receipt.preview_program_active===true)this.onStatus('Playing the cloud pattern preview.');
@@ -628,7 +630,7 @@ export class CloudEngine{
   const chosen=current.patterns.find(x=>x.id===(this.selectedPattern||current.selectedPattern))||current.patterns.find(x=>x.id===current.selectedPattern);
   if(!chosen?.cloudRaw)return null;
   const dto=assertCompletePattern(chosen),options=patternPreviewOptions({patternLoop,preview});
-  return {chosen,dto,body:{project_id:this.projectId,pattern:dto.pattern,bpm:current.bpm,bars:chosen.bars,ppq:dto.ppq||96,length_ticks:dto.lengthTicks||chosen.bars*384,...options}};
+  return {chosen,dto,body:{project_id:this.projectId,pattern:dto.pattern,bpm:current.bpm,bars:Math.max(chosen.bars,this.previewBars||0),ppq:dto.ppq||96,length_ticks:Math.max(dto.lengthTicks||chosen.bars*384,(this.previewBars||0)*4*(dto.ppq||96)),...options}};
  }
  /** rAF hands over the frame START time. A clock message handled earlier in the
   * same frame is stamped later than that, which clamps the extrapolation to

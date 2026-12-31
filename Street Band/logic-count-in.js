@@ -48,7 +48,8 @@ export class CountInController{
   Object.assign(this,{client,scope,log,storage});this.blockedReason=blocked?RECORDING_API_UNAVAILABLE:null;
   let saved=null;try{saved=storage?.getItem?.('illogic.countIn');}catch{}
   // Legacy '1'/'0' (boolean toggle) maps to 1 bar / off.
-  const bars=Number(saved);this.bars=COUNT_IN_BAR_CHOICES.includes(bars)?bars:0;
+  // Never chosen: one bar, as in Freestyle's own studio.
+  const bars=saved===null||saved===undefined?1:Number(saved);this.bars=COUNT_IN_BAR_CHOICES.includes(bars)?bars:0;
   let last=null;try{last=Number(storage?.getItem?.('illogic.countInBars.last'));}catch{}this.lastBars=COUNT_IN_BAR_CHOICES.includes(last)&&last>0?last:Math.max(1,this.bars);
  }
  get wanted(){return this.bars>0;}

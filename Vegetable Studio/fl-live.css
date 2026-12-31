@@ -81,3 +81,6 @@ dialog.studio-dialog .fl-stretch-panel .fl-stretch-clips-title{margin:4px 0 0;co
 .fl-stretch-clips{margin:0;padding:0;list-style:none;max-height:96px;overflow:hidden auto;scrollbar-width:thin;font-variant-numeric:tabular-nums}
 .fl-stretch-clips li{padding:0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fl-stretch-clips-title[hidden],.fl-stretch-clips[hidden]{display:none}
+
+/* A plugin window that covers a running take (app.js takeInView). */
+dialog.aside-for-take{visibility:hidden}

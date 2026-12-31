@@ -2,6 +2,13 @@
 // host.recording, see "Recording" in HOST_CONTRACT.md. This file only gives it
 // the shape the view's engine already uses. Same file in every view; without
 // the capability (standalone) the view keeps its own recorder.
+import {MicChoice} from './mic-choice.js';
+/** From a stopped song Freestyle opens the microphone during the count-in: only then does the take begin exactly at the
+ * playhead. Without one the song starts first, and the take begins when the microphone is ready (up to a second later). */
+export const MIN_COUNT_IN_BEATS=1;
+/** Freestyle's own count-in, for a view without a count-in setting. With more than one click its recorder also finds them in
+ * the microphone's sound and places the take by them. */
+export const COUNT_IN_BEATS=4;
 /** Freestyle's recorder answers its level 0..1 on a dB scale (0 = -60 dBFS, 1 = -6 dBFS); a waveform is drawn from the
  * linear amplitude. Its 0 is silence; null (nothing heard yet) stays null. */
 export function linearLevel(level){
@@ -63,15 +70,16 @@ export class HostRecorder extends EventTarget{
    if(detail.countInAtMs&&detail.countInAtMs!==this.countInAt){this.countInAt=detail.countInAtMs;this.dispatchEvent(new CustomEvent('state',{detail:{state:'counting-in',countInBeats:detail.countInBeats}}));}
   }else if(this.state==='recording'&&detail.phase!=='recording'&&(this.ended=true))this.dispatchEvent(new CustomEvent('host-ended'));
  }
- async start({laneId,startSec,countInBeats}={}){
+ /** `heard()`: the song position now, for a take over a rolling song: it begins when the microphone runs, not at the press. */
+ async start({laneId,startSec,countInBeats,heard=null}={}){
   this.early=null;this.ended=false;const keyboard=keepKeyboard();
   const generation=++this.generation,takeId=`host-${Date.now()}-${generation}`;this.target={takeId,laneId:laneId||null,startSec};this.countInAt=0;
   // The host call stays inside the click: the microphone needs it.
   const starting=this.api.start({source:this.input.mode==='instrument'?'guitar':'microphone',laneId,startSec,countInBeats,micDeviceId:this.input.deviceId||''});this.set('connecting');
   try{
-   const live=await starting;if(generation!==this.generation)throw cancelled();
-   Object.assign(this.target,{laneId:live.laneId||laneId||null,startSec:live.startSec,countIn:live.countInBeats?{beats:live.countInBeats}:null});
-   this.dispatchEvent(new CustomEvent('timing',{detail:{phase:'start',takeId,songStartSec:live.startSec}}));
+   const live=await starting;if(generation!==this.generation)throw cancelled();const from=number(heard?.())??live.startSec;
+   Object.assign(this.target,{laneId:live.laneId||laneId||null,startSec:from,countIn:live.countInBeats?{beats:live.countInBeats}:null});
+   this.dispatchEvent(new CustomEvent('timing',{detail:{phase:'start',takeId,songStartSec:from}}));
    this.recordingAt=Date.now();this.set('recording');return{...this.target,mode:this.mode};
   }catch(error){if(generation===this.generation){this.target=null;this.set(error?.name==='AbortError'?'idle':'error',{message:error?.message});}throw error;}
   finally{setTimeout(keyboard,500);}
@@ -112,7 +120,8 @@ export function installHostRecording(engine,{host,mode,request=options=>({laneId
  recorder.addEventListener('lane',event=>{showLane(event.detail.laneId);});
  recorder.addEventListener('host-ended',()=>{if(engine.recordingContext?.state==='recording')onHostEnded();});
  const hasLane=id=>(engine.session.rawProject?.lanes||[]).some(lane=>String(lane.id)===String(id));
- const seconds=()=>{const value=Number(engine.session.positionAt?.()?.seconds);return Number.isFinite(value)&&value>=0?value:0;};
+ const at=clock=>{const value=Number(clock?.seconds);return Number.isFinite(value)&&value>=0?value:0;},seconds=()=>at(engine.session.positionAt?.()),heard=()=>at((engine.positionAt||engine.session.positionAt)?.call(engine.positionAt?engine:engine.session));
+ engine.micChoice=new MicChoice({recording:api,use:({deviceId,label})=>recorder.setInput({deviceId,label})});
  engine.hostRecording=true;engine.prewarmRecording=()=>false;engine.dropRecordingPrewarm=()=>false;
  engine.startRecording=async(options={})=>{
   if(engine.recordingContext||['connecting','recording','stopping'].includes(recorder.state))throw new Error('A microphone take is already being captured or saved.');
@@ -123,7 +132,7 @@ export function installHostRecording(engine,{host,mode,request=options=>({laneId
   const context={known:new Set((engine.session.rawProject?.clips||[]).map(clip=>String(clip.id))),projectId:engine.projectId,contextTrackId:engine.session.trackId,state:'starting',laneId:wanted.laneId||null,bpm:Number(engine.project?.bpm)||120,songStartSec:startSec??seconds()};
   engine.recordingContext=context;recorder.clips.entries=recorder.clips.entries.filter(entry=>entry.projectId===engine.projectId);
   try{
-   const live=await recorder.start({laneId:wanted.laneId,startSec,countInBeats:rolling?0:wanted.countInBeats||0});
+   const live=await recorder.start({laneId:wanted.laneId,startSec,countInBeats:rolling?0:Math.max(MIN_COUNT_IN_BEATS,wanted.countInBeats??COUNT_IN_BEATS),heard:rolling?heard:null});
    if(engine.recordingContext!==context)throw cancelled();
    Object.assign(context,{state:'recording',laneId:live.laneId,songStartSec:live.startSec,takeId:live.takeId});showLane(live.laneId);
    return{...live,started_transport:!rolling,transportStarted:!rolling,startedTransport:!rolling};

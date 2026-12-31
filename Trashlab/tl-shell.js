@@ -264,11 +264,13 @@ export function installTrashlabShell(api){
    if(number&&!number.dataset.tlNumber)number.dataset.tlNumber=String(row+1).padStart(2,'0');
    fill(volumeInput);
    if(label.querySelector('.tl-track-menu'))continue;
-   label.insertAdjacentHTML('beforeend',`<button type="button" class="tl-track-menu" title="Track options" aria-label="Track options" aria-haspopup="menu">${TL_ICONS.kebab}</button><button type="button" class="tl-track-expand" title="Expand tracks" aria-label="Expand tracks" aria-pressed="${state.expanded}">${TL_ICONS.chevron}</button><button type="button" class="tl-track-fx" title="Effects for this track">+ Fx</button><span class="tl-pan-l" aria-hidden="true">L</span><span class="tl-pan-r" aria-hidden="true">R</span>`);
+   label.insertAdjacentHTML('beforeend',`<button type="button" class="tl-track-menu" title="Track options" aria-label="Track options" aria-haspopup="menu">${TL_ICONS.kebab}</button><button type="button" class="tl-track-expand" title="Expand tracks" aria-label="Expand tracks" aria-pressed="${state.expanded}">${TL_ICONS.chevron}</button><button type="button" class="tl-track-fx" title="Effects for this track">+ Fx</button>${/^(audio|vocal)$/.test(label.dataset.trackKind)&&api.microphone?`<button type="button" class="tl-track-mic" title="Microphone for recording" aria-haspopup="menu">${TL_ICONS.mic}<span></span></button>`:''}<span class="tl-pan-l" aria-hidden="true">L</span><span class="tl-pan-r" aria-hidden="true">R</span>`);
    const icon=label.querySelector('.logic-track-icon'),kind=label.dataset.trackKind;if(icon)icon.innerHTML=TL_ICONS[kind==='audio'||kind==='vocal'?'mic':kind==='pattern'?'drums':'keys'];
    const stop=element=>{for(const type of ['pointerdown','dblclick'])element.addEventListener(type,event=>event.stopPropagation());};
    const menu=label.querySelector('.tl-track-menu'),expand=label.querySelector('.tl-track-expand'),fx=label.querySelector('.tl-track-fx');
-   for(const element of [menu,expand,fx])stop(element);
+   const mic=label.querySelector('.tl-track-mic');
+   for(const element of [menu,expand,fx,...mic?[mic]:[]])stop(element);
+   if(mic){mic.lastElementChild.textContent=api.microphone.label();mic.addEventListener('click',event=>{event.stopPropagation();shell?.selectTrack(row);const now=$(`#track-lanes .track-label[data-track="${row}"] .tl-track-mic`)||mic;safe(()=>api.microphone.open(now))();});}
    menu.addEventListener('click',event=>{event.stopPropagation();shell?.selectTrack(row);const rect=menu.getBoundingClientRect();label.dispatchEvent(new win.MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:rect.left,clientY:rect.bottom+6,button:2}));});
    expand.addEventListener('click',event=>{event.stopPropagation();toggleExpanded();});
    fx.addEventListener('click',event=>{event.stopPropagation();safe(()=>trackEffects(row))();});
@@ -276,6 +278,7 @@ export function installTrashlabShell(api){
   }
   paintExpanded();paintDropZone();
  }
+ api.microphone?.onChange(()=>{for(const text of $$('#track-lanes .tl-track-mic span'))text.textContent=api.microphone.label();});
  function toggleExpanded(){try{const view=api.view();state.expanded=!(view.rowHeight>100);api.applyView({...view,rowHeight:state.expanded?136:80});}catch(error){api.fail(error);}paintExpanded();}
  function paintExpanded(){let tall=state.expanded;try{tall=api.view().rowHeight>100;}catch{}state.expanded=tall;setClass(doc.body,'tl-tracks-expanded',tall);for(const button of $$('#track-lanes .tl-track-expand')){button.setAttribute('aria-pressed',String(tall));button.title=tall?'Collapse tracks':'Expand tracks';}}
  function paintDropZone(){
