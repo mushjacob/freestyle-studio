@@ -3,7 +3,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {MixerToolsController} from './mixer-tools.js';
 import {NativeEqEditor} from './plugin-editor-native-eq.js';
 import {StudioApiAdapter} from './studio-api-adapter.js';
-import {AudacityEffectsPanel} from './audacity-effects-panel.js';
+import {AudacityEffectsPanel,shownEffects} from './audacity-effects-panel.js';
 const CATALOG=[['native-eq','native'],['native-reverb','native'],['native-reverse','native'],['native-normalize','native'],['native-reverse-delay','native'],['valhalla','vst3']].map(([id,format])=>({id,name:id,format,kind:'effect'}));
 const mixer=(projectId,channel,reply)=>{
  const asked=[],sent=[],tools=new MixerToolsController({project:{id:projectId,cloud:{projectId,trackId:'t1',rawState:{}}},channel,call:async(name,args)=>{asked.push([name,args]);if(name==='listBusPlugins')return structuredClone(reply);throw new Error(name);},action:async(name,args)=>{sent.push([name,args]);return{ok:true};}});
@@ -48,4 +48,36 @@ test('a click on the EQ of Master opens its bands; another own effect opens its 
  const section={kind:'master',controller:{target:{kind:'bus',id:'master'}}};
  panel.openPlugin(section,{index:1,type_id:'native-eq',name:'EQ'});panel.openPlugin(section,{index:0,type_id:'native-reverb',format:'native',hasEditor:false,name:'Reverb'});
  assert.deepEqual(opened,[['bands',{busId:'master',index:1}],['values','master']]);
+});
+/** A chain whose every write takes until `answer()`; the panel paints into nothing. */
+const slowChain=names=>{
+ const waiting=[],sent=[],controller={target:{kind:'bus',id:'master'},plugins:names.map((name,index)=>({index,name,instance_id:name.toLowerCase(),bypassed:false})),refreshPlugins:async()=>{}};
+ const write=(text,apply)=>{sent.push(text);return new Promise((ok,no)=>waiting.push({ok:()=>{apply();controller.plugins=controller.plugins.map((plugin,index)=>({...plugin,index}));ok({});},no}));};
+ Object.assign(controller,{bypass:plugin=>write(`${plugin.name} ${plugin.bypassed?'on':'off'}`,()=>{controller.plugins=controller.plugins.map(item=>item.instance_id===plugin.instance_id?{...item,bypassed:!plugin.bypassed}:item);}),
+  loadPlugin:id=>write(`add ${id}`,()=>{controller.plugins=[...controller.plugins,{name:id,instance_id:id.toLowerCase(),bypassed:false}];}),
+  remove:plugin=>write(`remove ${plugin.name}`,()=>{controller.plugins=controller.plugins.filter(item=>item.instance_id!==plugin.instance_id);}),
+  move:(plugin,to)=>write(`${plugin.name} to ${to}`,()=>{const rest=controller.plugins.filter(item=>item.instance_id!==plugin.instance_id);rest.splice(to,0,plugin);controller.plugins=rest;})});
+ const errors=[],panel=new AudacityEffectsPanel({},{createController(){},onError:error=>errors.push(error.message)}),section={kind:'master',controller};panel.sections.master=section;
+ const settle=()=>new Promise(done=>setTimeout(done,0));
+ return{panel,section,sent,errors,settle,answer:async(refuse=null)=>{await settle();const next=waiting.shift();refuse?next.no(new Error(refuse)):next.ok();await settle();},shown:()=>shownEffects(controller.plugins,section.changes).map(row=>row.name+(row.bypassed?' (off)':'')).join(', '),row:name=>shownEffects(controller.plugins,section.changes).find(row=>row.name===name)};
+};
+test('changes of an effect chain show at once and none is refused while another is being saved',async()=>{
+ const c=slowChain(['EQ','Reverb']);
+ c.panel.add(c.section,{id:'OTT',name:'OTT'});assert.equal(c.shown(),'EQ, Reverb, OTT');
+ c.panel.bypass(c.section,c.row('EQ'),true);assert.equal(c.shown(),'EQ (off), Reverb, OTT');
+ c.panel.remove(c.section,c.row('Reverb'));assert.equal(c.shown(),'EQ (off), OTT');
+ await c.settle();assert.deepEqual(c.sent,['add OTT'],'one write at a time for a chain');
+ await c.answer();assert.equal(c.shown(),'EQ (off), OTT');await c.answer();await c.answer();
+ assert.deepEqual(c.sent,['add OTT','EQ off','remove Reverb']);assert.equal(c.shown(),'EQ (off), OTT');assert.deepEqual(c.section.changes,[]);assert.deepEqual(c.errors,[]);
+});
+test('switching an effect to and fro sends only the last position',async()=>{
+ const c=slowChain(['EQ','Reverb']);c.panel.bypass(c.section,c.row('EQ'),true);await c.settle();
+ for(const value of [false,true,false])c.panel.bypass(c.section,c.row('EQ'),value);assert.equal(c.shown(),'EQ, Reverb');
+ await c.answer();await c.answer();assert.deepEqual(c.sent,['EQ off','EQ on']);assert.equal(c.shown(),'EQ, Reverb');
+});
+test('an effect moves by its place when its turn comes, and a refused change goes back and says why',async()=>{
+ const c=slowChain(['EQ','Reverb','OTT']);c.panel.remove(c.section,c.row('EQ'));c.panel.move('master',c.row('OTT').index,c.row('Reverb').index);assert.equal(c.shown(),'OTT, Reverb');
+ await c.answer();await c.answer();assert.deepEqual(c.sent,['remove EQ','OTT to 0']);assert.equal(c.shown(),'OTT, Reverb');
+ c.panel.bypass(c.section,c.row('OTT'),true);assert.equal(c.shown(),'OTT (off), Reverb');await c.answer('The engine said no.');
+ assert.equal(c.shown(),'OTT, Reverb');assert.equal(c.panel.status,'The engine said no.');assert.deepEqual(c.errors,['The engine said no.']);
 });

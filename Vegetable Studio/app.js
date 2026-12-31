@@ -163,7 +163,7 @@ import {mountStudioIcons} from './studio-icons.js';
 import {RemotePluginEditor} from './remote-plugin.js';
 import {CloudPluginEditorLifecycle} from './cloud-plugin-editor.js';
 import {PluginGuiView,pluginGuiSupported,createGuiParameterSync,BUS_PLUGIN_GUI_OPERATIONS} from './plugin-gui-view.js';
-import {busWindowNote,slotsToRead} from './native-bus.js';
+import {busWindowNote,slotsToRead,savedSlotPosition} from './native-bus.js';
 import {editorAvailability,editorNotAvailable,masterEditorBinding} from './plugin-editor-availability.js';
 import {StudioApiClient} from './studio-api-client.js';
 import {LaneInstrumentReplace} from './lane-instrument-replace.js';
@@ -1823,7 +1823,7 @@ function pluginParameterAutomation(controller,plugin,parameter){
  */
 function savedChainPlugins(chain){
  const rows=Array.isArray(chain)?chain:[],slots=new Set(),plugins=[];
- for(const item of rows){if(!item||typeof item!=='object'||!Number.isInteger(item.position)||item.position<0||typeof item.pluginKey!=='string'||!item.pluginKey||slots.has(item.position))return[];slots.add(item.position);plugins.push({...item,index:item.position,instance_id:item.pluginKey,...(typeof item.type==='string'&&item.type?{type_id:item.type}:{}),name:pluginDisplayName(item),bypassed:item.bypassed===true,savedChain:true});}
+ for(const item of rows){const position=savedSlotPosition(item);if(position===null||typeof item.pluginKey!=='string'||!item.pluginKey||slots.has(position))return[];slots.add(position);plugins.push({...item,index:position,instance_id:item.pluginKey,...(typeof item.type==='string'&&item.type?{type_id:item.type}:{}),name:pluginDisplayName(item),bypassed:item.bypassed===true,savedChain:true});}
  return plugins.sort((a,b)=>a.index-b.index);
 }
 /** The channel's plugin window target: a live indexed slot, else an instrument channel's saved instrument slot. */

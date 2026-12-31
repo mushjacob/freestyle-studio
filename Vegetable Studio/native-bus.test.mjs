@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {nativeBusEffects,askNativeBusEffects,busWindowNote,slotsToRead} from './native-bus.js';
+import {nativeBusEffects,askNativeBusEffects,busWindowNote,slotsToRead,savedSlotPosition} from './native-bus.js';
 import {MixerToolsController} from './mixer-tools.js';
 const row=(id,format,installed=null)=>({id,name:id,kind:'effect',format,category:'',availability:{checked:installed!==null,installed}});
 const ROWS=[row('native-compressor','native'),row('native-eq','native'),row('valhalla','vst3'),row('gone','vst3',false)];
@@ -48,4 +48,8 @@ test('the selected strip of a visible Mixer has its live slots read without a cl
  const renders=(plugins,{busyFor=0,shown=true}={})=>{let count=0,asked=0;new Function('setTimeout','clearTimeout','mixerShown','mixerFxReadable','currentMixerRow','mixerRowChannel','slotsToRead','renderEffects',`${body.split('\n').filter((line,i,all)=>all.indexOf(line)===i).join('\n')};readShownMixerFx();`)(run=>run(),()=>{},()=>shown,()=>++asked>busyFor,()=>({kind:'bus',id:'master'}),()=>({plugins}),slotsToRead,()=>{count++;});return[count,asked];};
  assert.deepEqual(renders([{index:null}]),[1,1]);assert.deepEqual(renders([{index:null}],{busyFor:3}),[1,4]);assert.deepEqual(renders([{index:null}],{busyFor:1000}),[0,41]);
  assert.deepEqual(renders([{index:0}]),[0,0]);assert.deepEqual(renders([{index:null}],{shown:false}),[0,0]);
+});
+test('the slot of a saved effect is read as a track and as a bus name it',()=>{
+ assert.equal(savedSlotPosition({position:2,pluginKey:'a'}),2);assert.equal(savedSlotPosition({chainPosition:0,pluginKey:'a'}),0);
+ for(const item of [null,{},{position:-1},{chainPosition:'1'},{position:1.5}])assert.equal(savedSlotPosition(item),null);
 });

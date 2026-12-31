@@ -22,12 +22,24 @@ export function groupEffectCatalog(catalog=[]){
 /** New chain order after dragging `from` onto `to`. */
 export function moveIndex(count,from,to){if(!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<0||from>=count||to>=count||from===to)return null;return to;}
 
+/** What the list shows: the chain as Freestyle last reported it, with every change still on its way laid over it. */
+export function shownEffects(plugins,changes=[]){
+ let rows=[...plugins||[]];
+ for(const change of changes){
+  if(change.kind==='bypass')rows=rows.map(row=>identity(row)===change.id?{...row,bypassed:change.value}:row);
+  else if(change.kind==='remove')rows=rows.filter(row=>identity(row)!==change.id);
+  else if(change.kind==='order'){const place=row=>{const at=change.order.indexOf(identity(row));return at<0?change.order.length:at;};rows=rows.slice().sort((a,b)=>place(a)-place(b));}
+  else if(change.kind==='add'&&!(change.before&&rows.some(row=>!row.pending&&!change.before.has(identity(row)))))rows.push({name:change.name,pending:true});
+ }
+ return rows;
+}
+
 export class AudacityEffectsPanel{
  constructor(workspace,{createController,openEditor,openParameters,history=null,onError=()=>{},now=()=>performance.now()}={}){
   Object.assign(this,{w:workspace,createController,openEditor,openParameters,onError,now});
   // Undo / Redo of a removed effect (lane or master) changes the chain outside a panel click: show it.
   history?.addEventListener?.('applied',()=>{if(this.open)this.render();});
-  this.open=false;this.track=null;this.sections={track:null,master:null};this.status='';this.timings={};this.generation=0;
+  this.open=false;this.track=null;this.sections={track:null,master:null};this.status='';this.timings={};this.generation=0;this.left=new Map();
  }
  get visible(){return this.open;}
  mount(){
@@ -59,12 +71,14 @@ export class AudacityEffectsPanel{
   this.mount();const generation=++this.generation,was=this.open;this.open=true;this.el.hidden=false;this.track=track??null;this.status='';
   const target=this.trackTarget(track);
   try{
-   this.sections.track=target?{kind:'track',controller:this.controller(target),name:track.name,loading:true}:null;
+   // A track shown again while its changes are still on their way keeps them.
+   const left=this.sections.track;if(left?.changes?.length)this.left.set(left.laneId,left);const back=target&&this.left.get(target.laneId);this.left.delete(target?.laneId);
+   this.sections.track=!target?null:back?.changes.length&&back.projectId===this.projectId()?back:{kind:'track',controller:this.controller(target),name:track.name,laneId:target.laneId,projectId:this.projectId(),loading:true};
    if(!this.sections.master||this.sections.master.projectId!==this.projectId())this.sections.master={kind:'master',controller:this.controller({id:'master',kind:'bus',name:'Master'}),name:'Master',loading:true,projectId:this.projectId()};
   }catch(error){this.status=error.message;this.render();if(!was)this.layout();this.onError(error);return this;}
   this.render();if(!was)this.layout();
   const started=this.now();
-  await Promise.all(['track','master'].map(async key=>{const section=this.sections[key];if(!section)return;try{if(key==='master'&&section.loaded&&!section.loading)return;await section.controller.refresh({onSlots:()=>{if(generation!==this.generation&&key==='track')return;section.loading=false;section.loaded=true;section.error=null;this.render();}});section.loading=false;section.loaded=true;}catch(error){section.loading=false;section.error=error.message;}}));
+  await Promise.all(['track','master'].map(async key=>{const section=this.sections[key];if(!section)return;try{if((key==='master'||section.changes?.length)&&section.loaded&&!section.loading)return;await section.controller.refresh({onSlots:()=>{if(generation!==this.generation&&key==='track')return;section.loading=false;section.loaded=true;section.error=null;this.render();}});section.loading=false;section.loaded=true;}catch(error){section.loading=false;section.error=error.message;}}));
   if(generation===this.generation){this.timings.openMs=Math.round(this.now()-started);this.render();}
   return this;
  }
@@ -73,16 +87,15 @@ export class AudacityEffectsPanel{
  /** Follow the focused track while the panel is open (as the native panel follows the track whose Effects button was used). */
  sync(){if(!this.open)return;if(this.sections.master&&this.sections.master.projectId!==this.projectId()){this.sections.master=null;this.show();return;}const current=this.track&&this.w.tracks?.find(item=>item.laneId===this.track.laneId);if(this.track&&!current){this.show(this.w.tracks?.[0]);return;}if(current&&current.name!==this.sections.track?.name){this.sections.track.name=current.name;this.render();}}
  section(key){return this.sections[key];}
- busy(){return !!this.running||['track','master'].some(key=>this.sections[key]?.controller?.busy);}
  rowHtml(section,plugin){
-  const visual=section.visual,on=!(visual?.bypass&&visual.bypass.id===identity(plugin)?visual.bypass.value:plugin.bypassed),name=esc(plugin.name);
+  const on=!plugin.bypassed,name=esc(plugin.name);
+  if(plugin.pending)return `<li class="au-fx-row au-fx-pending"><span class="au-fx-grip"></span><span class="au-fx-power"></span><span class="au-fx-name">${name}</span></li>`;
   return `<li class="au-fx-row${on?'':' au-fx-off'}" draggable="true" data-section="${section.kind}" data-index="${plugin.index}" data-instance="${esc(identity(plugin))}"><span class="au-fx-grip" title="Drag to reorder">${GRIP}</span><button type="button" class="au-fx-power" data-fx="power" aria-pressed="${on}" title="${on?'Disable':'Enable'} ${name}" aria-label="${on?'Disable':'Enable'} ${name}">${POWER}</button><button type="button" class="au-fx-name" data-fx="open" title="Open ${name}">${name}</button><button type="button" class="au-fx-more" data-fx="menu" title="Effect options" aria-label="${name} options" aria-haspopup="menu">▾</button></li>`;
  }
  sectionHtml(section,title){
   if(!section)return `<section class="au-fx-section"><h3>${esc(title)}</h3><p class="au-fx-empty">Select an audio track to see its effects.</p></section>`;
-  const visual=section.visual;let plugins=(section.controller.plugins||[]).filter(plugin=>!(visual?.removed&&visual.removed===identity(plugin)));if(visual?.order)plugins=visual.order.map(id=>plugins.find(plugin=>identity(plugin)===id)).filter(Boolean);
-  const allOff=plugins.length>0&&plugins.every(plugin=>plugin.bypassed),pending=section.pending;
-  const rows=plugins.map(plugin=>this.rowHtml(section,plugin)).join('')+(pending?`<li class="au-fx-row au-fx-pending" aria-busy="true"><span class="au-fx-grip"></span><span class="au-fx-power"></span><span class="au-fx-name">${esc(pending)}</span></li>`:'');
+  const plugins=shownEffects(section.controller.plugins,section.changes),allOff=plugins.length>0&&plugins.every(plugin=>plugin.bypassed);
+  const rows=plugins.map(plugin=>this.rowHtml(section,plugin)).join('');
   return `<section class="au-fx-section" data-section="${section.kind}"><header><button type="button" class="au-fx-power au-fx-all" data-fx="all" data-section="${section.kind}" aria-pressed="${!allOff}" title="${allOff?'Enable':'Bypass'} all ${esc(title)}"${plugins.length?'':' disabled'}>${POWER}</button><h3 title="${esc(title)}">${esc(title)}</h3></header>${section.error?`<p class="au-fx-error" role="alert">${esc(section.error)} <button type="button" data-fx="retry" data-section="${section.kind}">Retry</button></p>`:''}<ol class="au-fx-list">${rows||(section.loading?'<li class="au-fx-empty" aria-busy="true">Reading effects…</li>':'<li class="au-fx-empty">No effects</li>')}</ol><button type="button" class="au-fx-add" data-fx="add" data-section="${section.kind}" aria-haspopup="menu"${section.loading&&!section.loaded?' disabled':''}>Add effect</button></section>`;
  }
  render(){
@@ -90,12 +103,25 @@ export class AudacityEffectsPanel{
   this.el.innerHTML=`<header class="au-fx-head"><strong>Realtime effects</strong><button type="button" class="au-fx-close" data-fx="close" aria-label="Close effects panel" title="Close">×</button></header><div class="au-fx-body">${this.sectionHtml(this.sections.track,this.track?.name||'Track effects')}${this.sectionHtml(this.sections.master,'Master effects')}</div><footer class="au-fx-status" role="status">${esc(this.status)}</footer>`;
  }
  setStatus(text){this.status=text;const footer=this.el?.querySelector('.au-fx-status');if(footer)footer.textContent=text;}
- async run(section,label,task){
-  if(this.running||['track','master'].some(key=>this.sections[key]?.controller?.busy)){section.pending=null;this.render();this.setStatus('Wait for the current effect change to finish.');return null;}
-  const started=this.now();this.running=true;this.setStatus(label);
-  try{const result=await task();this.timings.lastMs=Math.round(this.now()-started);this.status=section.controller.statusMessage&&/pending|needs/.test(section.controller.statusMessage)?section.controller.statusMessage:'';return result;}
-  catch(error){this.status=this.errorText(section,error);this.onError(error);try{await section.controller.refreshPlugins?.();}catch{}return null;}
-  finally{this.running=false;section.pending=null;section.visual=null;this.render();}
+ /** Shows `change` at once and sends it behind the changes of this chain that are still on their way. Nothing is locked or
+  * refused meanwhile. A change Freestyle refuses disappears from the list again and says why. */
+ change(section,change,task){
+  (section.changes||=[]).push(change);this.status='';this.render();
+  const sent=(section.queue||Promise.resolve()).then(async()=>{
+   const started=this.now(),{controller}=section;change.sent=true;change.before=new Set((controller.plugins||[]).map(identity));
+   try{const result=await task(controller);this.timings.lastMs=Math.round(this.now()-started);if(controller.statusMessage&&/pending|needs/.test(controller.statusMessage))this.status=controller.statusMessage;return result;}
+   catch(error){this.status=this.errorText(section,error);this.onError(error);try{await controller.refreshPlugins?.();}catch{}return null;}
+   finally{section.changes=section.changes.filter(item=>item!==change);this.render();}
+  });
+  section.queue=sent;return sent;
+ }
+ /** The slot of an effect when its change is sent: an earlier change may have moved it. */
+ current(section,id,name){const plugin=(section.controller.plugins||[]).find(item=>identity(item)===id);if(!plugin)throw new Error(`${name} is no longer in this chain.`);return plugin;}
+ bypass(section,plugin,value){
+  const id=identity(plugin),waiting=(section.changes||[]).filter(change=>change.id===id&&change.kind==='bypass').at(-1);
+  if(waiting&&!waiting.sent){waiting.value=value;this.render();return section.queue;}
+  const change={kind:'bypass',id,value};
+  return this.change(section,change,async controller=>{const now=this.current(section,id,plugin.name);if(!!now.bypassed!==change.value)return controller.bypass(now);});
  }
  errorText(section,error){
   const code=error?.code||error?.result?.error?.code;
@@ -110,9 +136,7 @@ export class AudacityEffectsPanel{
   if(typeof plugin?.has_editor==='boolean')return plugin.has_editor;
   return String(plugin?.format||'').toLowerCase()!=='native';
  }
- /** Show the result of a click at once; the list is corrected from Freestyle when the write settles (or fails). */
- optimistic(section,visual){section.visual=visual;this.render();}
- plugin(section,row){const index=Number(row.dataset.index),instance=row.dataset.instance;return (section.controller.plugins||[]).find(plugin=>plugin.index===index&&(!instance||identity(plugin)===instance));}
+ plugin(section,row){const index=Number(row.dataset.index),instance=row.dataset.instance;return shownEffects(section.controller.plugins,section.changes).find(plugin=>instance?identity(plugin)===instance:plugin.index===index);}
  click(event){
   const button=event.target.closest?.('[data-fx]');if(!button||!this.el.contains(button))return;
   const action=button.dataset.fx,row=button.closest('.au-fx-row'),section=this.sections[row?.dataset.section||button.dataset.section];
@@ -122,7 +146,7 @@ export class AudacityEffectsPanel{
   if(action==='add')return this.addMenu(button,section);
   if(action==='all')return this.bypassAll(section);
   const plugin=row&&this.plugin(section,row);if(!plugin)return;
-  if(action==='power'){if(this.busy())return this.setStatus('Wait for the current effect change to finish.');this.optimistic(section,{bypass:{id:identity(plugin),value:!plugin.bypassed}});return this.run(section,`${plugin.bypassed?'Enabling':'Disabling'} ${plugin.name}…`,()=>section.controller.bypass(plugin));}
+  if(action==='power')return this.bypass(section,plugin,!plugin.bypassed);
   if(action==='open')return this.openPlugin(section,plugin);
   if(action==='menu')return this.rowMenu(button,section,plugin);
  }
@@ -139,16 +163,18 @@ export class AudacityEffectsPanel{
    Promise.resolve(done).then(()=>{this.timings.editorMs=Math.round(this.now()-started);},error=>{this.setStatus(error?.message||String(error));this.onError(error);});
   }catch(error){this.setStatus(error.message);this.onError(error);}
  }
- async bypassAll(section){
-  const plugins=section.controller.plugins||[];if(!plugins.length)return;const enable=plugins.every(plugin=>plugin.bypassed);
-  await this.run(section,enable?'Enabling effects…':'Bypassing effects…',async()=>{for(const plugin of plugins.slice())if(!!plugin.bypassed===enable){const current=(section.controller.plugins||[]).find(item=>identity(item)===identity(plugin))||plugin;await section.controller.bypass(current);}});
+ bypassAll(section){
+  const plugins=shownEffects(section.controller.plugins,section.changes).filter(plugin=>!plugin.pending),off=!plugins.every(plugin=>plugin.bypassed);
+  return Promise.all(plugins.filter(plugin=>!!plugin.bypassed!==off).map(plugin=>this.bypass(section,plugin,off)));
  }
+ /** `from` and `to` are the slots of two effects of the shown list. */
  move(sectionKey,from,to){
-  const section=this.sections[sectionKey];if(!section)return null;const plugins=section.controller.plugins||[],plugin=plugins.find(item=>item.index===from),target=moveIndex(plugins.length,plugins.findIndex(item=>item.index===from),plugins.findIndex(item=>item.index===to));
-  if(!plugin||target===null)return null;if(this.busy()){this.setStatus('Wait for the current effect change to finish.');return null;}{const order=plugins.map(identity),[moved]=order.splice(plugins.indexOf(plugin),1);order.splice(target,0,moved);if(order.every(Boolean))this.optimistic(section,{order});}return this.run(section,`Moving ${plugin.name}…`,()=>section.controller.move(plugin,plugins[target].index));
+  const section=this.sections[sectionKey];if(!section)return null;const plugins=shownEffects(section.controller.plugins,section.changes).filter(plugin=>!plugin.pending),at=plugins.findIndex(item=>item.index===from),target=moveIndex(plugins.length,at,plugins.findIndex(item=>item.index===to));
+  if(target===null)return null;const plugin=plugins[at],order=plugins.map(identity);order.splice(target,0,order.splice(at,1)[0]);
+  return this.change(section,{kind:'order',order},controller=>{const now=this.current(section,identity(plugin),plugin.name),slot=(controller.plugins||[]).map(item=>item.index).sort((a,b)=>a-b)[target];if(slot!==undefined&&slot!==now.index)return controller.move(now,slot);});
  }
- add(section,item){if(this.busy()){this.setStatus('Wait for the current effect change to finish.');return null;}section.pending=item.name;this.render();return this.run(section,`Adding ${item.name}…`,()=>section.controller.loadPlugin(item.id));}
- remove(section,plugin){if(this.busy()){this.setStatus('Wait for the current effect change to finish.');return null;}if(identity(plugin))this.optimistic(section,{removed:identity(plugin)});return this.run(section,`Removing ${plugin.name}…`,()=>section.controller.remove(plugin));}
+ add(section,item){return this.change(section,{kind:'add',name:item.name},controller=>controller.loadPlugin(item.id));}
+ remove(section,plugin){return this.change(section,{kind:'remove',id:identity(plugin)},controller=>controller.remove(this.current(section,identity(plugin),plugin.name)));}
  closeMenu(){this.menuEl?.remove();this.menuEl=null;if(this.menuDismiss){document.removeEventListener('pointerdown',this.menuDismiss,true);document.removeEventListener('keydown',this.menuKey,true);this.menuDismiss=null;}}
  popup(anchor,html,onPick){
   this.closeMenu();const menu=document.createElement('div');menu.className='au-fx-menu';menu.setAttribute('role','menu');menu.innerHTML=html;document.body.append(menu);this.menuEl=menu;
@@ -160,7 +186,7 @@ export class AudacityEffectsPanel{
   return menu;
  }
  rowMenu(anchor,section,plugin){
-  const plugins=section.controller.plugins||[],position=plugins.findIndex(item=>item.index===plugin.index);
+  const plugins=shownEffects(section.controller.plugins,section.changes).filter(item=>!item.pending),position=plugins.findIndex(item=>item.index===plugin.index);
   this.popup(anchor,`<button role="menuitem" data-pick="open">Open…</button><button role="menuitem" data-pick="parameters">Parameters…</button><hr><button role="menuitem" data-pick="up"${position<=0?' disabled':''}>Move up</button><button role="menuitem" data-pick="down"${position<0||position>=plugins.length-1?' disabled':''}>Move down</button><hr><button role="menuitem" data-pick="remove">Remove effect</button>`,pick=>{
    if(pick==='open')this.openPlugin(section,plugin);
    else if(pick==='parameters')this.openParameters?.(section.kind==='master'?{id:'master',kind:'bus',name:'Master'}:this.trackTarget(this.track),plugin);
@@ -171,7 +197,7 @@ export class AudacityEffectsPanel{
  }
  async addMenu(anchor,section){
   const controller=section.controller;
-  if(!controller.catalogLoaded){this.setStatus('Reading the effect catalog…');await controller.ensureCatalog();this.setStatus(controller.catalogError||'');}
+  if(!controller.catalogLoaded){await controller.ensureCatalog();this.setStatus(controller.catalogError||'');}
   await controller.askBus();const groups=groupEffectCatalog(controller.effects());
   if(!groups.length){this.setStatus(controller.catalogError||'Freestyle returned no effects for this project.');return null;}
   const html=`<div class="au-fx-groups">${groups.map((group,index)=>`<button type="button" role="menuitem" data-group="${index}" class="${index===0?'active':''}" aria-haspopup="menu">${esc(group.name)}<span aria-hidden="true">▸</span></button>`).join('')}</div>${groups.map((group,index)=>`<div class="au-fx-items" data-items="${index}"${index===0?'':' hidden'}>${group.items.map(item=>`<button type="button" role="menuitem" data-pick="${esc(item.id)}"${item.hostGated?' disabled title="Not installed on the current audio host"':''}>${esc(item.name)}</button>`).join('')}</div>`).join('')}`;

@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {nativeBusEffects,askNativeBusEffects,busWindowNote,slotsToRead} from './native-bus.js';
+import {nativeBusEffects,askNativeBusEffects,busWindowNote,slotsToRead,savedSlotPosition} from './native-bus.js';
 import {MixerToolsController} from './mixer-tools.js';
 const row=(id,format,installed=null)=>({id,name:id,kind:'effect',format,category:'',availability:{checked:installed!==null,installed}});
 const ROWS=[row('native-compressor','native'),row('native-eq','native'),row('valhalla','vst3'),row('gone','vst3',false)];
@@ -45,4 +45,8 @@ test('a plug-in window opens on tracks and on Master; any other bus says why it 
 test('after a reload the saved effects of a bus are read live, like those of a track',()=>{
  for(const kind of ['lane','bus']){assert.equal(slotsToRead({kind},[{index:null}]),true);assert.equal(slotsToRead({kind},[{index:0}]),false);assert.equal(slotsToRead({kind},undefined),false);}
  assert.equal(slotsToRead(null,[{index:null}]),false);
+});
+test('the slot of a saved effect is read as a track and as a bus name it',()=>{
+ assert.equal(savedSlotPosition({position:2,pluginKey:'a'}),2);assert.equal(savedSlotPosition({chainPosition:0,pluginKey:'a'}),0);
+ for(const item of [null,{},{position:-1},{chainPosition:'1'},{position:1.5}])assert.equal(savedSlotPosition(item),null);
 });

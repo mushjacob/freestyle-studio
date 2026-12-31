@@ -7,6 +7,7 @@ import {buildMixerModel} from './mixer-model.js';
 import {openLogicPluginMenu} from './logic-mixer.js';
 import {pluginParameterWriteBody} from './plugin-parameter-contract.js';
 import {eqInstance,AblDeviceView} from './abl-dev-view.js';
+import {savedSlotPosition} from './native-bus.js';
 const bands=()=>Array.from({length:8},(_,band)=>({band,enabled:false,type:'bell',frequency_hz:1000,gain_db:0,q:1}));
 const bus=(answer={})=>{
  const eq={bands:bands()},sent=[];
@@ -45,8 +46,8 @@ test('each EQ in the Device View edits the right EQ: a track\u2019s first its ow
 });
 test('the saved effects of a bus are shown after a reload, before anything was read live',()=>{
  const source=readFileSync(new URL('./app.js',import.meta.url),'utf8'),take=name=>{const at=source.indexOf(`function ${name}(`);assert.ok(at>=0,name);return source.slice(at,source.indexOf('\n}\n',at)+2);};
- const {rows}=buildMixerModel({project:{cloud:{rawState:{studioApi:true,_studioApi:{}},rawProject:{id:'p1',masterGain:1,lanes:[]}}},persistedBusProjectId:'p1',persistedBuses:['master','bus-1'].map(id=>({id,busId:id,name:id,gain:1,muted:false,soloed:false,pluginChain:[{position:0,pluginKey:'fx-'+id,type:'native-reverb',name:'Reverb',bypassed:true}]}))});
- const read=new Function('normalizeLoadedPlugins','pluginDisplayName','mixerScope','mixerFxStates','mixerFxKey','project','mixerRowChannel',`${take('savedChainPlugins')}\n${take('logicRowPlugins')}\nreturn logicRowPlugins;`)(normalizeLoadedPlugins,item=>item.name,()=>({}),new Map(),row=>row.key,{},row=>({id:row.id,plugins:[]}));
+ const {rows}=buildMixerModel({project:{cloud:{rawState:{studioApi:true,_studioApi:{}},rawProject:{id:'p1',masterGain:1,lanes:[]}}},persistedBusProjectId:'p1',persistedBuses:['master','bus-1'].map(id=>({id,busId:id,name:id,gain:1,muted:false,soloed:false,pluginChain:[{chainPosition:0,pluginKey:'fx-'+id,type:'native-reverb',name:'Reverb',bypassed:true}]}))});
+ const read=new Function('savedSlotPosition','normalizeLoadedPlugins','pluginDisplayName','mixerScope','mixerFxStates','mixerFxKey','project','mixerRowChannel',`${take('savedChainPlugins')}\n${take('logicRowPlugins')}\nreturn logicRowPlugins;`)(savedSlotPosition,normalizeLoadedPlugins,item=>item.name,()=>({}),new Map(),row=>row.key,{},row=>({id:row.id,plugins:[]}));
  for(const id of ['master','bus-1']){const row=rows.find(row=>row.kind==='bus'&&row.id===id);assert.ok(row,id);assert.deepEqual(read(row).plugins.map(({index,instance_id,type_id,bypassed})=>({index,instance_id,type_id,bypassed})),[{index:0,instance_id:'fx-'+id,type_id:'native-reverb',bypassed:true}]);}
 });
 test('one click switches a device whose on/off state was not read yet, and only that device',async()=>{

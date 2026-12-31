@@ -19,3 +19,5 @@ export const clipOnlyEffect=id=>CLIP_EFFECTS.has(id);
 export const busWindowNote=target=>target?.kind==='bus'&&target.id!=='master'?'Freestyle opens plug-in windows on tracks and on Master. On this bus, its parameters are shown.':null;
 /** Slots known only from the saved chain (index null) are read live before use, on tracks and on buses alike. */
 export const slotsToRead=(row,plugins)=>['lane','bus'].includes(row?.kind)&&(plugins||[]).some(plugin=>plugin.index===null);
+/** The slot of a saved chain entry: getProject calls it `position` on a track, listBuses `chainPosition` on a bus. null: none, or not a slot. */
+export const savedSlotPosition=item=>{const at=item?.position??item?.chainPosition;return Number.isInteger(at)&&at>=0?at:null;};
