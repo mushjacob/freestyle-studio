@@ -1,6 +1,7 @@
 // The clip that follows its pattern's length, and the tempo a microphone take must not change.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {withoutObservedSavedState} from './cloud-history-observed.js';
 import {AGAIN_MS,clipMs,clipShows,historyFree,saveClipLengths,tempoToKeep} from './clip-follow.js';
 
 test('the tempo changed between the two saves: the same clip at the new tempo is still the whole pattern',()=>{
@@ -40,4 +41,11 @@ test('what an error says: nothing was sent, or it is not known',async()=>{
  assert.deepEqual(await error(saved({rows:[{id:'a',durationMs:3000}]})),[false,false,0],'somebody else changed it');assert.deepEqual(await error(saved({refuse:(kind,number,state)=>kind==='read'?state.fail(500):null})),[false,false,0]);
  assert.deepEqual(await error(saved({refuse:(kind,number,state)=>kind==='write'?state.fail(422):null})),[false,false,1]);assert.deepEqual(await error(saved({refuse:(kind,number,state)=>kind==='write'?state.fail(504,{applied:true}):null})),[undefined,true,1]);
  const two=saved({rows:[{id:'a',durationMs:2000},{id:'b',durationMs:2000}],refuse:(kind,number,state)=>kind==='write'&&number===2?state.fail(422):null});let half=null;try{await saveClipLengths([...four,{placementId:'b',from:4,to:16}],'to',two.options);}catch(caught){half=caught.operationUncertain;}assert.equal(half,true,'one of two');
+});
+test('that the tempo counts as chosen now is no change of the project for Undo, another tempo is',()=>{
+ const seen=raw=>JSON.stringify(withoutObservedSavedState(raw));assert.equal(seen({bpm:120,bpmSource:'default'}),seen({bpm:120,bpmSource:'set'}));assert.notEqual(seen({bpm:120,bpmSource:'default'}),seen({bpm:118,bpmSource:'set'}));
+});
+test('the clip follows after the longer pattern is saved, not beside it',async()=>{
+ let waits=0;const history={externalPending:null},unsaved=()=>waits<3;assert.equal(await historyFree(history,()=>true,{unsaved,sleep:async()=>{waits++;}}),true);assert.equal(waits,3);
+ assert.equal(await historyFree(history,()=>waits<5,{unsaved:()=>true,sleep:async()=>{waits++;}}),false,'the project was left');
 });

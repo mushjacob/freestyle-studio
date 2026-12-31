@@ -563,7 +563,10 @@ function followPatternLengths(before){
  engine.flush().then(async()=>{
   const here=()=>JSON.stringify(fileImportScope())===scope&&engine.ready,history=engine.patternHistory;if(!here())return;
   // A microphone take that ends with these notes keeps its Undo step open until its audio is saved: the clips follow then.
-  if(!await historyFree(history,here)||grown.some(change=>{const pattern=project.patterns.find(row=>row.id===(engine.savedPatternIds?.[change.id]??change.id));return !pattern||Math.abs(patternLengthBeats(pattern)-change.after)>1e-9;}))return clientLog('pattern-clip-follow',{skipped:true});
+  const changed=shown=>grown.some(change=>{const pattern=shown?.patterns?.find(row=>row.id===(engine.savedPatternIds?.[change.id]??change.id));return !pattern||Math.abs(patternLengthBeats(pattern)-change.after)>1e-9;});
+  // The notes wait for that, too: the pattern is saved first, then its clips follow.
+  const unsaved=()=>!!(engine.held?.any||engine.pending||engine.inFlight);
+  if(!await historyFree(history,here,{unsaved})||changed(project)||changed(engine.project))return clientLog('pattern-clip-follow',{skipped:true});
   const label=followers.length===1?'Fit pattern clip':'Fit pattern clips';let pending=null;
   // FL: one step. The fit joins the pattern step it follows; only when that
   // step is not the journal's newest (or spans patterns) is it its own step.
@@ -4356,7 +4359,7 @@ function starterReady(){
  const opened=engine.patternHistory?.openedAt||0,waiting=()=>starterOnItsWay(engine.session.rawProject,Date.now()-opened);if(!waiting())return null;
  return(async()=>{const projectId=engine.projectId,until=Date.now()+8000;while(engine.projectId===projectId&&waiting()&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,50));})();
 }
-async function recordingTurn(){const ready=engine.recordingReady?.()||starterReady();if(!ready)return true;const turn=nextTake={},projectId=engine.projectId;paintRecordingButton();await ready;if(nextTake!==turn)return false;nextTake=null;paintRecordingButton();return projectId===engine.projectId;}
+async function recordingTurn(ready=engine.recordingReady?.()||starterReady()){if(!ready)return true;const turn=nextTake={},projectId=engine.projectId;paintRecordingButton();await ready;if(nextTake!==turn)return false;nextTake=null;paintRecordingButton();return projectId===engine.projectId;}
 function paintRecordingButton(){
  recording=!!engine.recorder.recording;const button=$('#record'),starting=engine.recordingContext?.state==='starting'||engine.recorder.state==='connecting',saving=engine.recordingContext?.state==='stopping'||engine.recorder.state==='stopping';
  button.classList.toggle('record-armed',flRecord.waiting);button.classList.toggle('recording',recording||!!nextTake||!!noteRec||mirrorUi?.controller?.recorder?.state==='recording');button.disabled=saving&&!engine.recordingReady;button.setAttribute('aria-busy',String(starting||saving||!!nextTake));button.title=nextTake?'Recording starts in a moment (click to cancel)':noteRec?.mirror?'Stop MIDI recording':saving?'Saving microphone take…':starting?'Cancel microphone connection':recording?'Stop and save microphone recording':'Record microphone';button.setAttribute('aria-label',button.title);
@@ -4740,7 +4743,7 @@ function addOwnClip(taken){
  // The notes that follow are a step of their own: Undo knows a new clip and new notes, not both in one.
  if((engine.editSeq||0)!==seq){if(engine.held)engine.held.action=null;return true;}if(drawn&&!ownTake.now){project.clips=rest.clips;ownTake.now=drawn;ownTake.show(project,project.selectedPattern);}return false;
 }
-function noteRecordTap(startVoice){return(current,pitch,velocity)=>{const voice=startVoice(current,pitch,velocity),session=noteRec;if(!session||current?.id!==session.channelId)return voice;if(session.mirror&&(!voice?.mirror||!session.mirror.positionAt()?.playing))return voice;const beat=noteRecordBeat();if(beat===null)return voice;if(!session.recorder.noteOn(pitch,velocity,beat,session.place?.at??null)){if(session.place&&!session.full){session.full=true;toast(`A pattern holds ${MAX_TAKE_BARS} bars: notes after that are not recorded. Stop and record again to go on.`);}return voice;}let released=false;return{...voice,ready:voice.ready,release(){if(!released){released=true;if(noteRec===session)session.recorder.noteOff(pitch,noteRecordBeat());}return voice.release();}};};}
+function noteRecordTap(startVoice){return(current,pitch,velocity)=>{const voice=startVoice(current,pitch,velocity),session=noteRec;if(!session||current?.id!==session.channelId)return voice;if(session.mirror&&(!voice?.mirror||!session.mirror.positionAt()?.playing))return voice;const beat=noteRecordBeat();if(beat===null)return voice;if(!session.recorder.noteOn(pitch,velocity,beat,session.place?.at??null)){const early=session.place?.at<0,said=session.said||=new Set();if(session.place&&!said.has(early)){said.add(early);toast(early?'The song is before this take now: notes there are not recorded. Stop and record again to record here.':`A pattern holds ${MAX_TAKE_BARS} bars: notes after that are not recorded. Stop and record again to go on.`);}return voice;}let released=false;return{...voice,ready:voice.ready,release(){if(!released){released=true;if(noteRec===session)session.recorder.noteOff(pitch,noteRecordBeat());}return voice.release();}};};}
 const flRecord=new FlRecord({dialog:(title,content)=>dialog(title,content,{className:'fl-record-dialog'}),listInputs:async()=>await freestyleHost()?.recording?.inputs?.()||[],choice:engine.micChoice,setInput:input=>engine.recorder.setInput?.(input),onChange:()=>{try{paintRecordingButton();mixerView?.render();renderEffects();}catch{}}});
 const recordLaneId=()=>{flRecord.scope(engine.projectId);return(engine.session.rawProject?.lanes||[]).some(lane=>lane.id===flRecord.armed)?flRecord.armed:null;};
 /** One microphone take is one Undo step (recording-take-history.js). */
@@ -4751,10 +4754,17 @@ function recordingTakeHistory(){
   return new RecordingTakeHistory({history:()=>engine.patternHistory,getProject:()=>engine.project,log:clientLog,createController:async()=>{await read();assert();return new AudioImportHistoryController({before:engine.project,getProject:()=>engine.project,getSaved:()=>engine.session.project,getScope:fileImportScope,read,call:(...args)=>engine.session.call(...args),flush:()=>engine.flush(),onChange:()=>mixerView?.render()});}});
  }catch{return null;}
 }
-/** Before a microphone take (clip-follow.js). A tempo that cannot be saved never stops the take. */
-async function keepTempo(notes){
- const bpm=tempoToKeep(engine.session.rawProject,project,{notes});if(!bpm)return;
- try{await engine.flush();await engine.session.setTempo(bpm);clientLog('take-tempo-kept',{bpm,notes});}catch(error){clientLog('take-tempo-kept',{failed:true,message:String(error?.message||error).slice(0,160)});}
+/** Before a microphone take (clip-follow.js): saves the tempo, once. Null: there is nothing to save. A tempo that cannot be saved, or not
+ * within `TEMPO_WAIT_MS`, never holds up the take, nor the edits after it. */
+const TEMPO_WAIT_MS=1000,TEMPO_SAVE_MS=10000;let tempoSave=null;
+function keepTempo(notes){
+ const bpm=tempoToKeep(engine.session.rawProject,project,{notes}),{projectId}=engine;if(!bpm)return null;
+ if(tempoSave?.projectId!==projectId){
+  const own=tempoSave={projectId};
+  const given=new AbortController(),{signal}=given,late=setTimeout(()=>given.abort(),TEMPO_SAVE_MS);
+  own.done=(async()=>{const at=performance.now();try{await engine.flush();if(signal.aborted||engine.projectId!==projectId)return;await engine.session.setTempoNow(bpm,{signal});if(engine.projectId===projectId)engine.refresh().catch(()=>{});clientLog('take-tempo-kept',{bpm,notes,ms:Math.round(performance.now()-at)});}catch(error){clientLog('take-tempo-kept',{failed:true,message:String(error?.message||error).slice(0,160)});}finally{clearTimeout(late);if(tempoSave===own)tempoSave=null;}})();
+ }
+ return Promise.race([tempoSave.done,new Promise(resolve=>setTimeout(resolve,TEMPO_WAIT_MS))]);
 }
 async function toggleRecord({transportStop=false,punchStop=null,go=false,ask=false}={}){
  if(stopBrowserTake())return;
@@ -4810,10 +4820,12 @@ async function toggleRecord({transportStop=false,punchStop=null,go=false,ask=fal
   if((noteRec||automationRec)&&!engine.recorder.recording){/* the take started the playback: it ends it, too */const ends=!!noteRec?.fromStop&&!!noteRec.grow;taken=takeNoteRecording();finishAutomationRecording().catch(fail);if(ends)Promise.resolve(stop()).catch(fail);return;}
   if(!engine.recorder.recording){const filter=recordFilter(),wantNotes=filter.notes&&isInstrumentChannel(channel());if(!filter.audio&&!wantNotes&&!filter.automation)return toast(filter.notes?'Select an instrument channel to record notes, or turn on Audio in the recording filter.':'Turn on Audio or Notes in the recording filter (right-click Record).');
    if(filter.audio&&hostRecords&&!await microphoneReady(engine.micChoice,{menu,button:$('#record'),start:()=>toggleRecord({go:true}).catch(fail)}))return;
-   if(filter.audio){const tempoKept=keepTempo(wantNotes),loopTakes=await loopRecordingStart(),prep=await recordingPrepare(loopTakes),at=engine.positionAt?.(),fromStop=hostRecords&&!loopTakes&&!at?.playing?stoppedStartBeat()*60/(Number(project.bpm)||120):undefined;
+   // While this waits, a second press cancels the take, and it never starts in another project.
+   if(filter.audio&&!await recordingTurn(keepTempo(wantNotes)))return;
+   if(filter.audio){const loopTakes=await loopRecordingStart(),prep=await recordingPrepare(loopTakes),at=engine.positionAt?.(),fromStop=hostRecords&&!loopTakes&&!at?.playing?stoppedStartBeat()*60/(Number(project.bpm)||120):undefined;
     // The clip is there with the press: on the armed track, or on the row the new track gets.
     showWindow('playlist',true);recordingFollow.begin();liveRecordingClip.start({laneId:recordLaneId(),startSec:prep?.startSec??fromStop??(Number(at?.seconds)||0)});takeInView.begin(recordingGrid(recordLaneId()));
-    await tempoKept;const starting=engine.startRecording({laneId:recordLaneId()||undefined,loopTakes,beforeTake:prep?.beforeTake,startSec:prep?.startSec??fromStop,countInBeats:prep?.countInBeats});paintRecordingButton();const result=await starting;paintRecordingButton();takeHistory=loopTakes||engine.session.rawState?.studioApi!==true?null:recordingTakeHistory();takeHistory?.prepare();{const ctx=engine.recordingContext;if(ctx&&engine.recorder.recording)liveRecordingClip.run({laneId:ctx.laneId,startSec:ctx.songStartSec});}
+    const starting=engine.startRecording({laneId:recordLaneId()||undefined,loopTakes,beforeTake:prep?.beforeTake,startSec:prep?.startSec??fromStop,countInBeats:prep?.countInBeats});paintRecordingButton();const result=await starting;paintRecordingButton();takeHistory=loopTakes||engine.session.rawState?.studioApi!==true?null:recordingTakeHistory();takeHistory?.prepare();{const ctx=engine.recordingContext;if(ctx&&engine.recorder.recording)liveRecordingClip.run({laneId:ctx.laneId,startSec:ctx.songStartSec});}
     // FL: recording runs with the transport. Issue #10: a take_start on a stopped transport rolls it from song_start_sec in the
     // engine (take_started.started_transport:true); the app only shows it. An engine that did not roll is logged, not worked around.
     if(result.started_transport===true){$('#play').classList.add('playing');$('#play').textContent='Ⅱ';startTransportFrames();}

@@ -17,9 +17,9 @@ export class NoteRecorder{
   const length=finite(patternLengthBeats,0);this.patternLengthBeats=length>0?length:0;this.loop=!!loop&&this.patternLengthBeats>0;this.maxBeat=maxBeat;
  }
  clampBeat(beat){return Math.max(this.startBeat,finite(beat,this.startBeat));}
- /** False: not a note, or there is no room for it (`maxBeat`). */
+ /** False: not a note, or there is no room for it (before the pattern, or past `maxBeat`). */
  noteOn(pitch,velocity,beat,at=null){
-  if(!this.active)return false;const p=Math.round(finite(pitch,NaN));if(!(p>=0&&p<=127)||at>this.maxBeat-MIN_NOTE_DURATION)return false;
+  if(!this.active)return false;const p=Math.round(finite(pitch,NaN));if(!(p>=0&&p<=127)||at!==null&&!(at>=0&&at<=this.maxBeat-MIN_NOTE_DURATION))return false;
   const queue=this.open.get(p)||[];queue.push({start:this.clampBeat(beat),at,end:this.maxBeat,velocity:clamp01(velocity,.8)});this.open.set(p,queue);return true;
  }
  /** Releases pair first-in first-out, so overlapping presses of one pitch (two keys, one pitch) each get their own note. */
@@ -30,7 +30,8 @@ export class NoteRecorder{
  /** The song's loop started again: what is held ends where the loop ended, at `end` in the pattern. */
  cut(end){for(const queue of this.open.values())for(const held of queue)if(held.at!==null&&held.at<end)held.end=Math.min(held.end,end);}
  finish(pitch,held,end){
-  if(held.at!==null){this.notes.push({pitch,start:held.at,duration:Math.max(MIN_NOTE_DURATION,Math.min(end-held.start,held.end-held.at)),velocity:held.velocity});return;}
+  // A key in the last moment of the loop: the shortest note there still ends with it.
+  if(held.at!==null){const start=Math.max(0,Math.min(held.at,held.end-MIN_NOTE_DURATION));this.notes.push({pitch,start,duration:Math.max(MIN_NOTE_DURATION,Math.min(end-held.start,held.end-start)),velocity:held.velocity});return;}
   const raw=Math.max(MIN_NOTE_DURATION,end-held.start),duration=this.loop?Math.min(raw,this.patternLengthBeats):raw;
   const start=this.loop?((held.start%this.patternLengthBeats)+this.patternLengthBeats)%this.patternLengthBeats:held.start;
   this.notes.push({pitch,start,duration,velocity:held.velocity});

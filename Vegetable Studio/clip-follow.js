@@ -4,9 +4,10 @@
 export const clipMs=(beats,bpm)=>Math.round(beats*60000/bpm);
 /** The saved clip still shows `beats`: nobody else has changed it. */
 export function clipShows(row,beats,bpm){return !!row&&Math.abs(Number(row.durationMs)-beats*60000/bpm)<1.5&&row.windowMs==null&&!Number(row.offsetMs)&&Math.round(Number(row.repeatCount??1))===1;}
-/** Waits while another Undo step is being saved or taken back. False: the project was left, or it takes too long. */
-export async function historyFree(history,here,{limitMs=120000,gapMs=50,now=()=>Date.now(),sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
- for(const until=now()+limitMs;history?.busy||history?.externalPending||history?.reserved?.length;){if(!here()||now()>until)return false;await sleep(gapMs);}
+/** Waits while another Undo step is being saved or taken back, and while `unsaved()`: the longer pattern itself has to be saved first, or
+ * the two saves would refuse each other. False: the project was left, or it takes too long. */
+export async function historyFree(history,here,{unsaved=()=>false,limitMs=120000,gapMs=50,now=()=>Date.now(),sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
+ for(const until=now()+limitMs;history?.busy||history?.externalPending||history?.reserved?.length||unsaved();){if(!here()||now()>until)return false;await sleep(gapMs);}
  return here();
 }
 /** The tempo to save before a microphone take, or null. Freestyle hears the tempo of a project's first take as long as none was

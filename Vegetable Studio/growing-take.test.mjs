@@ -1,7 +1,7 @@
 // A note take makes its pattern, and the pattern's clip, longer for as long as it is played.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ClipsFollowPattern,MAX_TAKE_BARS,TakePlace,growingTake,ownTakeClip,patternIsEmpty,takeBars,takeLoop} from './growing-take.js';
+import {ClipsFollowPattern,MAX_TAKE_BARS,TakePlace,growingTake,ownTakeClip,ownTakeStart,patternIsEmpty,takeBars,takeLoop} from './growing-take.js';
 import {growPatternForNotes} from './pattern-length.js';
 import {NoteRecorder} from './note-recorder.js';
 
@@ -88,4 +88,24 @@ test('a take ends at bar 64: what comes later is refused, nothing goes past the 
  const notes=recorder.stop(270);assert.deepEqual(notes.map(({start,duration})=>[start,duration]),[[255,1]]);
  const p=pattern(1);assert.equal(growPatternForNotes(p,notes),true);assert.equal(p.bars,64);assert.equal(growPatternForNotes(p,[{start:269,duration:1}]),false);assert.equal(p.bars,64);
  const round=new TakePlace({raw:0,round:256});round.move(258,clock(258,[0,8]));assert.equal(round.at,2,'a pattern that plays by itself starts again');
+});
+test('a loop of more than 64 bars: the clip begins at the bar of the playhead and has all its 64 bars',()=>{
+ const loop=takeLoop(clock(280,[0,400]),280),project={clips:[]},p=pattern(1);assert.deepEqual(loop,{start:0,end:400});assert.deepEqual(ownTakeClip(project,p,{beat:280,loop}),{start:280,pattern:false});assert.equal(ownTakeStart(163,loop),160);
+ const own={clips:[clip(280,4)]},grow=growingTake(own,p,{beat:281,loop});assert.deepEqual(grow,{startBeat:1,clipId:'clip-280'},'it grows');
+ const place=new TakePlace({raw:281,startBeat:1}),recorder=new NoteRecorder();recorder.start({startBeat:1,maxBeat:256});const kept=[],lost=[];
+ for(let beat=282;beat<800;beat+=2){const raw=beat%400;for(let at=raw-1.75;at<=raw;at+=.25)if(at>=0){const ended=place.move(at,clock(at,[0,400]));if(ended!==null)recorder.cut(ended);}(recorder.noteOn(60,.8,place.beat,place.at)?kept:lost).push(raw);recorder.noteOff(60,place.beat+.5);}
+ assert.ok(kept.every(raw=>raw>=280)&&lost.every(raw=>raw<280)&&lost.includes(0)&&kept.includes(398),'before the clip nothing is kept');assert.deepEqual([...new Set(recorder.stop(place.beat).map(note=>note.start+280))].sort((x,y)=>x-y),[...new Set(kept)].sort((x,y)=>x-y));
+ for(const [start,end,fits]of [[0,256,true],[0,257,false],[2,258,false],[4,260,true],[100,356,true]])assert.equal(ownTakeStart(end-8,{start,end}),fits?Math.floor(start/4)*4:Math.floor((end-8)/4)*4,start+' to '+end);
+});
+test('the song goes back before the take: notes there are refused, they do not pile up on its first beat',()=>{
+ const place=new TakePlace({raw:16}),recorder=new NoteRecorder();recorder.start({maxBeat:256});place.move(20,clock(20));assert.equal(recorder.noteOn(60,.8,place.beat,place.at),true);recorder.noteOff(60,place.beat+1);
+ place.move(4,clock(4));assert.equal(place.at,-12);assert.equal(recorder.noteOn(62,.8,place.beat,place.at),false);place.move(15.99,clock(15.99));assert.equal(place.at,0,'a hair before it is its beginning');assert.equal(recorder.noteOn(64,.8,place.beat,place.at),true);recorder.noteOff(64,place.beat+1);
+ assert.deepEqual(recorder.stop(place.beat).map(note=>[note.pitch,note.start]),[[64,0],[60,4]]);assert.equal(place.reach,4);
+});
+test('a key in the last moment of the loop does not make the pattern longer',()=>{
+ for(const late of [.05,.012,.009,.004,.0005]){
+  const place=new TakePlace({raw:0}),recorder=new NoteRecorder(),p=pattern(1);recorder.start({maxBeat:256});for(let at=.5;at<8;at+=.5)place.move(at,clock(at,[0,8]));place.move(8-late,clock(8-late,[0,8]));
+  recorder.noteOn(60,.8,place.beat,place.at);const ended=place.move(.2,clock(.2,[0,8]));assert.equal(ended,8);recorder.cut(ended);recorder.noteOff(60,place.beat+.1);const notes=recorder.stop(place.beat+1);
+  assert.ok(notes[0].start<8&&notes[0].start+notes[0].duration<=8+1e-9&&Math.abs(notes[0].start-(8-late))<=.011,late+' '+JSON.stringify(notes));growPatternForNotes(p,notes);assert.equal(p.bars,2,'late '+late);
+ }
 });

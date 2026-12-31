@@ -8,10 +8,12 @@ export function takeLoop(clock,beat){
  const perSec=Number(clock?.bpm)/60,start=Number(clock?.loopStartSec)*perSec,end=Number(clock?.loopEndSec)*perSec;
  return clock?.loopEnabled===true&&start>=0&&end-start>close&&beat<end?{start,end}:null;
 }
-/** The earliest beat the take comes to: with a loop around the playhead that is where the loop starts again. */
-const takeFrom=(beat,loop)=>loop&&beat>=loop.start?loop.start:beat;
+const barOf=beat=>Math.floor(beat/4+1e-6)*4;
+/** The earliest beat the take comes to: with a loop around the playhead that is where the loop starts again. A pattern cannot hold a loop
+ * of more than 64 bars; then the take is about what comes from the playhead on. */
+const takeFrom=(beat,loop)=>loop&&beat>=loop.start&&loop.end-barOf(loop.start)<=MAX_TAKE_BARS*4+close?loop.start:beat;
 /** The bar a take's own clip begins at. */
-export const ownTakeStart=(beat,loop=null)=>Math.floor(takeFrom(beat,loop)/4+1e-6)*4;
+export const ownTakeStart=(beat,loop=null)=>barOf(takeFrom(beat,loop));
 /** The clip a take in the song grows: the only one of its pattern, with the playhead in it or right behind it. */
 function clipAt(project,pattern,beat,loop=null){
  const clips=(project.clips||[]).filter(clip=>clip.patternId===pattern.id),clip=clips[0],length=patternLengthBeats(pattern),raw=clip?.cloudRaw||{};
@@ -38,7 +40,8 @@ export function patternIsEmpty(pattern){return !Object.values(pattern?.notes||{}
  * pattern at which the song's loop starts again; no bar comes after that. */
 export function takeBars(beat,bars,{ahead=.25,end=Infinity}={}){return Math.max(bars,Math.min(MAX_TAKE_BARS,Math.ceil(end/4-1e-6),Math.floor((Math.max(0,beat)+ahead)/4)+1));}
 /** Where a growing take is. `beat` only moves forward: how long a note is held. `at` is the place in the pattern, straight from the
- * song position: a loop may start again as often as it likes, or be switched on or off during the take. `reach`: the furthest `at`.
+ * song position: a loop may start again as often as it likes, or be switched on or off during the take. Below 0 the song is before the
+ * take's clip: nothing can be kept there. `reach`: the furthest `at`.
  * A pattern that plays by itself starts again after `round` beats. */
 export class TakePlace{
  constructor({raw,startBeat=0,round=0}){Object.assign(this,{raw,origin:raw-startBeat,round,beat:startBeat,at:startBeat,reach:startBeat});}
@@ -50,7 +53,7 @@ export class TakePlace{
   const back=this.raw-raw;
   if(back>Math.min(.5,loop?span/2:.5)){if(loop&&raw>=loop.start-close){this.beat+=loop.end-this.raw+Math.max(0,raw-loop.start);ended=loop.end-this.origin;}this.raw=raw;}
   else if(back<0){this.beat-=back;this.raw=raw;}
-  const at=Math.max(0,this.raw-this.origin);this.at=this.round?at%this.round:at;this.reach=Math.max(this.reach,this.at);return ended;
+  const at=this.raw-this.origin;this.at=this.round?Math.max(0,at)%this.round:at>-close?Math.max(0,at):at;this.reach=Math.max(this.reach,this.at);return ended;
  }
 }
 /** How long a pattern clip is drawn while its pattern's new length is being saved: Freestyle keeps a clip that shows its whole
