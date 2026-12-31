@@ -1,3 +1,4 @@
+import {turnsDone} from './audacity-turns.js';
 import {CloudExportController} from './audacity-export.js';
 import {bridgeFetch} from './freestyle-host-transport.js';
 
@@ -24,7 +25,7 @@ export class AudacityExportDialog {
   this.workspace=workspace;this.selectionDownloadAvailable=selectionDownloadAvailable;this.fetchFile=fetchFile;this.pollLimit=pollLimit;this.dialog=null;
   this.controller=new CloudExportController({
    getProject:()=>{const p=workspace.getProject();return {...p,cloud:{...p.cloud,trackId:workspace.engine.session.trackId||p.cloud?.trackId}};},
-   flush:async()=>{if(workspace.engine.interacting)throw new Error('Finish the current edit before exporting.');await workspace.engine.flush();},
+   /* The file has every edit made before it was asked for. */flush:async()=>{await turnsDone(workspace);await workspace.envelopeView?.controller?.saveQueue;await workspace.engine.flush();},
    cloudCall:cloudCall||(async(name,args)=>{const response=await bridgeFetch('modesty-bridge:/call',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,arguments:args})});const data=await response.json();if(!response.ok)throw new Error(data.detail||data.error||'Cloud export request failed.');return data;}),
    onChange:state=>this.render(state),
   });

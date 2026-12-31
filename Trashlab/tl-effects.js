@@ -170,7 +170,7 @@ class EffectCard{
     // Bound to the project and track of this moment, before any wait: a card left behind never reads for the next one.
     if(isEq(this.plugin))this.eq=this.panel.deps.eq(this);else this.controller=this.panel.deps.controller(this);
     await this.panel.deps.idle?.();if(this.gone)return;
-    if(this.eq){await this.eq.load();if(this.gone)return;this.eq.addEventListener?.('change',()=>this.paintEq?.());this.state='ready';this.renderEqSlot();return;}
+    if(this.eq){const read=this.eq.load();if(!this.eq.bands?.length)await read;if(this.gone)return;this.eq.addEventListener?.('change',()=>this.paintEq?.());this.state='ready';this.renderEqSlot();await read;return;}
     await this.panel.deps.read(this.controller,this.plugin);if(this.gone)return;this.state='ready';this.learn();this.render();
    }catch(error){if(this.gone)return;this.state='error';this.panel.deps.log?.('effect-card-read',{message:String(error?.message||error).slice(0,160),code:error?.code??null});this.message(`Its controls could not be read. ${error?.message||''}`.trim(),{retry:true});}
   })();this.loading=run.finally(()=>{this.loading=null;});return this.loading;

@@ -44,9 +44,8 @@ export class AudacitySelectionGesture {
  panel(e,track){
   const w=this.workspace,panel=e.currentTarget?.matches?.('.au-track-panel')?e.currentTarget:e.target.closest?.('.au-track-panel');
   if(e.button!==0||w.lanePan?.operation||e.target.closest('button,input,select,textarea,[contenteditable=true]'))return;
-  // Chrome can retarget the second click to this panel when a range control
-  // becomes disabled between clicks. Its measured control area still owns the
-  // pointer; an ancestor target must not select the entire audio track.
+  // Chrome can retarget the second click to this panel when a control is drawn again between the clicks. Its measured area still owns
+  // the pointer; a click there must not select the entire audio track.
   if(Number.isFinite(e.clientX)&&Number.isFinite(e.clientY)&&[...panel?.querySelectorAll('button,input,select,textarea,[contenteditable=true]')||[]].some(control=>{const r=control.getBoundingClientRect();return r.width>0&&r.height>0&&e.clientX>=r.left&&e.clientX<r.right&&e.clientY>=r.top&&e.clientY<r.bottom;}))return;
   e.preventDefault();w.scroll.focus?.({preventScroll:true});const tracks=w.tracks,indexes=tracks.map(t=>t.index),anchor=w.selectionAnchorTrack,modified=e.metaKey||e.ctrlKey;
   if(modified){if(w.selectedTracks.has(track.index))w.selectedTracks.delete(track.index);else w.selectedTracks.add(track.index);w.selectionAnchorTrack=track.index;}

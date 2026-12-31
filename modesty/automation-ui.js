@@ -69,8 +69,8 @@ export async function openAutomationEditor({project,getProject=()=>project,getCo
   dialog.innerHTML=`<header><span class="automation-icon">⌁</span><strong>Automation editor</strong><span class="automation-cloud">FREESTYLE ENGINE</span><button class="automation-close" aria-label="Close automation editor">×</button></header><div class="automation-body"><div class="automation-top"><label>Clip / parameter<select class="automation-select" aria-label="Automation clip and parameter"></select></label><label>Snap<select class="automation-snap"><option value=".25">¼ beat</option><option value="1">1 beat</option><option value="0">Off</option></select></label><button class="automation-reload" title="Read the current cloud revision">↻ Reload</button></div><div class="automation-detail"></div><div class="automation-graph-wrap"><svg class="automation-graph" viewBox="0 0 800 270" role="img" aria-label="Editable automation envelope. Click to add points, drag to move, right-click to remove."></svg></div><div class="automation-point"><label>Time <input class="automation-time" type="number" min="0" step="0.001"> s</label><label>Value <input class="automation-value" type="number" min="0" max="1" step="0.001"></label><label>Curve <select class="automation-curve"><option>linear</option><option>hold</option><option>bezier</option></select></label><label>Tension <input class="automation-tension" type="range" min="-1" max="1" step="0.01"></label><button class="automation-remove">Remove point</button></div><div class="automation-presets"><span>PRESETS</span><button data-preset="unity">Unity</button><button data-preset="fade-in">Fade in</button><button data-preset="fade-out">Fade out</button><button data-preset="duck">Duck</button></div><p class="automation-status" role="status">Reading cloud automation…</p><footer><span>Point times are relative to this clip. Save sends the envelope to Freestyle.</span><button class="automation-save primary">Save envelope</button></footer></div>`;
   document.body.append(dialog);dialog.showModal();
   const $=selector=>dialog.querySelector(selector),graph=$('.automation-graph'),select=$('.automation-select'),status=$('.automation-status');
-  let envelopes=[],current=null,points=[],selected=0,duration=0,dirty=false,busy=false,closed=false,loadGeneration=0,readError='',writeLocked=false,receipt=null,windowBinding=null;
-  Object.defineProperty(dialog,'automationState',{get:()=>copy({current,points,duration,dirty,busy,readError,writeLocked,receipt})});
+  let envelopes=[],current=null,points=[],selected=0,duration=0,dirty=false,busy=false,saving=false,again=false,closed=false,loadGeneration=0,readError='',writeLocked=false,receipt=null,windowBinding=null;
+  Object.defineProperty(dialog,'automationState',{get:()=>copy({current,points,duration,dirty,busy:busy||saving,readError,writeLocked,receipt})});
   const currentProject=()=>{const live=getProject();return live?.cloud?.projectId||live?.id;};
   const assertScope=()=>{if(closed||getContext()!==context||currentProject()!==projectId)throw new Error('The automation editor’s project changed. Reopen it before editing.');};
   const complete=data=>{if(!data||typeof data!=='object'||hasCanonicalTruncation(data)||data.complete===false||data.has_more===true||data.hasMore===true||data.nextCursor||data.next_cursor)throw new Error('Freestyle returned incomplete automation. Reload all canonical data before editing.');if((data.projectId??data.project_id)!==undefined&&(data.projectId??data.project_id)!==projectId)throw new Error('Freestyle returned automation from a different project.');};
@@ -102,10 +102,10 @@ export async function openAutomationEditor({project,getProject=()=>project,getCo
     render();message(readError|| (current.persisted?`Cloud envelope · revision ${current.revision}`:'Default curve · Save creates a cloud envelope'),!!readError);
   }
   function render(){
-    const disabled=busy||!current||!!readError||writeLocked,curveSelect=$('.automation-curve'),allowDb=gain()&&getAutomationContract()===LIVE_AUTOMATION_CONTRACT;let dbOption=curveSelect.querySelector('[value="db"]');if(allowDb&&!dbOption){dbOption=document.createElement('option');dbOption.value='db';dbOption.textContent='db';curveSelect.append(dbOption);}else if(!allowDb)dbOption?.remove();
+    const disabled=busy||!current||!!readError||writeLocked&&!saving,curveSelect=$('.automation-curve'),allowDb=gain()&&getAutomationContract()===LIVE_AUTOMATION_CONTRACT;let dbOption=curveSelect.querySelector('[value="db"]');if(allowDb&&!dbOption){dbOption=document.createElement('option');dbOption.value='db';dbOption.textContent='db';curveSelect.append(dbOption);}else if(!allowDb)dbOption?.remove();
     select.disabled=busy;$('.automation-reload').disabled=busy;
     for(const input of dialog.querySelectorAll('.automation-point input,.automation-point select,.automation-presets button,.automation-save,.automation-remove'))input.disabled=disabled;
-    $('.automation-save').textContent=busy?'Saving…':'Save envelope';graph.classList.toggle('disabled',!!disabled);
+    graph.classList.toggle('disabled',!!disabled);
     if(!current||readError){graph.innerHTML='';$('.automation-detail').textContent=readError||'';return;}
     $('.automation-detail').textContent=`${current.target?.name||'Volume'} · ${duration.toFixed(3)} s · ${points.length} points · ${current.persisted?'Saved envelope':'Default curve'}`;
     const x=time=>50+time/duration*730,y=value=>20+(1-value)*220;
@@ -134,31 +134,30 @@ export async function openAutomationEditor({project,getProject=()=>project,getCo
   $('.automation-reload').onclick=()=>reload();
   const fromPointer=event=>{const rect=graph.getBoundingClientRect(),svgX=(event.clientX-rect.left)/rect.width*800,svgY=(event.clientY-rect.top)/rect.height*270;let time=clamp((svgX-50)/730,0,1)*duration;const snap=Number($('.automation-snap').value)*60/(Number(project.bpm)||120);if(snap>0)time=Math.round(time/snap)*snap;return{timeSec:clamp(time,0,duration),value:clamp(1-(svgY-20)/220,0,1)};};
   graph.onpointerdown=event=>{
-    if(event.button!==0||busy||!current||readError||writeLocked)return;event.preventDefault();
+    if(event.button!==0||busy||!current||readError||writeLocked&&!saving)return;event.preventDefault();
     const node=event.target.closest('[data-point]');
     if(node)selected=Number(node.dataset.point);else{const position=fromPointer(event);let index=points.findIndex(point=>point.timeSec>position.timeSec);if(index<0)index=points.length;points.splice(index,0,{...position,curve:'linear',tension:0});selected=index;dirty=true;}
     graph.setPointerCapture(event.pointerId);render();
-    graph.onpointermove=move=>{if(busy||readError||writeLocked)return;const position=fromPointer(move);points[selected]={...points[selected],...position};dirty=true;message(`${position.timeSec.toFixed(3)} s · ${formatValue(position.value)} · Unsaved`);render();};
+    graph.onpointermove=move=>{if(busy||readError||writeLocked&&!saving)return;const position=fromPointer(move);points[selected]={...points[selected],...position};dirty=true;message(`${position.timeSec.toFixed(3)} s · ${formatValue(position.value)} · Unsaved`);render();};
     graph.onpointerup=graph.onpointercancel=()=>{graph.onpointermove=null;graph.onpointerup=null;if(dirty)markDirty();else render();};
   };
-  const remove=()=>{if(busy||readError||writeLocked)return;if(points.length<=2){message('Keep at least two points in the envelope.');return;}points.splice(selected,1);selected=Math.min(selected,points.length-1);markDirty();};
-  graph.oncontextmenu=event=>{event.preventDefault();const node=event.target.closest('[data-point]');if(node&&!busy&&!readError&&!writeLocked){selected=Number(node.dataset.point);remove();}};
+  const remove=()=>{if(busy||readError||writeLocked&&!saving)return;if(points.length<=2){message('Keep at least two points in the envelope.');return;}points.splice(selected,1);selected=Math.min(selected,points.length-1);markDirty();};
+  graph.oncontextmenu=event=>{event.preventDefault();const node=event.target.closest('[data-point]');if(node&&!busy&&!readError&&(!writeLocked||saving)){selected=Number(node.dataset.point);remove();}};
   $('.automation-remove').onclick=remove;
-  for(const [selector,field]of [['.automation-time','timeSec'],['.automation-value','value'],['.automation-curve','curve'],['.automation-tension','tension']])$(selector).onchange=event=>{if(!points[selected]||busy||readError||writeLocked)return;points[selected][field]=field==='curve'?event.target.value:Number(event.target.value);markDirty();};
+  for(const [selector,field]of [['.automation-time','timeSec'],['.automation-value','value'],['.automation-curve','curve'],['.automation-tension','tension']])$(selector).onchange=event=>{if(!points[selected]||busy||readError||writeLocked&&!saving)return;points[selected][field]=field==='curve'?event.target.value:Number(event.target.value);markDirty();};
   for(const button of dialog.querySelectorAll('[data-preset]'))button.onclick=()=>{
-    if(busy||readError||writeLocked)return;if(!gain()&&typeof current.defaultValue!=='number'){message('Reload this target’s known default value before applying a preset.',true);return;}
+    if(busy||readError||writeLocked&&!saving)return;if(!gain()&&typeof current.defaultValue!=='number'){message('Reload this target’s known default value before applying a preset.',true);return;}
     const base=gain() ? .25 : current.defaultValue,point=(timeSec,value)=>({timeSec,value,curve:'linear',tension:0});
     const fade=Math.min(duration/2,60/(project.bpm||120));
     points=button.dataset.preset==='fade-in'?[point(0,0),point(fade,base),point(duration,base)]:button.dataset.preset==='fade-out'?[point(0,base),point(duration-fade,base),point(duration,0)]:button.dataset.preset==='duck'?[point(0,base*.15),point(Math.min(duration,.25*60/(project.bpm||120)),base*.15),point(Math.min(duration,60/(project.bpm||120)),base),point(duration,base)]:[point(0,base),point(duration,base)];
     selected=0;markDirty();
   };
   $('.automation-save').onclick=async()=>{
-    if(!current||busy)return;
+    if(!current||busy)return;if(saving){again=true;return;}
     try{preflight();}catch(error){message(error.message,true);return;}
-    busy=true;render();message('Saving envelope in Freestyle…');
+    saving=true;again=false;message('Saving envelope in Freestyle…');
     try{
-      const captured=copy(current),draft=copy(points);await prepareWrite();assertBinding();preflight();
-      if(automationReadbackDifferences({points:draft},{points}).length)throw new Error('The automation draft changed while pending edits were saved.');
+      const captured=copy(current),draft=copy(points);await prepareWrite();assertBinding();
       const generated=automationWrite(captured,draft,projectId),write=captureWriteRequest(generated.name,generated.arguments);
       writeLocked=true;receipt={write:copy(write),raw:null,result:null,readbackRaw:null,readback:null,status:'pending',verified:false};
       const raw=await cloudCall(write.name,write.arguments);assertAutomationJsonValue(raw);receipt.raw=copy(raw);const data=unwrap(raw);receipt.result=copy(data);receipt.status='acknowledged';assertBinding();
@@ -172,8 +171,9 @@ export async function openAutomationEditor({project,getProject=()=>project,getCo
       if(saved.revision!==acknowledged.revision)differences.push('revision');
       if(saved.persisted!==true)differences.push('persisted');
       if(differences.length)throw new Error(`Automation readback differs from the captured write (${differences.join(', ')}). Reload to reconcile; the write will not be retried.`);
-      receipt.verified=true;receipt.status='verified';current=copy(saved);points=copy(saved.points);dirty=false;writeLocked=false;busy=false;render();await onChanged(copy(saved));message('Envelope saved and verified in Freestyle.');
-    }catch(error){if(receipt&&writeLocked){receipt.error={message:error.message,...(error.code?{code:error.code}:{})};receipt.status=receipt.status==='acknowledged'?'unverified':'uncertain';}busy=false;render();message(`${error.message}${writeLocked?' Reload the cloud envelope before saving again.':''}`,true);}
+      receipt.verified=true;receipt.status='verified';current=copy(saved);if(!automationReadbackDifferences({points:draft},{points}).length){points=copy(saved.points);selected=Math.min(selected,points.length-1);dirty=false;}writeLocked=false;saving=false;render();await onChanged(copy(saved));message('Envelope saved and verified in Freestyle.');
+    }catch(error){if(receipt&&writeLocked){receipt.error={message:error.message,...(error.code?{code:error.code}:{})};receipt.status=receipt.status==='acknowledged'?'unverified':'uncertain';}saving=false;again=false;render();message(`${error.message}${writeLocked?' Reload the cloud envelope before saving again.':''}`,true);}
+    if(again&&!closed){again=false;$('.automation-save').onclick();}
   };
   $('.automation-close').onclick=()=>dialog.close();
   dialog.addEventListener('close',()=>{closed=true;loadGeneration++;dialog.remove();},{once:true});

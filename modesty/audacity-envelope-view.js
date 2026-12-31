@@ -4,12 +4,17 @@ import {NATIVE_ENVELOPE_MIN_GAIN,NATIVE_ENVELOPE_MAX_GAIN,InlineEnvelopeControll
 import {channelRows} from './audacity-channel-layout.js';
 import {AudacityEnvelopeHistory} from './audacity-envelope-history-view.js';
 import {TRACK_GUTTER_PX} from './audacity-layout.js';
+import {takeTurn,onScreen} from './audacity-turns.js';
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const svgNS='http://www.w3.org/2000/svg';
 const sourceBinding=(clip,bpm)=>JSON.stringify([canonicalEnvelopeClipId(clip),bpm,clip.start,clip.length,clip.offset,clip.offsetKnown,clip.sourceLength,clip.cloudRaw?.audioOffsetSec,clip.cloudRaw?.audioFullDurationSec,clip.cloudRaw?.effects?.timing]);
 const metadataBinding=metadata=>JSON.stringify([metadata?.clipId,metadata?.revision,metadata?.sampleRate,metadata?.frameCount,metadata?.clipOffsetFrames,metadata?.clipFrameCount,metadata?.startMs]);
-const envelopeBinding=(clip,bpm)=>JSON.stringify([sourceBinding(clip,bpm),clip.volume,clip.audioFileId,clip.sourceId,clip.cloudRaw??null]);
+/** What the gain curve belongs to: the audio and the part of it the clip plays. Moving the clip, muting or naming it changes neither. */
+const near=value=>typeof value==='number'&&Number.isFinite(value)?Math.round(value*1e5)/1e5:value??null;
+const placeOnly=new Set(['startMs','start_ms','laneId','lane_id','updatedAt','updated_at','revision','clipMuted','muted','soloed','solo','name','color','durationSec','duration_sec','audioOffsetSec','audio_offset_sec']);
+const audioOnly=raw=>raw&&typeof raw==='object'&&!Array.isArray(raw)?Object.fromEntries(Object.entries(raw).filter(([name])=>!placeOnly.has(name)).map(([name,value])=>[name,name==='effects'||name==='timing'?audioOnly(value):value])):raw??null;
+const envelopeBinding=(clip,bpm)=>JSON.stringify([canonicalEnvelopeClipId(clip),bpm,near(clip.length),near(clip.offset),clip.offsetKnown,near(clip.sourceLength),clip.volume,clip.audioFileId,clip.sourceId,audioOnly(clip.cloudRaw)]);
 
 /** A clip's native gain envelope is drawn over its waveform, never rendered as local audio. */
 export class AudacityEnvelopeView {
@@ -21,7 +26,9 @@ export class AudacityEnvelopeView {
    resolveWindow:(clip,bpm)=>this.resolveWindow(clip,bpm),
    getContext:()=>this.readContext(),getClipBinding:clip=>this.binding(clip),isCurrentClip:clip=>this.currentClip(clip),
    getAutomationContract:()=>this.automationContract(),
-   beforeBegin:()=>{workspace.assertOwnedEditsSettled?.();this.envelopeHistory?.assertSettled();},prepareWrite:async()=>{workspace.assertOwnedEditsSettled?.();this.envelopeHistory?.assertSettled();await workspace.engine.flush();workspace.assertOwnedEditsSettled?.();this.envelopeHistory?.assertSettled();},cloudCall:(name,args)=>workspace.engine.session.call(name,args),
+   enqueue:send=>takeTurn(workspace,'Gain envelope',send,{step:'envelope'}),// A clip shown the way an unsaved edit leaves it keeps the curve of the saved one.
+   isPicture:(clip,binding)=>{const saved=workspace.layers?.any?workspace.layers.find(clip):null;return !!saved&&this.binding(saved)===binding;},
+   findClip:clip=>workspace.layers?workspace.layers.find(clip):this.clips().find(row=>canonicalEnvelopeClipId(row)===canonicalEnvelopeClipId(clip)),prepareWrite:async()=>{workspace.assertOwnedEditsSettled?.();this.envelopeHistory?.assertSettled();await workspace.engine.flush();workspace.assertOwnedEditsSettled?.();this.envelopeHistory?.assertSettled();},cloudCall:(name,args)=>workspace.engine.session.call(name,args),
    onChange:(_state,clip)=>this.paint(clip),
    onSaved:(state,clip)=>{this.envelopeHistory.register(state.writeReceipt);this.paint(clip);},
   });
@@ -38,18 +45,18 @@ export class AudacityEnvelopeView {
  readContext(){const w=this.workspace,e=w.engine;return JSON.stringify([this.metadataScope(),e.canonicalScope?.()??e.projectId,e.session?.projectId,e.session?.trackId,e.loadVersion||0,e.session?.contextVersion||0,e.session?.closed===true]);}
  readAvailable(){const e=this.workspace.engine,id=this.metadataScope();if(typeof e.canonicalReadable==='function')return e.canonicalReadable(id);return e.ready===true&&!e.loading&&!e.session?.closed&&(!e.projectId||e.projectId===id)&&(!e.session?.projectId||e.session.projectId===id)&&typeof e.session?.call==='function';}
  binding(clip){return envelopeBinding(clip,this.workspace.getProject().bpm);}
- currentClip(clip){if(!this.readAvailable())return false;const id=canonicalEnvelopeClipId(clip),binding=this.binding(clip);return this.clips().some(current=>canonicalEnvelopeClipId(current)===id&&this.binding(current)===binding);}
+ currentClip(clip){if(!this.readAvailable())return false;const id=canonicalEnvelopeClipId(clip),binding=this.binding(clip),has=()=>this.clips().some(current=>canonicalEnvelopeClipId(current)===id&&this.binding(current)===binding);return has()||!!this.workspace.layers?.any&&onScreen(this.workspace,has);}
  waveformState(clip){
   if(this.metadataScope())this.controller.scope();
   if(!this.readAvailable())return this.workspace.engine?.loading?{status:'connecting',envelope:null,reason:'Loading waveform…'}:{status:'unavailable',envelope:null,reason:'Connect the live cloud project to read its gain envelope.'};
-  const state=this.controller.get(clip,{diagnostics:false});if(!state||state.loading)return {status:'pending',envelope:null,reason:'Reading cloud gain envelope…'};
+  const state=this.controller.get(clip,{diagnostics:false});if(!state||state.loading||this.workspace.layers?.any&&this.controller.shifted(clip))return {status:'pending',envelope:null,last:this.controller.lastSeen(clip),reason:'Reading cloud gain envelope…'};
   if(!state.envelope||state.needsReload)return {status:'unavailable',envelope:null,reason:state.error||'The cloud gain envelope is unavailable.'};
   if(!state.window.offsetKnown)return {status:'unavailable',envelope:null,reason:'The clip source offset is unavailable.'};
   const envelope=state.envelope,points=envelope.points;let sameTime=0;const valid=points.every((point,index)=>{sameTime=index>0&&point.timeSec===points[index-1].timeSec?sameTime+1:1;return typeof point.timeSec==='number'&&Number.isFinite(point.timeSec)&&point.timeSec>=0&&typeof point.value==='number'&&Number.isFinite(point.value)&&(index===0||point.timeSec>=points[index-1].timeSec)&&sameTime<=2;});
   if(!valid||!points.length&&!(typeof envelope.defaultValue==='number'&&Number.isFinite(envelope.defaultValue)))return {status:'unavailable',envelope:null,reason:'Freestyle has not returned a complete finite gain curve or a known default.'};
   return {status:'ready',envelope,reason:''};
  }
- visibleClips(){const viewport=this.workspace.scroll?.getBoundingClientRect?.();return this.clips().filter(clip=>{if(clip.patternId||!clip.cloudId&&clip.id!=='backing'&&!clip.isBacking)return false;const el=this.element(clip);if(!el||el.style.visibility==='hidden')return false;const rect=el.getBoundingClientRect();return !(viewport?.bottom>viewport?.top&&rect.bottom>rect.top&&(rect.bottom<=viewport.top+31||rect.top>=viewport.bottom));});}
+ visibleClips(){const viewport=this.workspace.scroll?.getBoundingClientRect?.();return this.clips().filter(clip=>{if(clip.pending||clip.patternId||!clip.cloudId&&clip.id!=='backing'&&!clip.isBacking)return false;const el=this.element(clip);if(!el||el.style.visibility==='hidden')return false;const rect=el.getBoundingClientRect();return !(viewport?.bottom>viewport?.top&&rect.bottom>rect.top&&(rect.bottom<=viewport.top+31||rect.top>=viewport.bottom));});}
  hydrateVisible(){
   if(this.metadataScope())this.controller.scope();
   const context=this.readContext();if(this.hydrationContext!==context){this.hydrationContext=context;this.readQueue.clear();this.readFallbacks.clear();}
@@ -101,7 +108,7 @@ export class AudacityEnvelopeView {
   this.hydrateVisible();
  }
  async load(clip,options={}){try{await this.controller.load(clip,options);this.paint(clip);}catch(error){if(error.name!=='AbortError')this.workspace.onError(error);}}
- async reload(){this.cancel();await this.controller.saveQueue;this.controller.invalidate();this.readQueue.clear();this.readFallbacks.clear();this.sync();const selected=this.clips().find(clip=>clip.id===this.workspace.selectedClip);if(selected&&this.workspace.tool==='envelope')await this.load(selected);}
+ async reload(){await this.controller.saveQueue;if(this.metadataScope())this.controller.scope();if(this.active&&!this.controller.gesture)this.cancel();this.controller.invalidate();this.readQueue.clear();this.readFallbacks.clear();this.sync();const selected=this.clips().find(clip=>clip.id===this.workspace.selectedClip);if(selected&&this.workspace.tool==='envelope')await this.load(selected);}
  handleFocusKey(node){return node?.matches?.('[data-envelope-point]')?{index:node.dataset.envelopePoint,channel:node.closest('[data-envelope-channel]')?.dataset.envelopeChannel??'0',side:node.dataset.envelopeSide,contour:node.dataset.envelopeContour}:null;}
  focusHandle(graph,key){
   if(!graph?.isConnected)return;
@@ -127,7 +134,7 @@ export class AudacityEnvelopeView {
   if(message||!state?.envelope){graph.innerHTML=`<text class="au-envelope-message" x="10" y="22">${esc(message||'No cloud gain envelope')}</text>`;if(focusKey)this.focusHandle(graph,null);return;}
   const capture=this.active?.graph===graph?this.active:null,channelCount=capture?capture.channelCount:this.channelCount(clip),displays=capture?.displays??this.displays(clip,channelCount),channelLayout=capture?capture.channelLayout:this.channelLayout(clip),geometry=envelopeChannelsGeometry(state.envelope,clip,{bpm:this.workspace.getProject().bpm,width,height,maxGain:1,channelCount,channelLayout,displays,sourceWindow:state.window,...this.displayBounds(el)});
   graph.dataset.envelopeChannelCount=String(channelCount);
-  graph.innerHTML=geometry.channels.map(row=>`<svg data-envelope-channel="${row.channel}" x="0" y="${row.top}" width="${width}" height="${row.height}" style="width:${width}px;height:${row.height}px;overflow:hidden" viewBox="0 0 ${width} ${row.height}" overflow="hidden"><path class="au-envelope-line" d="${row.upperPath}"/><path class="au-envelope-line" d="${row.lowerPath}"/>${row.nodes.map(node=>this.handles(node,channelCount,row.channel,row.height)).join('')}</svg>`).join('')+`${state.saving?'<text class="au-envelope-message" x="10" y="22">Saving envelope…</text>':state.needsReload?'<text class="au-envelope-message" x="10" y="22">Reload envelope before editing</text>':''}`;
+  graph.innerHTML=geometry.channels.map(row=>`<svg data-envelope-channel="${row.channel}" x="0" y="${row.top}" width="${width}" height="${row.height}" style="width:${width}px;height:${row.height}px;overflow:hidden" viewBox="0 0 ${width} ${row.height}" overflow="hidden"><path class="au-envelope-line" d="${row.upperPath}"/><path class="au-envelope-line" d="${row.lowerPath}"/>${row.nodes.map(node=>this.handles(node,channelCount,row.channel,row.height)).join('')}</svg>`).join('')+`${state.needsReload?'<text class="au-envelope-message" x="10" y="22">Reload envelope before editing</text>':''}`;
   if(focusKey)this.focusHandle(graph,focusKey);
  }
  handles(node,channelCount,channel,height){
@@ -150,7 +157,7 @@ export class AudacityEnvelopeView {
    const ws=this.workspace;if(ws.engine.playing||ws.paused||ws.engine.recorder?.recording){ws.onError(new Error('Stop cloud audio before editing the gain envelope.'));return;}ws.selectedClip=clip.id;ws.selectedTracks=new Set([clip.track]);ws.paintSelection();
    const state=this.controller.get(clip,{diagnostics:false});
    if(!state||state.needsReload){this.load(clip);return;}
-   if(state.loading||state.saving||ws.busy||ws.engine.applying||ws.clipGesture)return;
+   if(state.loading||ws.clipGesture)return;
    try{
     const channelCount=this.channelCount(clip),channelLayout=structuredClone(this.channelLayout(clip)),row=event.target.closest('[data-envelope-channel]'),rect=graph.getBoundingClientRect(),rows=channelRows(rect.height,channelCount,channelLayout),channelIndex=row?Number(row.dataset.envelopeChannel):envelopeChannelAt(event.clientY-rect.top,rect.height,channelCount,channelLayout),displays=this.displays(clip,channelCount),measured=row?.getBoundingClientRect(),rowRect={top:measured?.height>0?measured.top:rect.top+rows[channelIndex].top,height:measured?.height>0?measured.height:rows[channelIndex].height},channel={channelCount,channelIndex,channelLayout,displays,display:displays[channelIndex],rowRect};
     const node=event.target.closest('[data-envelope-point]'),handle=node?{upper:node.dataset.envelopeSide==='upper',contour:node.dataset.envelopeContour==='inner'}:envelopeHandleAt(state.envelope,envelopeDisplayWindow(state.window,this.displayBounds(this.element(clip))),{x:event.clientX-rect.left,y:event.clientY-rect.top,width:rect.width,height:rect.height,maxGain:1,...channel});Object.assign(channel,handle);
@@ -168,9 +175,9 @@ export class AudacityEnvelopeView {
    }catch(error){ws.engine.interacting=false;this.controller.cancel();ws.onError(error);}
  }
  bind(graph,clip){
-  graph.onpointerdown=event=>{if(this.workspace.tool==='multi'){event.stopPropagation();const lane=graph.closest('.au-lane'),track=this.workspace.tracks.find(track=>track.index===clip.track);if(lane&&track)this.workspace.timelinePointerDown(event,lane,track);return;}this.beginGesture(event,graph,clip);};
+  graph.onpointerdown=event=>{if(this.workspace.tool==='multi'){event.stopPropagation();onScreen(this.workspace,()=>{const lane=graph.closest('.au-lane'),track=this.workspace.tracks.find(track=>track.index===clip.track);if(lane&&track)this.workspace.timelinePointerDown(event,lane,track);});return;}this.beginGesture(event,graph,clip);};
   graph.oncontextmenu=event=>{
-   if(this.workspace.tool==='multi'){const lane=graph.closest('.au-lane'),track=this.workspace.tracks.find(track=>track.index===clip.track);if(lane&&track&&this.workspace.multiToolView?.contextMenu(event,lane,track))return;if(!track||this.workspace.multiToolView?.hit(event,lane,track).action!=='envelope')return;}
+   if(this.workspace.tool==='multi'&&!onScreen(this.workspace,()=>{const lane=graph.closest('.au-lane'),track=this.workspace.tracks.find(track=>track.index===clip.track);if(lane&&track&&this.workspace.multiToolView?.contextMenu(event,lane,track))return false;return !!track&&this.workspace.multiToolView?.hit(event,lane,track).action==='envelope';}))return;
    event.preventDefault();event.stopPropagation();const node=event.target.closest('[data-envelope-point]');
    if(!node){this.workspace.menu(event,[['Reload cloud envelope','',()=>this.load(clip,{force:true})],['Precise envelope editor…','',()=>this.workspace.automation(clip)]]);return;}
    this.workspace.menu(event,[['Remove envelope point','',()=>this.remove(clip,Number(node.dataset.envelopePoint))],['Precise envelope editor…','',()=>this.workspace.automation(clip)]]);

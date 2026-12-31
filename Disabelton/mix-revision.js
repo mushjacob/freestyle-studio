@@ -279,7 +279,7 @@ export class MixRevisionTracker{
   }
  }
  async loop(generation){
-  let delay=0,notBefore=0;
+  let delay=0,notBefore=0;this.empty=0;
   while(generation===this.generation){
    if(delay>0){await this.rest(delay,generation,notBefore);if(generation!==this.generation)return;delay=0;}
    try{
@@ -301,6 +301,8 @@ export class MixRevisionTracker{
     if(generation!==this.generation||error?.name==='AbortError')return;
     this.stats.errors++;this.lastError={code:error?.code??null,status:error?.status??null,message:String(error?.message||error).slice(0,200)};this.notify();
     if(error?.status===409&&error?.code==='engine_update_required'){this.supported=false;this.notify();return;}
+    // A new project is read before its first track is there: ask again until it is, also when that takes a while.
+    if(error?.code==='project_empty'){delay=Math.min(5000,Math.round(this.backoffMs*1.5**Math.min(6,this.empty++)));notBefore=0;continue;}
     if([400,404].includes(error?.status))return;
     // Asking again does not bring a sign-in back: once a minute is enough to notice that it is.
     this.failures=[401,403].includes(error?.status)?11:this.failures+1;delay=Math.min(this.maxBackoffMs,Math.round(this.backoffMs*2**Math.min(10,this.failures-1)*(1+this.random()*.5)));notBefore=this.now()+this.backoffMs;

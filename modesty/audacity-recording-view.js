@@ -9,6 +9,7 @@
  * the browser's own input-level statistic for that uplink track. Nothing is analysed, mixed or played locally.
  */
 import {meterLevelPercent} from './audacity-meter-view.js';
+import {onScreen,turnsDone} from './audacity-turns.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LEVEL_HZ=20;
 
@@ -70,6 +71,11 @@ export class AudacityRecordingView{
   this.mark();this.status('Starting the microphone…');this.sync();
   try{
    if(engine.playing)await engine.stop();
+   // A track that was only just added: the take starts on it as soon as Freestyle has made it.
+   if(String(take.laneId).startsWith('pending-')){
+    await turnsDone(w);if(this.take!==take)return null;
+    take.laneId=w.savedLane(take.laneId);if(String(take.laneId).startsWith('pending-'))throw new Error('The new track was not added, so there is nothing to record on.');this.sync();
+   }
    // Freestyle's own recorder adds the track itself, inside the click the microphone needs.
    if(plan.newTrack&&!engine.hostRecording){
     if(!this.createTrack)throw new Error('Add an audio track before recording.');
@@ -98,7 +104,7 @@ export class AudacityRecordingView{
    // Placed: the clip is on its track and already plays; Freestyle finishes scanning and storing it in the background.
    const confirming=!!result?.placed&&!result?.persisted&&typeof result?.confirmed?.then==='function';
    this.status(result?.placementPending?'Take uploaded to Freestyle; its timeline placement is waiting for engine sync.':confirming?'Take is on the track. Freestyle is finishing the save…':'Recording saved.');
-   take.saved=true;this.w.render?.();await this.settle(take,result?.clipId);this.timings.saveMs=Math.round(this.now()-stopped);
+   take.saved=true;take.clipId=result?.clipId?String(result.clipId):null;this.w.render?.();await this.settle(take,result?.clipId);this.timings.saveMs=Math.round(this.now()-stopped);
    if(confirming)this.confirm(result,stopped);
    return result;
   }catch(error){this.onTakeFailed?.(error,engine.lastTake);throw error;}
@@ -142,19 +148,21 @@ export class AudacityRecordingView{
  stopLoop(){if(this.frame!=null){this.cancelRaf(this.frame);this.frame=null;}}
  /** Keep the record head on screen, as the timeline scrolls while recording. */
  follow(){const w=this.w,take=this.take,head=take.startSec+take.duration,width=w.viewWidth(),right=w.leftSec+width/w.scale;if(head>right-12/w.scale||head<w.leftSec)w.setLeftSec(Math.max(0,head-width/w.scale*.75));w.timeToolbar?.updatePosition?.(head);}
- lane(){const w=this.w,track=(w.tracks||[]).find(item=>item.laneId===this.take?.laneId);return track?w.root.querySelector(`.au-lane[data-track="${track.index}"]`):null;}
+ lane(id=this.take?.laneId){const w=this.w,track=(w.tracks||[]).find(item=>item.laneId===id);return track?w.root.querySelector(`.au-lane[data-track="${track.index}"]`):null;}
  /** Called after every workspace render: the take element is re-attached to its lane. */
  sync(){if(this.take)this.paint();else for(const node of this.w.root?.querySelectorAll('.au-recording-clip')||[])node.remove();}
+ /** The saved clip of this take as it is on screen: the drawn waveform goes where it goes. Undefined when it is gone again. */
+ savedClip(id){const w=this.w;return onScreen(w,()=>(w.getProject().audioClips||[]).find(row=>String(row.cloudId||row.id)===id));}
  paint(){
-  const take=this.take,w=this.w;if(!take||!w.root)return;const lane=this.lane();
+  const take=this.take,w=this.w;if(!take||!w.root)return;const clip=take.clipId?this.savedClip(take.clipId):null,lane=clip?this.lane(clip.laneId):this.lane();
   let element=w.root.querySelector('.au-recording-clip');
-  if(!lane){element?.remove();return;}
+  if(clip)take.seen=true;if(!lane||!clip&&take.seen){element?.remove();return;}
   if(!element||element.parentElement!==lane){element?.remove();element=lane.ownerDocument.createElement('div');element.className='au-clip au-recording-clip';element.setAttribute('role','status');element.innerHTML='<div class="au-clip-head"><span></span></div><div class="au-clip-body"></div>';lane.append(element);}
-  const width=w.viewWidth(),viewEnd=w.leftSec+width/w.scale,start=take.startSec,end=start+Math.max(take.duration,0),left=Math.max(start,w.leftSec),right=Math.min(end,viewEnd),pixels=Math.max(2,(right-left)*w.scale);
+  const width=w.viewWidth(),viewEnd=w.leftSec+width/w.scale,start=clip?w.seconds(clip.start):take.startSec,from=clip?w.seconds(clip.offset||0):0,end=start+Math.max(clip?w.seconds(clip.length):take.duration,0),left=Math.max(start,w.leftSec),right=Math.min(end,viewEnd),pixels=Math.max(2,(right-left)*w.scale);
   element.dataset.phase=take.phase;element.hidden=right<left&&take.phase!=='arming';
   element.style.left=w.timeToX(left)+'px';element.style.width=pixels+'px';
   element.querySelector('.au-clip-head span').textContent=take.phase==='arming'?'Starting…':take.phase==='saving'?'Saving take…':'Recording';
-  const body=element.querySelector('.au-clip-body'),height=Math.max(8,body.clientHeight||Math.max(8,(lane.clientHeight||150)-22)),middle=height/2,columns=levelColumns(take.levels,{fromSec:Math.max(0,left-start),toSec:Math.max(0,right-start),pixelsPerSecond:w.scale});
+  const body=element.querySelector('.au-clip-body'),height=Math.max(8,body.clientHeight||Math.max(8,(lane.clientHeight||150)-22)),middle=height/2,columns=levelColumns(take.levels,{fromSec:from+Math.max(0,left-start),toSec:from+Math.max(0,right-start),pixelsPerSecond:w.scale});
   let path='';for(const [x,level] of columns){const half=Math.max(.5,Math.min(1,level)*middle*.92);path+=`M${x+.5} ${(middle-half).toFixed(1)}V${(middle+half).toFixed(1)}`;}
   body.innerHTML=`<svg class="au-recording-wave" viewBox="0 0 ${Math.max(1,Math.ceil(pixels))} ${height}" width="${Math.max(1,Math.ceil(pixels))}" height="${height}" preserveAspectRatio="none" aria-label="${esc(take.phase==='saving'?'Recorded take being saved':'Recording input level')}"><path d="${path}"/></svg>`;
  }

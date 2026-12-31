@@ -1,3 +1,4 @@
+import {turnsDone} from './audacity-turns.js';
 import {createClipWaveformTransport} from './cloud-waveform.js';
 import {planZeroCrossingWindow,selectAtZeroCrossings} from './audacity-zero-crossing.js';
 const clone=value=>structuredClone(value);
@@ -21,9 +22,8 @@ export class AudacityZeroCrossings{
  projectId(){const p=this.w.getProject();return p.cloud?.projectId||p.id;}
  context(){const w=this.w,e=w.engine,s=e.session;return {projectId:this.projectId(),engineProjectId:e.projectId,sessionProjectId:s?.projectId,trackId:s?.trackId||undefined,loadVersion:e.loadVersion||0,contextVersion:s?.contextVersion||0,capabilityContext:w.capabilityContext??null,capabilityGeneration:w.capabilityGeneration??0};}
  projectRate(){const p=this.w.getProject(),raw=p.cloud?.rawState,session=this.w.engine.session?.rawState,projectRate=raw?.transport?.sample_rate??raw?.sample_rate,sessionRate=session?.transport?.sample_rate,rate=projectRate??sessionRate;if(!integer(rate,1))throw new Error('At Zero Crossings needs the actual cloud project sample rate.');if(projectRate!==undefined&&sessionRate!==undefined&&projectRate!==sessionRate)throw new Error('The visible project and native session sample rates are not synchronized. Refresh the project.');return rate;}
- assertIdle(){const w=this.w,e=w.engine;if(w.busy||e.interacting||e.applying||e.pending||w.clipGesture||w.selectionGesture?.active||w.envelopeView?.active||w.loopRegion?.active||w.viewport?.pinDrag)throw new Error('Finish the current cloud edit or gesture before selecting at zero crossings.');}
  capture(){
-  const w=this.w,p=w.getProject(),e=w.engine,s=e.session;this.assertIdle();
+  const w=this.w,p=w.getProject(),e=w.engine,s=e.session;
   if(w.capabilityContext!=null&&typeof w.cloudContext==='function'&&w.capabilityContext!==w.cloudContext())throw new Error('Refresh the current cloud waveform tool capability before selecting at zero crossings.');
   if(w.waveformSupported!==true||!e.ready||e.loading||s?.closed||typeof s?.call!=='function')throw new Error('At Zero Crossings needs the supported live cloud waveform reader.');
   const context=this.context();if(!opaque(context.projectId)||e.projectId&&e.projectId!==context.projectId||s.projectId&&s.projectId!==context.projectId)throw new Error('Load the current cloud project before selecting at zero crossings.');
@@ -44,7 +44,7 @@ export class AudacityZeroCrossings{
  assertCurrent(captured){
   const w=this.w,e=w.engine,p=w.getProject();
   if(!captured.active||w.waveformSupported!==true||!e.ready||e.loading||e.session?.closed||signature(this.context())!==signature(captured.context)||this.projectRate()!==captured.projectRate||p.bpm!==captured.bpm||signature(w.selection)!==captured.selectionKey||signature([...w.selectedTracks].sort((a,b)=>a-b))!==signature(captured.indexes))throw changed('The project, native session, waveform capability, sample rate or selection changed during its zero-crossing read.');
-  this.assertIdle();const tracks=w.tracks,canonical=new Map((p.audioClips||[]).map(clip=>[String(clip.id),clip]));
+  const tracks=w.tracks,canonical=new Map((p.audioClips||[]).map(clip=>[String(clip.id),clip]));
   for(const lane of captured.lanes){const actual=tracks.find(track=>track.index===lane.index);if(!actual||actual.laneId!==lane.laneId||actual.channel?.type!==lane.type||actual.clips.length!==lane.clips.length||actual.clips.some(clip=>clip.patternId))throw changed('The selected lane layout changed during its zero-crossing read.');
    for(const source of lane.clips){const current=canonical.get(String(source.clip.id));if(!current||clipId(current)!==source.id||sourceSignature(current)!==source.signature||!actual.clips.some(clip=>String(clip.id)===String(source.clip.id)))throw changed('An audio source changed during its zero-crossing read.');}
   }
@@ -94,12 +94,17 @@ export class AudacityZeroCrossings{
   });this.assertCurrent(captured);return tracks;
  }
  adjust(){
-  if(this.pending)return this.pending;let captured;try{captured=this.capture();}catch(error){return Promise.reject(error);}
-  const operation=Promise.resolve().then(async()=>{
+  if(this.pending)return this.pending;const asked=()=>signature([this.w.getProject()?.cloud?.projectId??null,this.w.selection,[...this.w.selectedTracks]]),first=asked();
+  const operation=(async()=>{for(let left=2;;left--){await turnsDone(this.w);if(asked()!==first)throw changed('Something else was selected before the zero crossings were found.');try{return await this.adjustNow();}catch(error){if(error.name!=='AbortError'||!left||asked()!==first)throw error;}}})().finally(()=>{if(this.pending===operation)this.pending=null;});
+  this.pending=operation;return operation;
+ }
+ adjustNow(){
+  let captured;try{captured=this.capture();}catch(error){return Promise.reject(error);}
+  return Promise.resolve().then(async()=>{
    await this.loadMetadata(captured);const startTracks=await this.endpoint(captured,captured.selection.start),endTracks=captured.selection.end===captured.selection.start?undefined:await this.endpoint(captured,captured.selection.end);this.assertCurrent(captured);
    const result=selectAtZeroCrossings(captured.selection,{projectRate:captured.projectRate,startTracks,endTracks}),selection={...captured.selection,...result.selection};
    if(!Number.isFinite(selection.start)||!Number.isFinite(selection.end)||selection.start<0||selection.end<selection.start)throw new Error('The native zero-crossing result lies outside this workspace’s nonnegative time selection. The original selection was retained.');
    this.assertCurrent(captured);if(result.changed){this.w.selection=selection;this.w.paintSelection();}return {...result,selection,readCalls:captured.readCalls};
-  }).finally(()=>{captured.active=false;if(this.pending===operation)this.pending=null;});this.pending=operation;return operation;
+  }).finally(()=>{captured.active=false;});
  }
 }

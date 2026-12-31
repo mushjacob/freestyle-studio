@@ -77,7 +77,7 @@ export function mountMixerEqSection({projectId,laneId,trackId=null,laneName='Tra
  root.innerHTML=`<div class="mixer-eq-graph"><svg class="mixer-eq-curve" aria-hidden="true" focusable="false"><path class="mixer-eq-grid major"/><path class="mixer-eq-grid zero"/><path class="mixer-eq-line"/><g class="mixer-eq-readouts"></g><g class="mixer-eq-bands"></g><path class="mixer-eq-corner"/></svg></div><div class="mixer-eq-faders" role="group" aria-label="Band gain"></div><span class="mixer-eq-title" aria-hidden="true">Equalizer</span><div class="mixer-eq-knobs" role="group" aria-label="Band frequency and bandwidth">${COMB_GLYPH}${ARROW_GLYPH}</div><p class="mixer-eq-status" role="status"></p>`;
  const $=selector=>root.querySelector(selector),svg=$('.mixer-eq-curve'),faders=$('.mixer-eq-faders'),knobs=$('.mixer-eq-knobs'),status=$('.mixer-eq-status'),line=$('.mixer-eq-line'),bandLayer=$('.mixer-eq-bands'),readoutLayer=$('.mixer-eq-readouts');
  const scopeIds={projectId,laneId,trackId};let inFlight=0,destroyed=false,scale=null,hover=null;
- const make=(send,hooks={})=>new LaneEqController({send,...scopeIds,...hooks,log});
+ const make=(send,hooks={})=>new LaneEqController({send,...scopeIds,look:band=>MIXER_EQ_BANDS[band.band]?shown(band,MIXER_EQ_BANDS[band.band]):band,...hooks,log});
  // Undo/Redo: a history-scoped writer. While this section is open and idle, the band it last
  // confirmed (from a write reply or read) is the guard, so the step is ONE write confirmed by
  // its reply (QA round 23: read → write → read took 1128 ms).
@@ -250,10 +250,10 @@ export function mountMixerEqSection({projectId,laneId,trackId=null,laneName='Tra
  if(unavailable){root.title=unavailable;root.setAttribute('aria-disabled','true');root.setAttribute('aria-description',unavailable);}
  paint();
  // A refused first read (the app is busy opening the project, a transient network error) is
- // shown as it is and read again a few times; the controls stay disabled until a read succeeds.
+ // shown as it is and read again a few times; what is turned meanwhile is put on top of the read that succeeds.
  let retries=0,retryTimer=null;
  const load=()=>eq.load().then(()=>{status.textContent=eq.target?.live===false?'Saved EQ (lane not in the live session)':'';root.removeAttribute('title');paint();},error=>{status.textContent=error.message;root.title=error.message;log('mixer-eq-load-error',{laneId,code:error?.code??null,status:error?.status??null,retry:retries});paint();
-  if(!destroyed&&retries<MIXER_EQ_LOAD_RETRIES.length)retryTimer=view.setTimeout(()=>{retryTimer=null;if(!destroyed&&!eq.bands.length)load();},MIXER_EQ_LOAD_RETRIES[retries++]);});
+  if(!destroyed&&retries<MIXER_EQ_LOAD_RETRIES.length)retryTimer=view.setTimeout(()=>{retryTimer=null;if(!destroyed&&!eq.target)load();},MIXER_EQ_LOAD_RETRIES[retries++]);});
  const ready=eq?load():Promise.resolve();
  return{element:root,controller:eq,ready,laneId:eq?laneId:null,unavailable:unavailable||null,
   /** The scale in use, each band's point and its readout's anchor (CSS px in the graph): for layout checks. */

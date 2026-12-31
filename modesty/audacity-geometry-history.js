@@ -1,15 +1,21 @@
 import {definiteCloudRejection,retainInProgress,isIdempotencyInProgress,captureWriteRequest,replayKnownBusyWrite} from './cloud-errors.js';
-import {importHistoryStateKey} from './audacity-import-history.js';
+import {sameHistoryState} from './audacity-import-history.js';
+import {finishedClip,carryFinished,storedMs,storedSeconds} from './finished-clips.js';
 import {audioAttachArguments} from './cloud-audio-import.js';
 import {assertCompleteCanonicalData,normalizeCloudProject} from './cloud-session.js';
-import {warnEngineOrphans,engineNeedsReconcile,requestEngineReconcile,pendingEngineReconcile,callWithEngineRetry} from './audacity-edit-queue.js';
+import {warnEngineOrphans,engineNeedsReconcile,requestEngineReconcile,pendingEngineReconcile,callWithEngineRetry,movingTimeline} from './audacity-edit-queue.js';
 import {createFreestyleRangeAdapters,unwrapRangeEditResult,batchPostCommitError} from './audacity-range-edit.js';
 const clone=v=>structuredClone(v),stable=v=>Array.isArray(v)?v.map(stable):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
 const key=v=>JSON.stringify(stable(v));
 const freeze=v=>{if(v&&typeof v==='object'){for(const child of Object.values(v))freeze(child);Object.freeze(v);}return v;};
 const sourceKey=v=>key(Object.fromEntries(Object.entries(v).filter(([k])=>!['startMs','durationSec','audioOffsetSec','createdAt','updatedAt','created_at','updated_at'].includes(k))));
 const timing=c=>({start_ms:c.startMs,duration_sec:c.durationSec,audio_offset_sec:c.audioOffsetSec});
-const geometryKey=state=>importHistoryStateKey({...state,envelopes:[]});
+/** The same recording: unchanged, or finished by Freestyle since the view read it. */
+const sameSource=(old,row)=>sourceKey(old)===sourceKey(row)||finishedClip(old,row)&&sourceKey(carryFinished(clone(old),new Map([[row.id,{from:old,to:row}]])))===sourceKey(row);
+/** `state` with the clips `ids` as they are in `target`. */
+function withClips(state,target,ids){const own=new Set(ids),next=clone(state);next.project.clips=[...next.project.clips.filter(clip=>!own.has(clip.id)),...clone(target.project.clips.filter(clip=>own.has(clip.id)))];if(next.project.counts&&Object.hasOwn(next.project.counts,'clips'))next.project.counts.clips=next.project.clips.length;return next;}
+const sameLength=(row,seconds)=>close(row.durationSec,seconds)||Math.abs(row.durationSec-seconds)<=.002;
+const sameGeometry=(actual,expected,ids)=>sameHistoryState({...actual,envelopes:[]},{...expected,envelopes:[]},{ids});
 const close=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=1e-7;
 function geometryModel(p){const n=clone(p);delete n.cloud;delete n.selectedPattern;for(const c of n.audioClips??[]){delete c.cloudRaw;delete c.cloudRuntime;for(const k of ['start','length','offset','engineLoaded','engineTrackId','engineClipId','engineState','cloudTrackIndex'])delete c[k];}return n;}
 const moveLane=lane=>lane&&['audio','vocal'].includes(lane.kind)&&!['pattern','instrument','midi','backing'].includes(lane.trackType)&&lane.id!=='backing'&&!lane.id.startsWith('backing:');
@@ -63,7 +69,7 @@ export class AudacityGeometryHistory{
   if(entry.kind==='lane-move')this.validateMove(record,payload);
   if(engineNeedsReconcile(payload)||batchPostCommitError(payload))requestEngineReconcile(this.w,{reason:'geometry'});/* committed; resync the engine once, never re-send */
   if(entry.kind!=='lane-move'&&payload?.applied===false||isIdempotencyInProgress(payload))throw Object.assign(new Error('The geometry write has no terminal applied receipt.'),{code:'idempotency_in_progress'});
-  const revision=payload?.timelineRevision??payload?.timeline_revision,state=clone(target);state.project.timelineRevision=typeof revision==='string'&&revision?revision:null;
+  const revision=payload?.timelineRevision??payload?.timeline_revision,state=direction==='edit'||!record.previous?clone(target):withClips(record.previous,target,entry.ids);state.project.timelineRevision=typeof revision==='string'&&revision?revision:null;
   {const inverse=payload?.undo?.inverse_ops;if(entry.kind!=='lane-move'&&Array.isArray(inverse)&&inverse.length){const guarded=inverse.map(op=>{if(op.expected||!['update','remove'].includes(op.op))return clone(op);const after=state.project.clips.find(row=>row.id===op.id);return after?{...clone(op),expected:timing(after)}:clone(op);});if(direction==='undo')entry.redoOps=guarded;else entry.undoOps=guarded;}}/* prefer the server-computed inverse (328) */
   record.status='acknowledged';record.acknowledgedAt=Date.now();if(this.pending.get(c.projectId)===record)this.pending.delete(c.projectId);
   if(state.project.timelineRevision)this.known.set(c.projectId,{contextKey:key(c),state});else this.known.delete(c.projectId);
@@ -106,9 +112,9 @@ export class AudacityGeometryHistory{
   const initial=await this.baseline(c);const target=clone(initial),ops=[];
   for(const {old:o,next:n}of changes){
    const id=o.cloudId||o.id,row=initial.project.clips.find(v=>v.id===id);
-   if(!row||o.offsetKnown!==true||o.laneId!==row.laneId||!close(row.startMs,o.start*60000/before.bpm)||!close(row.durationSec,o.length*60/before.bpm)||!close(row.audioOffsetSec,o.offset*60/before.bpm))throw new Error('The clip source, lane or timing changed. Refresh before moving or trimming it.');
-   if(o.cloudRaw&&sourceKey(o.cloudRaw)!==sourceKey(row))throw new Error('The clip source or metadata changed during the gesture. Refresh before editing.');
-   const t={start_ms:n.start*60000/before.bpm,duration_sec:n.length*60/before.bpm,audio_offset_sec:n.offset*60/before.bpm};
+   if(!row||o.offsetKnown!==true||o.laneId!==row.laneId||!close(row.startMs,o.start*60000/before.bpm)||!sameLength(row,o.length*60/before.bpm)||!close(row.audioOffsetSec,o.offset*60/before.bpm))throw new Error('The clip source, lane or timing changed. Refresh before moving or trimming it.');
+   if(o.cloudRaw&&!sameSource(o.cloudRaw,row))throw new Error('The clip source or metadata changed during the gesture. Refresh before editing.');
+   const t={start_ms:n.start===o.start?row.startMs:storedMs(n.start*60000/before.bpm),duration_sec:n.length===o.length?row.durationSec:storedSeconds(n.length*60/before.bpm),audio_offset_sec:n.offset===o.offset?row.audioOffsetSec:storedSeconds(n.offset*60/before.bpm)};
    if(!Object.values(t).every(Number.isFinite)||t.start_ms<0||t.duration_sec<=0||t.audio_offset_sec<0)throw new Error('Choose a valid nonnegative audio source window.');
    ops.push({op:'update',id,...t,expected:timing(row)});Object.assign(target.project.clips.find(v=>v.id===id),{startMs:t.start_ms,durationSec:t.duration_sec,audioOffsetSec:t.audio_offset_sec});
   }
@@ -123,9 +129,9 @@ export class AudacityGeometryHistory{
   this.assertContext(context);this.w.assertOwnedEditsSettled?.({except:'geometry'});if(this.active||this.pending.has(context.projectId))throw new Error('Verify the pending clip geometry receipt before another edit.');
   const added=after.project.clips.filter(row=>!before.project.clips.some(old=>old.id===row.id));if(added.length!==1||added[0].id!==clipId||before.project.clips.length+1!==after.project.clips.length)throw new Error('The dropped audio must add exactly one owned clip.');
   const comparison=clone(after);comparison.project.clips=comparison.project.clips.filter(row=>row.id!==clipId);comparison.envelopes=(comparison.envelopes??[]).filter(row=>(row.clipId??row.clip_id)!==clipId);if(comparison.project.counts&&Object.hasOwn(comparison.project.counts,'clips'))comparison.project.counts.clips=comparison.project.clips.length;
-  if(importHistoryStateKey(comparison)!==importHistoryStateKey(before))throw new Error('Other tracks changed during the audio drop. It was saved but has no Undo entry.');
   const clip=added[0],native=nativeDeferred?null:this.nativeSourceFor(context,clip);
-  const entry={kind:'drop-import',context:clone(context),before:clone(before),after:clone(after),ids:[clipId],nativeSource:native?freeze(native):null};this.stack(this.past,context.projectId).push(entry);this.w.recordOwnedHistory?.('geometry',context.projectId);return entry;
+  // What was edited elsewhere in the meantime stays: before is what is there now without the clip.
+  const entry={kind:'drop-import',context:clone(context),before:comparison,after:clone(after),ids:[clipId],nativeSource:native?freeze(native):null};this.stack(this.past,context.projectId).push(entry);this.w.recordOwnedHistory?.('geometry',context.projectId);return entry;
  }
  /** The background attach of a dropped clip reports its now-live native source. */
  adoptDropNative(clipId){const c=this.context(),entry=[...this.stack(this.past,c.projectId),...this.stack(this.future,c.projectId)].find(row=>row.kind==='drop-import'&&row.ids[0]===clipId);if(!entry||entry.nativeSource)return;const clip=entry.after.project.clips.find(row=>row.id===clipId);try{entry.nativeSource=freeze(this.nativeSourceFor(c,clip));}catch{}}
@@ -160,7 +166,7 @@ export class AudacityGeometryHistory{
   if(key(geometryModel(before))!==key(geometryModel(comparison))||next.length!==old.length||next.offset!==old.offset)throw new Error('Finish the cross-track move separately from trims, gain or other edits.');
   if(!Number.isFinite(before.bpm)||before.bpm<=0||!Number.isFinite(next.start)||next.start<0||old.offsetKnown!==true)throw new Error('A known source window and finite timeline position are required for cross-track movement.');
   const initial=await this.baseline(context);const row=initial.project.clips.find(clip=>clip.id===(old.cloudId||old.id));
-  if(!row||row.laneId!==old.laneId||old.cloudRaw&&sourceKey(old.cloudRaw)!==sourceKey(row)||!close(row.startMs,old.start*60000/before.bpm)||!close(row.durationSec,old.length*60/before.bpm)||!close(row.audioOffsetSec,old.offset*60/before.bpm))throw new Error('The imported clip source or geometry changed during the cross-track gesture.');
+  if(!row||row.laneId!==old.laneId||old.cloudRaw&&!sameSource(old.cloudRaw,row)||!close(row.startMs,old.start*60000/before.bpm)||!sameLength(row,old.length*60/before.bpm)||!close(row.audioOffsetSec,old.offset*60/before.bpm))throw new Error('The imported clip source or geometry changed during the cross-track gesture.');
   const laneIds=before.cloud?.timelineLaneIds;if(!Number.isSafeInteger(next.track)||next.track<0||!Array.isArray(laneIds)||laneIds[next.track]!==next.laneId||next.laneId===old.laneId)throw new Error('Choose one existing canonical destination audio row.');
   const startMs=Math.round(next.start*60000/before.bpm);if(!Number.isSafeInteger(startMs)||startMs<0)throw new Error('Choose a supported nonnegative integer-millisecond move position.');
   const prepared=await this.prepareMove(context,initial,row.id,next.laneId),target=clone(prepared.state),targetClip=target.project.clips.find(clip=>clip.id===row.id);targetClip.laneId=next.laneId;targetClip.startMs=startMs;
@@ -177,7 +183,7 @@ export class AudacityGeometryHistory{
   if(record.entry.kind==='lane-move'){
    const m=record.move,args={project_id:record.entry.context.projectId,track_id:record.entry.context.trackId,action:'move_clip_to_lane',arguments:{clip_id:m.clipId,lane_id:m.laneId,start_ms:m.startMs,expected:{lane_id:m.expectedLane,start_ms:m.expectedStart}},idempotency_key:record.idempotencyKey,if_match:record.ifMatch};
    if(!record.request)Object.defineProperty(record,'request',{value:freeze({name:'execute_pro_action',arguments:clone(args)}),enumerable:true});else if(record.request.name!=='execute_pro_action'||key(record.request.arguments)!==key(args))throw new Error('The original cross-track request changed. Its retained key will not describe a new intent.');
-   const raw=await this.w.engine.session.call(record.request.name,clone(record.request.arguments)),payload=unwrapRangeEditResult(raw);
+   const raw=await movingTimeline(this.w,(name,args)=>this.w.engine.session.call(name,args),record.request.name,clone(record.request.arguments))(),payload=unwrapRangeEditResult(raw);
    if(isIdempotencyInProgress(payload)||['queued','pending','running','processing','accepted','in_progress'].includes(String(payload.status??payload.state??'').toLowerCase()))throw Object.assign(new Error('The original cross-track move is still running.'),{code:'idempotency_in_progress',result:raw});
    return {payload:clone(payload),sourceReceipt:clone(raw)};
   }
@@ -201,7 +207,7 @@ export class AudacityGeometryHistory{
   if(receipt.ok!==true&&receipt.attached!==true&&!(Number.isSafeInteger(receipt.clip_id)&&receipt.clip_id>=0&&Number.isSafeInteger(receipt.track_id)&&receipt.track_id>=0))throw new Error('The move attachment has no terminal success receipt.');return receipt;
  }
  async moveReadback(record,target){
-  const c=record.entry.context;this.assertContext(c);await this.w.engine.session.refresh();this.assertContext(c);const actual=await this.w.clipboard.read(c);this.assertContext(c);record.readback=clone(actual);if(importHistoryStateKey(actual)!==importHistoryStateKey(target))throw new Error('The moved source, complete canonical metadata or envelopes changed during native attachment.');return actual;
+  const c=record.entry.context;this.assertContext(c);await this.w.engine.session.refresh();this.assertContext(c);const actual=await this.w.clipboard.read(c);this.assertContext(c);record.readback=clone(actual);if(!sameHistoryState(actual,target,{ids:record.entry.ids}))throw new Error('The moved source, complete canonical metadata or envelopes changed during native attachment.');return actual;
  }
  async ensureMoveNative(record,target){
   const {entry}=record,c=entry.context,clip=target.project.clips.find(row=>row.id===entry.ids[0]);this.validateMove(record,record.receipt?.payload);
@@ -232,7 +238,7 @@ export class AudacityGeometryHistory{
   const {entry,direction}=record,c=entry.context,target=direction==='undo'?entry.before:entry.after;this.assertContext(c);
   if(entry.kind==='lane-move')this.validateMove(record,record.receipt?.payload);
   await this.w.engine.session.refresh();this.assertContext(c);const actual=await this.w.clipboard.read(c);this.assertContext(c);record.readback=clone(actual);
-  if(importHistoryStateKey(actual)!==importHistoryStateKey(target))throw new Error('The saved clip geometry, source metadata or automation differs from its complete checkpoint. Verify the retained receipt before further edits.');
+  if(!sameHistoryState(actual,target,{ids:entry.ids}))throw new Error('The saved clip geometry, source metadata or automation differs from its complete checkpoint. Verify the retained receipt before further edits.');
   if(entry.kind==='lane-move')await this.ensureMoveNative(record,target);
   else if(entry.kind==='drop-import')await this.ensureDropNative(record,target);
   else if(record.receipt?.payload?.engine_reload_required===true){
@@ -246,7 +252,7 @@ export class AudacityGeometryHistory{
   if(!['undo','redo'].includes(direction))throw new Error('Choose Undo or Redo.');const c=this.context();if(this.pending.has(c.projectId)||this.active)throw new Error('Verify the pending audio geometry edit before Undo or Redo.');
   const from=this.stack(direction==='undo'?this.past:this.future,c.projectId),to=this.stack(direction==='undo'?this.future:this.past,c.projectId),entry=from.at(-1);if(!entry)return false;this.assertContext(c);
   entry.context=clone(c);const current=await this.baseline(c),expected=direction==='undo'?entry.after:entry.before,target=direction==='undo'?entry.before:entry.after;this.assertContext(c);
-  if(importHistoryStateKey(current)!==importHistoryStateKey(expected))throw new Error('The project changed since this clip edit. Undo newer edits before applying its inverse.');
+  if(!sameHistoryState(current,expected,{ids:entry.ids}))throw new Error('The project changed since this clip edit. Undo newer edits before applying its inverse.');
   if(entry.kind==='lane-move'){
    if(this.w.crossTrackPasteSupported!==true)throw new Error('The dedicated cross-track move capability is unavailable.');const id=entry.ids[0],actual=current.project.clips.find(row=>row.id===id),desired=target.project.clips.find(row=>row.id===id),prepared=await this.prepareMove(c,current,id,desired.laneId,entry.nativeSource),record={direction,entry,previous:current,move:{clipId:id,laneId:desired.laneId,startMs:desired.startMs,expectedLane:actual.laneId,expectedStart:actual.startMs},ifMatch:prepared.state.project.timelineRevision,status:'prepared',idempotencyKey:crypto.randomUUID()};await this.execute(record);from.pop();to.push(entry);return true;
   }
@@ -270,7 +276,7 @@ export class AudacityGeometryHistory{
     }catch(error){
      if(!(Number(error.status)===412||error.code==='timeline_revision_conflict'||error.code==='clip_changed')||record.idempotencyInProgress){retainInProgress(record,error);record.recoveryError=error.message;throw error;}
      await this.w.engine.session.refresh();this.assertContext(record.entry.context);const actual=await this.w.clipboard.read(record.entry.context),target=record.direction==='undo'?record.entry.before:record.entry.after;
-     if(geometryKey(actual)!==geometryKey(target)){record.recoveryError='The retained request was refused and the saved timeline does not show it applied. Its outcome remains unknown.';throw Object.assign(new Error(record.recoveryError),{cause:error});}
+     if(!sameGeometry(actual,target,record.entry.ids)){record.recoveryError='The retained request was refused and the saved timeline does not show it applied. Its outcome remains unknown.';throw Object.assign(new Error(record.recoveryError),{cause:error});}
      record.receipt={payload:{inferredFromState:true,replayConflict:{code:error.code??null,status:error.status??null},timelineRevision:actual.project.timelineRevision}};record.idempotencyInProgress=false;record.status='applied-unverified';record.recoveryError=null;
     }
    }

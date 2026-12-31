@@ -1,3 +1,4 @@
+import {asNow} from './history-state.js';
 import {automationValue} from './automation-ui.js';
 import {assertAutomationJsonValue} from './audacity-automation-contract.js';
 const clone=value=>structuredClone(value);
@@ -35,6 +36,12 @@ export function clipboardStateKey(state){
  if(project.counts&&typeof project.counts==='object')project.counts={...project.counts,clips:project.clips.length};
  return clipboardKey({project,placements:state.placements.map(receiptTimes).sort((a,b)=>a.id.localeCompare(b.id)),envelopes:state.envelopes.map(clipboardEnvelopeData).sort((a,b)=>clipboardEnvelopeKey(a).localeCompare(clipboardEnvelopeKey(b)))});
 }
+/** The same state, as far as clips are concerned (history-state.js). */
+export function sameClipboardState(expected,actual){
+ return clipboardStateKey(expected)===clipboardStateKey(actual)||clipboardStateKey(asNow(expected,actual))===clipboardStateKey(actual);
+}
+/** The same recording as before, or that recording finished. */
+export const sameClipboardSource=(old,now)=>clipboardSourceSignature(old)===clipboardSourceSignature(now)||old.id===now.id&&!old.audioSourceId&&typeof now.audioSourceId==='string'&&clipboardSourceSignature({...old,audioSourceId:now.audioSourceId,sourceDurationSec:now.sourceDurationSec})===clipboardSourceSignature(now)&&Math.abs((old.sourceDurationSec??0)-(now.sourceDurationSec??0))<=.002;
 export function clipboardSourceSignature(clip){
  const {id,startMs,start_ms,durationSec,duration_sec,audioOffsetSec,audio_offset_sec,laneId,lane_id,editUrl,updatedAt,updated_at,createdAt,created_at,...source}=clip;
  return clipboardKey(source);

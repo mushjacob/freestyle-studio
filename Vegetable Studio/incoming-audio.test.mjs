@@ -19,3 +19,10 @@ test('a file the browser cannot read keeps the plain clip',async()=>{
  const data=new Float32Array(44100).fill(.5),audio=await readAudioFile(file,{Context:class{async decodeAudioData(){return{duration:1,sampleRate:44100,numberOfChannels:1,getChannelData:()=>data};}}});
  assert.equal(audio.seconds,1);assert.equal(audio.peaks.channels[0].max[0],.5);
 });
+for(const view of ['Vegetable Studio','Trashlab','Disabelton','Illogic Amateur','Illogic Amateur Classic','Street Band'])test(`${view}: a finished take keeps its drawn waveform when its source changes before the stored one is there`,async()=>{
+ const {WaveformPyramid}=await import(new URL(`../${encodeURIComponent(view)}/waveform-pyramid.js`,import.meta.url)),pause=()=>new Promise(done=>setTimeout(done,5)),answers=[];
+ const stored=revision=>({revision,sampleRate:44100,channelCount:1,frameCount:4,startFrame:0,endFrame:4,bucketCount:4,channels:[{min:[0,0,0,0],max:[1,1,1,1],rms:[0,0,0,0]}],placement:null}),store=new WaveformPyramid({fetchPeaks:()=>new Promise(done=>{answers.push(revision=>done(stored(revision)));})});
+ store.setLive('clip',peaksOf([new Float32Array(4).fill(.5)],44100),{until:'stored'});await pause();store.invalidate('clip');await pause();assert.equal(store.info('clip').revision,'live','never blank');
+ answers[0]('old');await pause();assert.equal(store.info('clip').revision,'live','an answer from before the change does not count');answers.at(-1)('r2');await pause();assert.equal(store.info('clip').revision,'r2');
+ store.setLive('other',peaksOf([new Float32Array(4).fill(.5)],44100));store.invalidate('other');assert.notEqual(store.clips.get('other').live?.until,'stored');assert.equal(store.clips.get('other').live,null,'a running recording is dropped as before');
+});

@@ -46,7 +46,8 @@ import {AudacityEnvelopeView} from './audacity-envelope-view.js';
 import {patternPreviewSvg} from './pattern-preview.js';
 import {bridgeFetch} from './freestyle-host-transport.js';
 import {timelineTracks} from './audacity-timeline.js';
-import {editQueue,writesInFlight,whenWritesIdle} from './audacity-edit-queue.js';
+import {takeTurn,selectionNow,settleSelection,turnsDone,onScreen,gestureActive,selectionMark,redrawStep} from './audacity-turns.js';
+import {ProjectLayers,ShownSteps,changeRange,joinPicture,orderLanes,freeRow} from './project-layers.js';
 import {TRACK_GUTTER_PX,DEFAULT_TRACK_HEIGHT_PX,applyTrackLayoutProperties} from './audacity-layout.js';
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -54,8 +55,15 @@ const icons={draw:'<path d="m4 17-1 4 4-1L20 7l-3-3Z"/><path d="m14 7 3 3"/>',mu
 function svg(name){return `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${icons[name]||icons.select}</svg>`;}
 function button(id,icon,title,cls=''){return `<button type="button" id="au-${id}" class="${cls}" title="${esc(title)}" aria-label="${esc(title)}">${svg(icon)}</button>`;}
 
+/** Does this key belong to the field that has the focus? Text fields and lists take every key. A slider only takes the ones that move it:
+ * after a drag of the volume the focus is on it, and Undo, Space or Cut are still meant for the project. */
+export function keysGoToField(e){
+ const field=e.target.closest?.('input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox]');if(!field)return false;
+ const kind=field.tagName==='INPUT'?String(field.type||'text').toLowerCase():'';if(kind==='range')return !e.metaKey&&!e.ctrlKey&&!e.altKey&&/^(Arrow|Home$|End$|Page)/.test(String(e.key));
+ return !['checkbox','radio','button'].includes(kind)||e.key===' '||e.key==='Enter';
+}
 export class AudacityWorkspace {
- constructor(options){Object.assign(this,options);this.edit=fn=>{if(this.busy)throw new Error('Wait for the current cloud edit to finish.');this.assertOwnedEditsSettled();return options.edit(fn);};this.scale=NORMAL_ZOOM;this.leftSec=0;this.selection={start:0,end:0};this.selectedTracks=new Set();this.selectedClip=null;this.tool='select';this.crossTrackPasteSupported=false;this.clipMuteSupported=false;this.waveformReadBucketLimit=100;this.waveformIndependentOfNative=false;this.snap=false;this.heights=new Map();this.busy=false;this.ownedHistoryPast=new Map();this.ownedHistoryFuture=new Map();}
+ constructor(options){Object.assign(this,options);this.layers=new ProjectLayers({real:()=>options.getProject(),paint:()=>this.paintLayers()});this.steps=new ShownSteps();this.getProject=()=>this.layers.project();this.edit=fn=>{this.assertOwnedEditsSettled();return options.edit(fn);};this.scale=NORMAL_ZOOM;this.leftSec=0;this.selection={start:0,end:0};this.selectedTracks=new Set();this.selectedClip=null;this.tool='select';this.crossTrackPasteSupported=false;this.clipMuteSupported=false;this.waveformReadBucketLimit=100;this.waveformIndependentOfNative=false;this.snap=false;this.heights=new Map();this.busy=false;this.ownedHistoryPast=new Map();this.ownedHistoryFuture=new Map();}
  mount(){
   document.body.classList.add('audacity-mode');applyTrackLayoutProperties(document.body);
   this.header=document.createElement('header');this.header.className='au-header';
@@ -89,7 +97,8 @@ export class AudacityWorkspace {
   this.displayPreferences=new AudacityDisplayPreferences(this,{onChange:(next,previous)=>this.displayPreferencesChanged(next,previous)});this.envelopeView=new AudacityEnvelopeView(this);this.regionFades=new AudacityRegionFades(this);this.lanePan=new AudacityLanePan(this);this.clipMute=new AudacityClipMute(this);this.mixView??=new AudacityMixView(this);this.pluginHistory={past:pluginChainHistory.past,future:pluginChainHistory.future,uncertain:()=>false,unverified:()=>false,history:direction=>pluginChainHistory.history(direction,this.historyScope())};pluginChainHistory.addEventListener('recorded',event=>{if(event.detail.projectId===this.historyScope())this.recordOwnedHistory('plugins',event.detail.projectId);});this.waveformView=new AudacityWaveformView(this,{onMetadata:clip=>{this.envelopeView?.adoptWaveformMetadata(clip);this.amplitudeView?.metadataChanged(clip);const row=this.root.querySelector(`.au-track[data-track="${clip.track}"]`);if(row){this.syncChannelDividers(row);const format=row.querySelector('.au-track-format'),track=this.tracks.find(t=>String(t.index)===row.dataset.track);if(format&&track)format.innerHTML=this.trackFormatHtml(track);if(track&&Math.round(Number.parseFloat(row.style.height))!==this.trackHeight(track))this.scheduleLayoutRender();}}});this.amplitudeView=new AudacityAmplitudeView(this);this.pencil=new AudacityPencilView(this);this.regionEffects=new AudacityRegionEffects(this);this.trackLayout=new AudacityTrackLayoutView(this,{describeTrack:track=>describeWaveformTrack(this,track),getFitHeight:()=>this.trackFitHeight(),isBusy:()=>!!(this.multiToolView?.active||this.groupMoves?.active),onPreview:row=>this.previewTrackLayout(row)});this.multiToolView=new AudacityMultiToolView(this,{beginEnvelope:(event,clip)=>{const graph=this.envelopeView.element(clip)?.querySelector('.au-envelope');if(graph)this.envelopeView.beginGesture(event,graph,clip);}});this.groupMoves=new AudacityGroupMoves(this);this.clipboard=new AudacityClipboard(this);this.geometryHistory=new AudacityGeometryHistory(this);this.engine.geometryHistory=this.geometryHistory;this.rangeEdits=new AudacityRangeEdits(this);this.coreEdits=new AudacityCoreEdits(this);this.importHistory=new AudacityImportHistory(this);this.importView=new AudacityImportView(this).mount();this.importAudio=()=>this.importView.open();this.zeroCrossingView=new AudacityZeroCrossings(this);this.exportDialog=new AudacityExportDialog(this);this.projectSaveDialog=new AudacityProjectSaveDialog(this);this.tempoDialog=new AudacityTempoDialog(this);this.navigation=new AudacityNavigation(this);this.viewport=new AudacityViewport(this);this.loopRegion=new AudacityLoopRegion(this);this.loopTimeDialog=new AudacityLoopTimeDialog(this,this.loopRegion);this.patternSplits=new AudacityPatternSplits(this);this.patternClips=new AudacityPatternClips(this).mount();this.waveformRecovery=new WaveformRecovery(this).attach();this.save=()=>this.projectSaveDialog.save();this.buildMenus();window.addEventListener('blur',()=>{this.panGesture?.cancel();this.selectionGesture?.cancel();this.envelopeView.cancel();this.pencil?.cancel();this.clipGesture?.cancel();this.multiToolView?.cancel();this.groupMoves?.cancel();this.trackLayout?.cancel();});return this;
  }
  get tracks(){return timelineTracks(this.getProject());}
- duration(){const p=this.getProject();return Math.max(0,...[...p.clips,...(p.audioClips||[])].map(c=>(c.start+c.length)*60/p.bpm));}
+ duration(){return onScreen(this,()=>this.lastEnd());}
+ lastEnd(){const p=this.getProject();return Math.max(0,...[...p.clips,...(p.audioClips||[])].map(c=>(c.start+c.length)*60/p.bpm));}
  beat(seconds){return seconds*this.getProject().bpm/60;}
  seconds(beats){return beats*60/this.getProject().bpm;}
  quantize(seconds){if(!this.snap)return Math.max(0,seconds);const grid=Number(document.querySelector('#au-snap-grid').value);return Math.max(0,Math.round(this.beat(seconds)/grid)*grid*60/this.getProject().bpm);}
@@ -100,19 +109,31 @@ export class AudacityWorkspace {
   if(!this.engine.ready){if(this.engine.loading)throw new Error('Connecting the Freestyle engine… Edits unlock when the live session is ready.');return this.connect();}
   const handle=item?.register,ids=['track_id','audio_file_id','preset_pack_item_id','sound_pack_item_id','catalog_sound_id'];
   if(!item?.id||item.materializable===false||item.canAdd===false||!handle||typeof handle!=='object'||Array.isArray(handle)||Object.keys(handle).filter(key=>ids.includes(key)).length!==1)throw new Error('This library sound cannot be added to a project.');
-  this.assertOwnedEditsSettled();if(this.busy)throw new Error('Wait for the current cloud edit to finish.');
   const projectId=this.getProject().cloud?.projectId||this.engine.projectId||this.getProject().id,name=String(item.name||'Sample').trim().slice(0,60)||'Sample',uid=()=>globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  this.busy=true;document.body.classList.add('au-cloud-busy');
-  try{
+  return takeTurn(this,name,async()=>{
    await this.engine.flush();this.engine.onStatus?.(`Adding ${name} to the sample pool…`);
    const unwrap=result=>{const data=result?.structuredContent??result;return data?.response??data?.data??data;};
    const registered=unwrap(await this.engine.session.call('register_pattern_sample',{project_id:projectId,...handle,...!handle.name?{name}:{},idempotency_key:uid()}));
    const audioFileId=registered?.audioFileId||registered?.sample?.audioFileId||registered?.audio_file_id||registered?.sample?.audio_file_id;
    if(!audioFileId)throw new Error('Freestyle registered the sound without returning its audioFileId.');
    if((this.getProject().cloud?.projectId||this.engine.projectId||this.getProject().id)!==projectId)throw new Error('The cloud project changed before the sound was placed.');
-   return await this.placeRegisteredSound(projectId,{audioFileId,name},{startSec,laneId});
-  }finally{this.busy=false;document.body.classList.remove('au-cloud-busy');}
+   return await this.placeRegisteredSound(projectId,{audioFileId,name},{startSec,laneId:this.savedLane(laneId)});
+  },{show:this.newSound(name,{startSec,laneId,durationSec:item.durationSec??item.duration})});
  }
+ /** The clip of a new sound before Freestyle has made it; its length is a guess when the library does not say it. */
+ newSound(name,{startSec=0,laneId=null,durationSec}={}){
+  return project=>{
+   const lanes=project.cloud?.timelineLaneIds||[],lane=laneId||'pending-lane-'+(this.newLanes=(this.newLanes||0)+1),track=lanes.includes(lane)?lanes.indexOf(lane):freeRow(lanes);
+   if(!lanes.includes(lane)&&project.cloud){const rows=[...lanes];rows[track]=lane;project.cloud.timelineLaneIds=rows;project.channels.push({id:lane,laneId:lane,type:'audio',name});}
+   project.audioClips.push({id:'pending-sound-'+(this.newSounds=(this.newSounds||0)+1),pending:true,name,track,laneId:lane,start:this.beat(Math.max(0,Number(startSec)||0)),length:this.beat(Number(durationSec)>0?Number(durationSec):2),offset:0,cloudRaw:{name}});
+  };
+ }
+ /** An empty track before Freestyle has made it. */
+ newLane(name){return project=>{const lanes=project.cloud?.timelineLaneIds||[],lane='pending-lane-'+(this.newLanes=(this.newLanes||0)+1);if(!project.cloud)return;const rows=[...lanes];rows[freeRow(rows)]=lane;project.cloud.timelineLaneIds=rows;project.channels.push({id:lane,laneId:lane,type:'audio',name});};}
+ /** Selects the track that was added last, as Audacity does. */
+ showNewestTrack(){onScreen(this,()=>{const track=this.tracks.find(row=>row.laneId==='pending-lane-'+this.newLanes)||this.tracks.reduce((last,row)=>!last||row.index>last.index?row:last,null);if(!track)return;this.selectedTracks=new Set([track.index]);this.focusedTrack=track.index;this.selectedClip=null;this.paintSelection();});}
+ /** The lane Freestyle made for one that was shown before. */
+ savedLane(id){return typeof id==='string'&&id.startsWith('pending-')?this.layers.lane(id):id;}
  /** A sound that is in the project's sample pool: its clip at startSec, on laneId or on a new track. */
  async placeRegisteredSound(projectId,{audioFileId,name},{startSec=0,laneId=null}={}){
    this.engine.onStatus?.(`Placing ${name} on the timeline…`);const uid=()=>globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`,unwrap=result=>{const data=result?.structuredContent??result;return data?.response??data?.data??data;};
@@ -127,20 +148,54 @@ export class AudacityWorkspace {
  }
  /** + in the sound library: at the cursor, on the first audio track without a clip, else on a new track. */
  async addRegisteredSound({projectId,source,retry=false}){
+  const startSec=this.selection.start;
   // A try before this one can have placed the clip without a confirmation.
   if(retry){await this.engine.refresh();if((this.getProject().audioClips||[]).some(clip=>(clip.audioFileId??clip.cloudRaw?.audioFileId)===source.audioFileId))return;}
+  return takeTurn(this,String(source.name||'Sample'),()=>{
   const free=this.tracks.find(track=>typeof track.laneId==='string'&&track.laneId&&track.channel?.type==='audio'&&!track.channel.patternSource&&!track.clips.length);
-  this.busy=true;document.body.classList.add('au-cloud-busy');
-  try{return await this.placeRegisteredSound(projectId,{audioFileId:source.audioFileId,name:String(source.name||'Sample').trim().slice(0,60)||'Sample'},{startSec:this.selection.start,laneId:free?.laneId||null});}
-  finally{this.busy=false;document.body.classList.remove('au-cloud-busy');}
+  return this.placeRegisteredSound(projectId,{audioFileId:source.audioFileId,name:String(source.name||'Sample').trim().slice(0,60)||'Sample'},{startSec,laneId:free?.laneId||null});
+  });
  }
- async run(fn){try{return await fn();}catch(e){if(e.name!=='AbortError')this.onError(e);}}
- async action(name,args,options={}){if(!this.engine.ready){if(this.engine.loading)throw new Error('Connecting the Freestyle engine… Edits unlock when the live session is ready.');return this.connect();}this.assertOwnedEditsSettled();if(this.busy)throw new Error('Wait for the current cloud edit to finish.');this.busy=true;document.body.classList.add('au-cloud-busy');try{await this.engine.flush();this.engine.onStatus('Sending '+name.replaceAll('_',' ')+' to Freestyle…');await this.engine.session.action(name,args,options);this.verifyTrackAction(name,args);this.engine.onStatus('Cloud command completed; project state refreshed');}finally{this.busy=false;document.body.classList.remove('au-cloud-busy');}}
- async cloudTool(name,args){if(!this.engine.ready)return this.connect();if(this.busy)throw new Error('Wait for the current cloud edit to finish.');const projectId=this.getProject().cloud?.projectId||this.getProject().id;this.busy=true;document.body.classList.add('au-cloud-busy');try{await this.engine.flush();if((this.getProject().cloud?.projectId||this.getProject().id)!==projectId)throw new Error('The cloud project changed before the edit was sent.');await this.engine.session.call(name,{...args,project_id:projectId});if((this.getProject().cloud?.projectId||this.getProject().id)!==projectId)throw new Error('The cloud project changed while the edit was completing.');await this.engine.refresh();const actual=(this.getProject().audioClips||[]).find(c=>(c.cloudId||c.id)===args.clip_id);if(name==='set_clip_appearance'&&!actual)throw new Error('The clip is no longer present in the refreshed cloud project.');if(name==='set_clip_appearance'&&args.color!==undefined&&this.clipColor(actual)?.toLowerCase()!==args.color.toLowerCase())throw new Error('Freestyle accepted the color change, but its refreshed clip metadata does not match.');if(name==='set_clip_appearance'&&args.name!==undefined&&actual&&this.clipName(actual)!==args.name)throw new Error('Freestyle accepted the name change, but its refreshed clip metadata does not match.');this.engine.onStatus('Cloud clip appearance updated');}finally{this.busy=false;document.body.classList.remove('au-cloud-busy');}}
+ async run(fn){try{return await onScreen(this,fn);}catch(e){if(e.name!=='AbortError')this.onError(e);}}
+ async action(name,args,options={}){
+  if(!this.engine.ready){if(this.engine.loading)throw new Error('Connecting the Freestyle engine… Edits unlock when the live session is ready.');return this.connect();}
+  return takeTurn(this,name.replaceAll('_',' '),async()=>{
+   args={...args,...args.track_id?{track_id:this.savedLane(args.track_id)}:{}};await this.engine.flush();this.engine.onStatus('Sending '+name.replaceAll('_',' ')+' to Freestyle…');
+   await this.engine.session.action(name,args,options);this.verifyTrackAction(name,args);this.engine.onStatus('Saved in Freestyle.');
+  },{show:this.trackPicture(name,args),alone:name!=='remove_track'});
+ }
+ /** What a track command does to the picture. */
+ trackPicture(name,{track_id:id,label}){
+  const lane=project=>(project.cloud?.timelineLaneIds||[]).indexOf(id),mine=channel=>(channel.laneId||channel.cloudTrackId||channel.id)===id;
+  if(name==='rename_track')return project=>{for(const channel of project.channels)if(mine(channel))channel.name=label;if(lane(project)>=0)project.trackNames={...project.trackNames,[lane(project)]:label};};
+  if(name==='remove_track')return project=>{const at=lane(project);if(at>=0)project.cloud.timelineLaneIds[at]=null;project.channels=project.channels.filter(channel=>!mine(channel));project.clips=project.clips.filter(clip=>clip.laneId!==id);project.audioClips=project.audioClips.filter(clip=>clip.laneId!==id);};
+  return null;
+ }
+ /** An edit of clips on the timeline: `change(project)` shows at once and is saved in its turn. */
+ change(label,change,{select=null}={}){
+  if(!this.engine.ready)return Promise.resolve(this.edit(()=>change(this.getProject())));
+  return takeTurn(this,label,async()=>{if(this.edit(()=>change(this.getProject()))===false)return false;await this.engine.flush?.();return true;},{show:change,select,step:'geometry'});
+ }
+ /** The clip of `project` that one on screen stands for. */
+ clipIn(project,shown){const clip=this.layers.find(shown,project);if(!clip)throw new Error('This clip was changed or removed meanwhile, so the edit was not made.');return clip;}
+ async cloudTool(name,args,shown=null){
+  if(!this.engine.ready)return this.connect();
+  return takeTurn(this,'Clip appearance',async()=>{
+   if(shown)args={...args,clip_id:(({cloudId,id})=>cloudId||id)(this.clipIn(this.getProject(),shown))};
+   await this.engine.flush();await this.engine.session.call(name,{...args,project_id:this.historyScope()});await this.engine.refresh();
+   const actual=(this.getProject().audioClips||[]).find(c=>(c.cloudId||c.id)===args.clip_id);
+   if(name==='set_clip_appearance'){
+    if(!actual)throw new Error('The clip is no longer present in the refreshed cloud project.');
+    if(args.color!==undefined&&this.clipColor(actual)?.toLowerCase()!==args.color.toLowerCase())throw new Error('Freestyle accepted the color change, but its refreshed clip metadata does not match.');
+    if(args.name!==undefined&&this.clipName(actual)!==args.name)throw new Error('Freestyle accepted the name change, but its refreshed clip metadata does not match.');
+   }
+   this.engine.onStatus('Cloud clip appearance updated');
+  },{alone:true,show:shown&&(project=>{const clip=this.clipIn(project,shown);clip.cloudRaw={...clip.cloudRaw,...args.name!==undefined?{nameOverride:args.name}:{},...args.color!==undefined?{colorOverride:args.color}:{},...args.clear_name?{nameOverride:undefined}:{},...args.clear_color?{colorOverride:undefined}:{}};})});
+ }
  clipName(clip){const raw=clip.cloudRaw||{};return raw.nameOverride??(Number(raw.identityVersion)>=2?raw.trackName:undefined)??clip.name??raw.name??this.getProject().patterns.find(p=>p.id===clip.patternId)?.name??'Audio';}
  clipColor(clip){const color=clip.cloudRaw?.colorOverride;return typeof color==='string'&&/^#[0-9a-f]{6}$/i.test(color)?color:null;}
- renameClip(clip){if(clip.cloudRaw?.isBacking===true)return this.onError(new Error(BACKING_NOT_EDITABLE));if(clip.patternId)return this.textDialog('Rename Clip','Name',this.clipName(clip),name=>this.run(()=>this.edit(()=>clip.name=name)));this.textDialog('Rename Clip','Name',this.clipName(clip),name=>this.run(()=>this.cloudTool('set_clip_appearance',{clip_id:clip.cloudId||clip.id,name})));}
- clipAppearance(clip){if(clip.patternId)return this.renameClip(clip);const color=this.clipColor(clip)||'#a8bce4',d=this.dialog('Clip appearance',`<form><label>Clip name</label><input name="name" maxlength="255" value="${esc(this.clipName(clip))}"><label>Clip color</label><input name="color" type="color" value="${/^#[0-9a-f]{6}$/i.test(color)?color:'#a8bce4'}"><button type="submit" class="primary">Apply</button><button type="button" data-clear>Use original name and color</button></form>`);d.querySelector('form').onsubmit=e=>{e.preventDefault();const name=d.querySelector('[name=name]').value,color=d.querySelector('[name=color]').value;d.close();this.run(()=>this.cloudTool('set_clip_appearance',{clip_id:clip.cloudId||clip.id,name,color}));};d.querySelector('[data-clear]').onclick=()=>{d.close();this.run(()=>this.cloudTool('set_clip_appearance',{clip_id:clip.cloudId||clip.id,clear_name:true,clear_color:true}));};}
+ renameClip(clip){if(clip.cloudRaw?.isBacking===true)return this.onError(new Error(BACKING_NOT_EDITABLE));if(clip.patternId)return this.textDialog('Rename Clip','Name',this.clipName(clip),name=>this.run(()=>this.change('Rename clip',project=>{this.clipIn(project,clip).name=name;})));this.textDialog('Rename Clip','Name',this.clipName(clip),name=>this.run(()=>this.cloudTool('set_clip_appearance',{clip_id:clip.cloudId||clip.id,name},clip)));}
+ clipAppearance(clip){if(clip.patternId)return this.renameClip(clip);const color=this.clipColor(clip)||'#a8bce4',d=this.dialog('Clip appearance',`<form><label>Clip name</label><input name="name" maxlength="255" value="${esc(this.clipName(clip))}"><label>Clip color</label><input name="color" type="color" value="${/^#[0-9a-f]{6}$/i.test(color)?color:'#a8bce4'}"><button type="submit" class="primary">Apply</button><button type="button" data-clear>Use original name and color</button></form>`);d.querySelector('form').onsubmit=e=>{e.preventDefault();const name=d.querySelector('[name=name]').value,color=d.querySelector('[name=color]').value;d.close();this.run(()=>this.cloudTool('set_clip_appearance',{clip_id:clip.cloudId||clip.id,name,color},clip));};d.querySelector('[data-clear]').onclick=()=>{d.close();this.run(()=>this.cloudTool('set_clip_appearance',{clip_id:clip.cloudId||clip.id,clear_name:true,clear_color:true},clip));};}
  trackSolo(track){return !!track?.channel?.solo||!!(track?.clips.length&&track.clips.every(c=>c.cloudRaw?.soloed||c.cloudRaw?.solo));}
  verifyTrackAction(name,args){const tracks=this.tracks,t=tracks.find(t=>t.laneId===args.track_id),c=t?.channel;if(name==='set_track_muted'&&t){const actual=!!c?.mute||(this.getProject().mutedTracks||[]).includes(t.index);if(actual!==args.muted)throw new Error('Freestyle acknowledged the mute command, but its refreshed track state does not match.');}if(name==='set_track_soloed'&&t&&this.trackSolo(t)!==args.soloed)throw new Error('Freestyle acknowledged Solo, but its refreshed track state does not match.');}
  seek(seconds){this.engine.seek(this.beat(seconds));this.tick();}
@@ -173,14 +228,17 @@ export class AudacityWorkspace {
  ownedHistoryReconciled(kind,record){const direction=record?.direction,id=record?.entry?.context?.projectId;if(!['undo','redo'].includes(direction)||!id)throw new Error('A reconciled history action needs its direction and captured project.');this.reconciledHistoryRecords??=new WeakSet();if(this.reconciledHistoryRecords.has(record))return;const from=this.ownedStack(direction==='undo'?this.ownedHistoryPast:this.ownedHistoryFuture,id),to=this.ownedStack(direction==='undo'?this.ownedHistoryFuture:this.ownedHistoryPast,id);if(from.at(-1)!==kind)throw new Error('The reconciled cloud action no longer matches chronological history. Keep its receipt for inspection.');from.pop();to.push(kind);this.reconciledHistoryRecords.add(record);}
  envelopeHistoryReconciled(record){return this.ownedHistoryReconciled('envelope',record);}
  clipboardHistoryReconciled(record){return this.ownedHistoryReconciled('clipboard',record);}
- recordOwnedHistory(kind,id=this.historyScope()){this.ownedStack(this.ownedHistoryPast,id).push(kind);this.ownedStack(this.ownedHistoryFuture,id).length=0;for(const view of this.ownedViews()){const future=view?.future?.get(id);if(future)future.length=0;}}
+ recordOwnedHistory(kind,id=this.historyScope()){this.steps.record(this.step?.kind===kind?this.step:null);this.ownedStack(this.ownedHistoryPast,id).push(kind);this.ownedStack(this.ownedHistoryFuture,id).length=0;for(const view of this.ownedViews()){const future=view?.future?.get(id);if(future)future.length=0;}}
  registerEnvelopeHistory(entry){if(!entry?.context?.projectId)throw new Error('A verified envelope history entry needs its captured project.');this.envelopeHistoryRegistered??=new WeakSet();if(this.envelopeHistoryRegistered.has(entry))return;this.envelopeHistoryRegistered.add(entry);this.recordOwnedHistory('envelope',entry.context.projectId);}
  ownedStack(map,id=this.historyScope()){if(!map.has(id))map.set(id,[]);return map.get(id);}
  async zeroCrossings(){if(this.waveformSupported!==true||this.capabilityContext&&this.capabilityContext!==this.cloudContext())throw new Error('Refresh the connected Freestyle waveform tools before selecting at zero crossings.');const result=await this.zeroCrossingView.adjust();this.engine.onStatus?.(result.changed?'Selection adjusted at zero crossings.':'Selection unchanged.');return result;}
- async reconcileRange(){if(this.engine.session?.hasInProgressWrite?.()){const record=await this.engine.session.verifyInProgressWrite();this.engine.onStatus?.(record.refreshError?'Original cloud write completed; live state refresh still needs verification: '+record.refreshError:'Original cloud write verified with its retained request and key.');return record;}if(this.geometryHistory?.uncertain()||this.geometryHistory?.unverified())return this.geometryHistory.reconcile();if(this.pencil?.uncertain()||this.pencil?.unverified())return this.pencil.reconcile();if(this.regionEffects?.uncertain()||this.regionEffects?.unverified())return this.regionEffects.reconcile();if(this.importHistory?.uncertain()||this.importHistory?.unverified())return this.importHistory.reconcile();if(this.lanePan?.uncertain()||this.lanePan?.unverified())return this.lanePan.reconcile();if(this.clipMute?.uncertain())return this.clipMute.reconcile();if(this.clipboard?.uncertain?.()||this.clipboard?.unverified?.()){const result=await this.clipboard.reconcile();if(['applied-unverified','uncertain'].includes(result?.status))throw new Error(result.error||'The clipboard edit is still uncertain or unverified. Its receipts are retained; no command was retried.');return result;}if(this.envelopeView?.unverified?.()||this.envelopeView?.uncertain?.())return this.envelopeView.reconcile();if(this.groupMoves?.unverified()||this.groupMoves?.uncertain())return this.groupMoves.reconcile();if(!this.rangeEdits.unverified()&&!this.rangeEdits.uncertain()){this.engine.onStatus?.('No audio edit is waiting for verification.');return null;}const result=await this.rangeEdits.reconcile();if(result.record.status==='applied-unverified')throw new Error(result.record.refreshError||'The audio edit still needs a matching canonical checkpoint.');this.engine.onStatus?.('The saved audio edit is verified.');return result;}
+ async reconcileRange(){return takeTurn(this,'Verify last audio edit',()=>this.reconcileTurn(),{settled:false,alone:true});}
+ async reconcileTurn(){if(this.engine.session?.hasInProgressWrite?.()){const record=await this.engine.session.verifyInProgressWrite();this.engine.onStatus?.(record.refreshError?'Original cloud write completed; live state refresh still needs verification: '+record.refreshError:'Original cloud write verified with its retained request and key.');return record;}if(this.geometryHistory?.uncertain()||this.geometryHistory?.unverified())return this.geometryHistory.reconcile();if(this.pencil?.uncertain()||this.pencil?.unverified())return this.pencil.reconcile();if(this.regionEffects?.uncertain()||this.regionEffects?.unverified())return this.regionEffects.reconcile();if(this.importHistory?.uncertain()||this.importHistory?.unverified())return this.importHistory.reconcile();if(this.lanePan?.uncertain()||this.lanePan?.unverified())return this.lanePan.reconcile();if(this.clipMute?.uncertain())return this.clipMute.reconcile();if(this.clipboard?.uncertain?.()||this.clipboard?.unverified?.()){const result=await this.clipboard.reconcile();if(['applied-unverified','uncertain'].includes(result?.status))throw new Error(result.error||'The clipboard edit is still uncertain or unverified. Its receipts are retained; no command was retried.');return result;}if(this.envelopeView?.unverified?.()||this.envelopeView?.uncertain?.())return this.envelopeView.reconcile();if(this.groupMoves?.unverified()||this.groupMoves?.uncertain())return this.groupMoves.reconcile();if(!this.rangeEdits.unverified()&&!this.rangeEdits.uncertain()){this.engine.onStatus?.('No audio edit is waiting for verification.');return null;}const result=await this.rangeEdits.reconcile();if(result.record.status==='applied-unverified')throw new Error(result.record.refreshError||'The audio edit still needs a matching canonical checkpoint.');this.engine.onStatus?.('The saved audio edit is verified.');return result;}
+ /** A part that takes no turn of its own: its new step is found when it is done. */
  async ownedEdit(kind,action){const id=this.historyScope(),view=this.ownedView(kind),before=view.past.get(id)?.length||0;try{return await action();}finally{if((view.past.get(id)?.length||0)>before)this.recordOwnedHistory(kind,id);}}
- clipboardEdit(operation){this.assertOwnedEditsSettled();if(!['cut','copy','paste'].includes(operation))throw new Error('Choose Cut, Copy or Paste.');if(this.patternClips?.handlesClipboard(operation))return this.patternClips.clipboardEdit(operation);if(operation!=='paste')this.lastClipboardKind='audio';if(!this.clipboard)throw new Error('The audio clipboard controller is unavailable. Reload the workspace.');return this.clipboard[operation]();}
- rangeEdit(operation,options={}){this.assertOwnedEditsSettled();if(!this.rangeSupported||this.capabilityContext&&this.capabilityContext!==this.cloudContext())throw new Error('Refresh the connected Freestyle tools before editing an audio range.');return this.ownedEdit('range',()=>this.rangeEdits.edit(operation,options));}
+ clipboardEdit(operation){if(!['cut','copy','paste'].includes(operation))throw new Error('Choose Cut, Copy or Paste.');if(this.patternClips?.handlesClipboard(operation))return this.patternClips.clipboardEdit(operation);if(operation!=='paste')this.lastClipboardKind='audio';if(!this.clipboard)throw new Error('The audio clipboard controller is unavailable. Reload the workspace.');return this.clipboard[operation]();}
+ rangeReady(){if(!this.rangeSupported||this.capabilityContext&&this.capabilityContext!==this.cloudContext())throw new Error('Refresh the connected Freestyle tools before editing an audio range.');}
+ rangeEdit(operation,options={}){this.rangeReady();return this.rangeEdits.edit(operation,options);}
  async refreshCloudCapabilities({force=false}={}){
   const scope=this.historyScope(),readable=typeof this.engine.canonicalReadable==='function'?this.engine.canonicalReadable(scope):this.engine.ready&&!this.engine.loading&&this.engine.projectId===scope,key=readable?scope:'',context=this.cloudContext(),load=JSON.stringify([key,this.engine.loadVersion||0,this.engine.session?.contextVersion||0,this.engine.session?.trackId]);if(!key){this.capabilityGeneration=(this.capabilityGeneration||0)+1;this.waveformSupported=false;this.rangeSupported=false;this.regionEffectsSupported=false;this.crossTrackPasteSupported=false;this.clipMuteSupported=false;this.waveformReadBucketLimit=100;this.waveformIndependentOfNative=false;this.pencil?.setCapabilities(null);this.updateDrawTool();this.capabilityProject=null;this.capabilityContext=null;this.capabilityRequest=null;this.capabilityFailed=false;return;}
   if(!force&&this.capabilityProject===key&&this.capabilityContext===context)return this.capabilityFailed?null:this.capabilityRequest;
@@ -195,10 +253,14 @@ export class AudacityWorkspace {
  }
  async history(direction){
   if(!['undo','redo'].includes(direction))throw new Error('Choose Undo or Redo.');
-  // Undo/Redo pressed during an in-flight write is queued in order, not refused.
-  if(!this.historyRunning&&writesInFlight(this)&&!this.clipGesture&&!this.selectionGesture?.active&&!this.pencil?.active){this.engine.onStatus?.((direction==='undo'?'Undo':'Redo')+' queued behind the previous edit…');return editQueue(this).enqueue(direction==='undo'?'Undo':'Redo',async()=>{await whenWritesIdle(this);this.historyRunning=true;try{return await this.history(direction);}finally{this.historyRunning=false;}});}
-  if(this.busy||this.clipGesture||this.selectionGesture?.active||this.loopRegion?.active||this.viewport?.pinDrag||this.groupMoves?.active||this.pencil?.active)throw new Error('Wait for the current cloud edit or gesture to finish.');const context=this.cloudContext();this.envelopeView?.cancel();if(this.envelopeView)await this.envelopeView.controller.saveQueue;
-  if(context!==this.cloudContext())throw new Error('The cloud project context changed while history was waiting.');if(this.busy||this.clipGesture||this.selectionGesture?.active||this.loopRegion?.active||this.viewport?.pinDrag||this.groupMoves?.active||this.pencil?.active)throw new Error('Wait for the current cloud edit or gesture to finish.');
+  if(this.clipGesture||this.selectionGesture?.active||this.loopRegion?.active||this.viewport?.pinDrag||this.groupMoves?.active||this.pencil?.active)throw new Error('Finish the current gesture first.');
+  // It shows at once and is saved after the edits before it. When the edit it is for was refused, there is nothing to take back: an older
+  // one stays as it is.
+  const step=this.steps.take(direction),shown=this.layers.lay(step?.[direction]),listed=step?.chain?.[direction]?.(),mark=selectionMark(this);mark.set(step?.selection?.[direction]);
+  return takeTurn(this,direction==='undo'?'Undo':'Redo',async()=>{if(step?.recorded===false)return false;const before=step?this.layers.real():null,result=await this.historyTurn(direction);redrawStep(this,step,direction,before);return result;},{settled:false}).then(result=>{shown();listed?.();return result;},error=>{shown();listed?.();mark.back();this.steps.giveBack(direction,step);throw error;});
+ }
+ async historyTurn(direction){
+  const context=this.cloudContext();this.envelopeView?.cancel();if(this.envelopeView)await this.envelopeView.controller.saveQueue;
   await this.engine.flush();if(context!==this.cloudContext())throw new Error('The cloud context changed while pending clip edits were saved.');const id=this.historyScope();if(this.ownedViews().some(view=>view?.uncertain?.(id)||view?.unverified?.(id)))throw new Error('A cloud edit receipt is uncertain or unverified. Inspect canonical state before applying history.');
   const from=this.ownedStack(direction==='undo'?this.ownedHistoryPast:this.ownedHistoryFuture),to=this.ownedStack(direction==='undo'?this.ownedHistoryFuture:this.ownedHistoryPast),owner=from.at(-1);
   if(owner){const view=this.ownedView(owner);if(!await view.history(direction))throw new Error('The latest cloud edit has no verified history receipt.');from.pop();to.push(owner);return;}
@@ -208,7 +270,7 @@ export class AudacityWorkspace {
  // scope until completion so a delayed response cannot revive an old project.
  currentPauseIntent(){const intent=this.pauseIntent;if(!intent)return null;if(intent.context!==this.cloudContext()||(Number.isFinite(intent.playVersion)&&intent.playVersion!==this.engine.playVersion)){this.cancelPauseIntent();this.paused=false;return null;}return intent;}
  cancelPauseIntent(){if(this.pauseIntent){this.pauseIntent.cancelled=true;this.pauseIntent.resume=false;this.pauseIntent=null;}}
- async play({fromStartOnly=false,once=false}={}){const pending=this.currentPauseIntent();if(pending){if(pending.phase==='pausing')pending.resume=true;this.tick();return {queued:true};}if(this.engine.playing||this.engine.playAttempt)return this.stop();this.assertOwnedEditsSettled();if(this.busy||this.groupMoves?.active)throw new Error('Wait for the audio edit to finish before starting playback.');let options=this.paused?{}:{startSeconds:this.selection.start,...!fromStartOnly&&this.selection.end>this.selection.start?{endSeconds:this.selection.end}:{}};if(once&&!this.paused&&this.selection.end===this.selection.start){const loop=this.loopRegion?.bounds();if(loop?.enabled){if(!Number.isFinite(loop.start)||!Number.isFinite(loop.end)||loop.start<0||loop.end<=loop.start)throw new Error('Wait for the cloud loop bounds before playing the loop once.');options={startSeconds:loop.start,endSeconds:loop.end};}}await this.engine.play(this.getProject(),'song',options);this.paused=false;this.tick();}
+ async play({fromStartOnly=false,once=false}={}){const pending=this.currentPauseIntent();if(pending){if(pending.phase==='pausing')pending.resume=true;this.tick();return {queued:true};}if(this.engine.playing||this.engine.playAttempt)return this.stop();if(this.groupMoves?.active)throw new Error('Finish the current gesture first.');if(this.playWaits)return this.playWaits;if(this.editQueue?.busy){this.engine.onStatus?.('Playing as soon as the last edit is saved…');this.playWaits=turnsDone(this);try{await this.playWaits;}finally{this.playWaits=null;}if(this.engine.playing||this.engine.playAttempt)return;}this.assertOwnedEditsSettled();let options=this.paused?{}:{startSeconds:this.selection.start,...!fromStartOnly&&this.selection.end>this.selection.start?{endSeconds:this.selection.end}:{}};if(once&&!this.paused&&this.selection.end===this.selection.start){const loop=this.loopRegion?.bounds();if(loop?.enabled){if(!Number.isFinite(loop.start)||!Number.isFinite(loop.end)||loop.start<0||loop.end<=loop.start)throw new Error('Wait for the cloud loop bounds before playing the loop once.');options={startSeconds:loop.start,endSeconds:loop.end};}}await this.engine.play(this.getProject(),'song',options);this.paused=false;this.tick();}
  async togglePause(){
   const pending=this.currentPauseIntent();if(pending?.phase==='pausing'){pending.resume=!pending.resume;this.tick();return {queued:pending.resume};}
   if(pending){this.cancelPauseIntent();this.paused=false;}
@@ -234,9 +296,16 @@ export class AudacityWorkspace {
  updateDrawTool(){const button=this.header?.querySelector('#au-draw');if(button){const enabled=this.pencil?.available()===true;button.disabled=!enabled;button.setAttribute('aria-disabled',String(!enabled));button.title=enabled?'Draw Tool (F3)':'Draw Tool (F3) — connect cloud sample editing';}if(this.tool==='draw'&&this.pencil?.available()!==true)this.setTool('select');}
  setTool(tool){if(tool==='draw'&&this.pencil?.available()!==true)throw new Error('The Draw Tool needs the live cloud sample-edit tools. Refresh cloud editing capabilities.');if(!['select','envelope','draw','zoom','multi'].includes(tool))throw new Error('Choose an available editing tool.');this.selectionGesture?.cancel();this.clipGesture?.cancel();this.pencil?.cancel();this.multiToolView?.cancel();this.groupMoves?.cancel();this.trackLayout?.cancel();if(this.envelopeView?.active)this.envelopeView.cancel();this.tool=tool;for(const id of ['select','envelope','draw','zoom','multi']){const button=document.querySelector('#au-'+id);button?.classList.toggle('active',id===tool);button?.setAttribute('aria-pressed',String(id===tool));}this.root.dataset.tool=tool;for(const lane of this.root.querySelectorAll('.au-lane')){delete lane.dataset.multiAction;delete lane.dataset.pencilReady;delete lane.dataset.pencilHint;lane.style.removeProperty('cursor');}this.envelopeView?.sync();}
  finishDeferredRender(){if(this.deferredRender){this.deferredRender=false;this.windowCaptureDirty=false;this.render();}else if(this.windowCaptureDirty){this.windowCaptureDirty=false;this.scheduleWindow();}}
- render(){
+ /** Something was laid over the picture or taken away: new clips show the waveform of the clip they come from. */
+ paintLayers(){
+  if(!this.root)return;for(const clip of this.layers.coming)if(clip.waveSource)this.waveformView?.aliasSource?.(clip.id,clip.waveSource);
+  if(this.selectedClip)this.selectedClip=this.layers.known(this.selectedClip);this.render();
+ }
+ render(){this.mixView?.adoptLocal();return onScreen(this,()=>this.paintAll());}
+ paintAll(){
   if(this.pencil?.deferRender())return;
   if(this.groupMoves?.deferRender())return;
+  if(this.mixView?.deferRender())return;
   if(this.trackLayout?.deferRender())return;
   if(this.multiToolView?.active)this.multiToolView.cancel();
   if(this.amplitudeView?.deferRender())return;
@@ -276,7 +345,8 @@ export class AudacityWorkspace {
  setLeftSec(seconds,{render=true}={}){if(!Number.isFinite(seconds))return;this.leftSec=Math.max(0,seconds);this.updateScrollGeometry();if(render)this.scheduleWindow();this.paintCursors();}
  ensureTimelineWidth(){this.updateScrollGeometry();}
  scheduleWindow(){if(this.windowFrame!=null)return;this.windowFrame=requestAnimationFrame(()=>{this.windowFrame=null;this.renderWindow();});}
- renderWindow(){
+ renderWindow(){return onScreen(this,()=>this.paintWindow());}
+ paintWindow(){
   this.renderRulerLabels();if(this.groupMoves?.active){this.paintGroupMovePreview();this.paintSelection();this.paintCursors();return;}this.paintGroupMovePreview();const tracks=this.tracks;
   for(const row of this.root.querySelectorAll('.au-track')){
    const track=tracks.find(t=>String(t.index)===row.dataset.track);if(!track)continue;const lane=row.querySelector('.au-lane'),wanted=new Map(track.clips.map(c=>[String(c.id),c]));
@@ -314,7 +384,7 @@ export class AudacityWorkspace {
  }
  trackHtml(track,width){
   const c=track.channel,soloed=this.trackSolo(track),muted=!!c?.mute||(this.getProject().mutedTracks||[]).includes(track.index),height=this.trackHeight(track),selected=this.selectedTracks.has(track.index),p=this.getProject();
-  return `<article class="au-track ${this.trackLayout?.minimized(track)?'au-minimized-track':''} ${selected?'au-selected-track':''}" data-track="${track.index}" data-project-id="${esc(p.cloud?.projectId||p.id)}" style="height:${height}px"><aside class="au-track-panel"><div class="au-track-title"><button data-action="remove" title="Remove track">×</button><strong title="${esc(track.name)}">${esc(track.name)}</strong><button data-action="collapse" title="${this.trackLayout?.minimized(track)?'Expand track':'Collapse track'}" aria-expanded="${!this.trackLayout?.minimized(track)}">${this.trackLayout?.minimized(track)?'⌄':'⌃'}</button><button data-action="menu" title="Track menu">⋯</button></div><div class="au-track-ms"><button data-action="mute" aria-pressed="${muted}" class="${muted?'active':''}">Mute</button><button data-action="solo" aria-pressed="${soloed}" class="${soloed?'active':''}">Solo</button></div><button class="au-track-effects" data-action="effects">Effects</button><div class="au-gain-label"><span>−</span><span>+</span></div><input data-action="gain" type="range" min="0" max="1.5" step=".01" value="${c?.volume??1}" aria-label="${esc(track.name)} gain" title="${((c?.volume??1)>0?20*Math.log10(c?.volume??1):-Infinity).toFixed(1)} dB"><div class="au-gain-label"><span>L</span><span>R</span></div><input data-action="pan" type="range" min="-1" max="1" step=".01" value="${c?.pan??0}"${!this.engine.ready||this.busy||!track.laneId?' disabled':''} aria-label="${esc(track.name)} pan" aria-valuetext="${esc(panText(c?.pan??0))}" title="${esc(panText(c?.pan??0))}; double-click to center"><div class="au-track-format">${this.trackFormatHtml(track)}</div></aside><div class="au-amplitude" aria-label="Waveform amplitude"></div><div class="au-lane" data-track="${track.index}" style="width:${width}px"><div class="au-zero"></div>${track.clips.map(clip=>this.clipHtml(clip,height)).join('')}<div class="au-time-selection"></div></div><div class="au-track-resize" title="Drag to resize track"></div></article>`;
+  return `<article class="au-track ${this.trackLayout?.minimized(track)?'au-minimized-track':''} ${selected?'au-selected-track':''}" data-track="${track.index}" data-project-id="${esc(p.cloud?.projectId||p.id)}" style="height:${height}px"><aside class="au-track-panel"><div class="au-track-title"><button data-action="remove" title="Remove track">×</button><strong title="${esc(track.name)}">${esc(track.name)}</strong><button data-action="collapse" title="${this.trackLayout?.minimized(track)?'Expand track':'Collapse track'}" aria-expanded="${!this.trackLayout?.minimized(track)}">${this.trackLayout?.minimized(track)?'⌄':'⌃'}</button><button data-action="menu" title="Track menu">⋯</button></div><div class="au-track-ms"><button data-action="mute" aria-pressed="${muted}" class="${muted?'active':''}">Mute</button><button data-action="solo" aria-pressed="${soloed}" class="${soloed?'active':''}">Solo</button></div><button class="au-track-effects" data-action="effects">Effects</button><div class="au-gain-label"><span>−</span><span>+</span></div><input data-action="gain" type="range" min="0" max="1.5" step=".01" value="${c?.volume??1}" aria-label="${esc(track.name)} gain" title="${((c?.volume??1)>0?20*Math.log10(c?.volume??1):-Infinity).toFixed(1)} dB"><div class="au-gain-label"><span>L</span><span>R</span></div><input data-action="pan" type="range" min="-1" max="1" step=".01" value="${c?.pan??0}"${track.laneId?'':' disabled'} aria-label="${esc(track.name)} pan" aria-valuetext="${esc(panText(c?.pan??0))}" title="${esc(panText(c?.pan??0))}; double-click to center"><div class="au-track-format">${this.trackFormatHtml(track)}</div></aside><div class="au-amplitude" aria-label="Waveform amplitude"></div><div class="au-lane" data-track="${track.index}" style="width:${width}px"><div class="au-zero"></div>${track.clips.map(clip=>this.clipHtml(clip,height)).join('')}<div class="au-time-selection"></div></div><div class="au-track-resize" title="Drag to resize track"></div></article>`;
  }
 
  bindTrack(row,track){
@@ -326,17 +396,17 @@ export class AudacityWorkspace {
   row.querySelector('[data-action=effects]').onclick=()=>this.effects(c,track);
   (this.mixView??=new AudacityMixView(this)).bindTrack(row,track);
   row.querySelector('.au-track-title strong').ondblclick=()=>this.renameTrack(track);
-  lane.onpointerdown=e=>this.timelinePointerDown(e,lane,track);lane.addEventListener('pointermove',e=>{this.selectionGesture??=new AudacitySelectionGesture(this);this.selectionGesture.hover(e,lane,track);if(this.tool==='multi')this.multiToolView?.hover(e,lane,track);});lane.addEventListener('pointerleave',()=>{if(!this.selectionGesture?.active)delete lane.dataset.selectionEdge;if(!this.multiToolView?.active){delete lane.dataset.multiAction;delete lane.dataset.pencilReady;delete lane.dataset.pencilHint;lane.style.removeProperty('cursor');}});lane.oncontextmenu=e=>{if(this.tool==='zoom'){e.preventDefault();return;}if(this.tool!=='multi')return;if(this.multiToolView?.contextMenu(e,lane,track))return;e.preventDefault();this.trackMenu(e,track);};
-  lane.ondblclick=e=>{this.selectionGesture??=new AudacitySelectionGesture(this);return this.selectionGesture.doubleClick(e,lane,track);};
+  /* The mouse points at what is on screen, also while an earlier edit is still being saved. */lane.onpointerdown=e=>onScreen(this,()=>this.timelinePointerDown(e,lane,track));lane.addEventListener('pointermove',e=>onScreen(this,()=>{this.selectionGesture??=new AudacitySelectionGesture(this);this.selectionGesture.hover(e,lane,track);if(this.tool==='multi')this.multiToolView?.hover(e,lane,track);}));lane.addEventListener('pointerleave',()=>{if(!this.selectionGesture?.active)delete lane.dataset.selectionEdge;if(!this.multiToolView?.active){delete lane.dataset.multiAction;delete lane.dataset.pencilReady;delete lane.dataset.pencilHint;lane.style.removeProperty('cursor');}});lane.oncontextmenu=e=>{if(this.tool==='zoom'){e.preventDefault();return;}if(this.tool!=='multi')return;if(onScreen(this,()=>this.multiToolView?.contextMenu(e,lane,track)))return;e.preventDefault();this.trackMenu(e,track);};
+  lane.ondblclick=e=>{this.selectionGesture??=new AudacitySelectionGesture(this);return onScreen(this,()=>this.selectionGesture.doubleClick(e,lane,track));};
   for(const el of lane.querySelectorAll('.au-clip'))this.bindClip(el,track.clips.find(c=>c.id===el.dataset.clip),track);
   row.querySelector('.au-track-resize').onpointerdown=e=>this.trackLayout?.beginResize(e,row,track);
  }
  bindClip(el,clip,track){
-   el.onpointerdown=e=>{if(e.target.closest('button')||this.tool==='zoom')return;if(this.tool==='multi'&&e.target.closest('.au-trim-left,.au-trim-right')&&this.multiToolView?.isCommandDown(e)){if(this.multiToolView.pointerDown(e,el.closest('.au-lane'),track))return;}if(e.target.closest('.au-clip-head,.au-trim-left,.au-trim-right'))return this.dragClip(e,el,clip);if(this.tool==='envelope'){e.stopPropagation();this.selectedClip=clip.id;this.selectedTracks=new Set([clip.track]);this.paintSelection();this.envelopeView?.load(clip);return;}};
+   el.onpointerdown=e=>{if(e.target.closest('button')||this.tool==='zoom')return;if(this.tool==='multi'&&e.target.closest('.au-trim-left,.au-trim-right')&&this.multiToolView?.isCommandDown(e)){if(onScreen(this,()=>this.multiToolView.pointerDown(e,el.closest('.au-lane'),track)))return;}if(e.target.closest('.au-clip-head,.au-trim-left,.au-trim-right'))return this.dragClip(e,el,clip);if(this.tool==='envelope'){e.stopPropagation();this.selectedClip=clip.id;this.selectedTracks=new Set([clip.track]);this.paintSelection();this.envelopeView?.load(clip);return;}};
    // A drag by the title bar captures the pointer, so the double-click arrives on the clip, not on the title: decide by position.
-   el.ondblclick=e=>{const bar=el.querySelector('.au-clip-head')?.getBoundingClientRect?.();if(bar&&bar.height>0&&e.clientY>=bar.top&&e.clientY<=bar.bottom&&e.clientX>=bar.left&&e.clientX<=bar.right&&!e.target.closest?.('button')){e.stopPropagation();return this.renameClip(clip);}this.selectionGesture??=new AudacitySelectionGesture(this);return this.selectionGesture.doubleClick(e,el.closest('.au-lane'),track);};
+   el.ondblclick=e=>{const bar=el.querySelector('.au-clip-head')?.getBoundingClientRect?.();if(bar&&bar.height>0&&e.clientY>=bar.top&&e.clientY<=bar.bottom&&e.clientX>=bar.left&&e.clientX<=bar.right&&!e.target.closest?.('button')){e.stopPropagation();return this.renameClip(clip);}this.selectionGesture??=new AudacitySelectionGesture(this);return onScreen(this,()=>this.selectionGesture.doubleClick(e,el.closest('.au-lane'),track));};
    el.querySelector('.au-clip-head>span').ondblclick=e=>{e.stopPropagation();this.renameClip(clip);};
-   el.oncontextmenu=e=>{if(this.tool==='zoom'){e.preventDefault();return;}if(this.multiToolView?.contextMenu(e,el.closest('.au-lane'),track))return;e.preventDefault();e.stopPropagation();this.clipMenu(e,clip);};el.querySelector('[data-clip-menu]').onclick=e=>{e.stopPropagation();this.clipMenu(e,clip);};
+   el.oncontextmenu=e=>{if(this.tool==='zoom'){e.preventDefault();return;}if(onScreen(this,()=>this.multiToolView?.contextMenu(e,el.closest('.au-lane'),track)))return;e.preventDefault();e.stopPropagation();this.clipMenu(e,clip);};el.querySelector('[data-clip-menu]').onclick=e=>{e.stopPropagation();this.clipMenu(e,clip);};
  }
  timelinePointerDown(e,lane,track){if(this.trackLayout?.active||this.groupMoves?.active)return;if(this.tool==='zoom')return this.zoomToolDown(e,lane);if(this.tool==='multi'&&this.multiToolView?.pointerDown(e,lane,track))return;return this.selectRange(e,lane,track);}
  selectRange(e,lane,track){if(this.trackLayout?.active||this.multiToolView?.active||this.groupMoves?.active)return;this.selectionGesture??=new AudacitySelectionGesture(this);return this.selectionGesture.begin(e,lane,track);}
@@ -377,7 +447,9 @@ export class AudacityWorkspace {
   }
  }
  trackFitHeight(){const ruler=this.root.querySelector('#au-ruler')?.getBoundingClientRect().height??31;let margins=0;for(const row of this.root.querySelectorAll('.au-track')){const style=row.ownerDocument.defaultView.getComputedStyle(row);margins+=(parseFloat(style.marginTop)||0)+(parseFloat(style.marginBottom)||0);}return Math.max(0,this.scroll.clientHeight-ruler-margins+NATIVE_FIT_RESERVE);}
- paintSelection(){
+ paintSelection(){return onScreen(this,()=>this.paintSelected());}
+ paintSelected(){
+  if(!this.root)return;
   for(const row of this.root.querySelectorAll('.au-track')){const selected=this.selectedTracks.has(Number(row.dataset.track));row.classList.toggle('au-selected-track',selected);row.classList.toggle('au-focused-track',Number(row.dataset.track)===this.focusedTrack);const overlay=row.querySelector('.au-time-selection');overlay.style.display=selected&&this.selection.end>this.selection.start?'block':'none';const a=Math.max(0,Math.min(this.viewWidth(),this.timeToX(this.selection.start))),b=Math.max(0,Math.min(this.viewWidth(),this.timeToX(this.selection.end)));overlay.style.left=Math.round(a)+'px';overlay.style.width=Math.max(0,Math.round(b)-Math.round(a))+'px';}
   // The time ruler shades the selected span (clipped to the visible width), as the reference editor does.
   {const ruler=this.root.querySelector('.au-ruler-time');if(ruler){const has=this.selection.end>this.selection.start,a=has?Math.max(0,Math.min(this.viewWidth(),this.timeToX(this.selection.start))):0,b=has?Math.max(0,Math.min(this.viewWidth(),this.timeToX(this.selection.end))):0;ruler.style.setProperty('--au-ruler-sel-x',Math.round(a)+'px');ruler.style.setProperty('--au-ruler-sel-w',Math.max(0,Math.round(b)-Math.round(a))+'px');}}
@@ -386,19 +458,26 @@ export class AudacityWorkspace {
   for(const clip of this.root.querySelectorAll('.au-clip'))clip.classList.toggle('au-selected-clip',clip.dataset.clip===this.selectedClip);
  }
  dragClip(e,el,clip,{mode:overrideMode}={}){
-  if(e.button!==0||this.busy||this.clipGesture||this.envelopeView?.active||this.trackLayout?.active||this.multiToolView?.active||this.groupMoves?.active)return;
+  if(e.button!==0||this.clipGesture||this.envelopeView?.active||this.trackLayout?.active||this.multiToolView?.active||this.groupMoves?.active)return;
   // The beat is not an editable clip through Studio API (no move/trim/split).
   if(clip?.cloudRaw?.isBacking===true){e.preventDefault();e.stopPropagation();this.onError(new Error(BACKING_NOT_EDITABLE));return;}
-  e.preventDefault();e.stopPropagation();try{this.assertOwnedEditsSettled();}catch(error){this.onError(error);return;}
+  e.preventDefault();e.stopPropagation();
   const mode=overrideMode??(e.target.closest('.au-trim-left')?'trim-start':e.target.closest('.au-trim-right')?'trim-end':'move');
   const p=this.getProject(),projectId=p.cloud?.projectId||p.id,rows=[...this.root.querySelectorAll('.au-track')],tracks=this.tracks;
   const base={id:clip.id,cloudId:clip.cloudId,patternId:clip.patternId,laneId:clip.laneId,track:clip.track,cloudTrackIndex:clip.cloudTrackIndex,start:clip.start,length:clip.length,offset:clip.offset,offsetKnown:clip.offsetKnown,sourceLength:clip.sourceLength,cloudRaw:structuredClone(clip.cloudRaw||{})};
-  // A cloud refresh may replace objects while the captured DOM is retained.
-  // Compare only the timing/source/routing binding, allowing names and other
-  // unrelated metadata to refresh without writing back a detached object.
-  const binding=c=>{const raw=c.cloudRaw||{};return JSON.stringify([c.id,c.cloudId??null,c.patternId??null,c.start,c.length,c.track,c.laneId??null,c.cloudTrackIndex??null,c.offset??null,c.offsetKnown??null,c.sourceLength??null,c.sourceId??raw.sourceId??raw.source_id??null,raw.mediaId??raw.media_id??raw.fileId??raw.file_id??null,raw.offsetMs??raw.offset_ms??0,raw.loopPhaseMs??raw.loop_phase_ms??0,raw.durationMs??raw.duration_ms??null,raw.loopDurationMs??raw.loop_duration_ms??null,raw.repeatCount??raw.repeat_count??null,raw.windowMs??raw.window_ms??null,Object.entries(raw.sourceBusOverrides||{}).sort(([a],[b])=>a.localeCompare(b))]);};
-  const initialBinding=binding(clip),initialBpm=p.bpm;
-  const resolveTarget=()=>{const current=this.getProject();if((current.cloud?.projectId||current.id)!==projectId)throw new Error('The project changed during the clip drag.');if(current.bpm!==initialBpm)throw new Error('The project tempo changed during the clip drag. Start the drag again.');const candidates=[...(current.clips||[]),...(current.audioClips||[])].filter(c=>c.id===base.id&&((c.cloudId??null)===(base.cloudId??null)));if(candidates.length!==1)throw new Error('The clip changed or was removed during the drag. Start the drag again.');const actual=candidates[0];if(binding(actual)!==initialBinding)throw new Error('The clip timing, source or routing changed during the drag. Start the drag again.');if(mode==='move'&&target&&!this.tracks.some(t=>t.index===target.index&&t.laneId===target.laneId))throw new Error('The destination track changed during the drag. Start the drag again.');return {current,actual};};
+  const initialBpm=p.bpm,near=(a,b)=>Math.abs(Number(a||0)-Number(b||0))<.02;
+  /** The move or trim, on the picture and on the saved project: what the hand did not touch stays as it is there. */
+  const change=project=>{
+   if((project.cloud?.projectId||project.id)!==projectId)throw new Error('The project changed during the clip drag.');if(project.bpm!==initialBpm)throw new Error('The project tempo changed during the clip drag. Start the drag again.');
+   const actual=this.clipIn(project,clip);if(!near(actual.start,base.start)||!near(actual.length,base.length)||!near(actual.offset,base.offset)||(actual.laneId??null)!==(this.savedLane(base.laneId)??null))throw new Error('This clip was changed by somebody else meanwhile. Start the drag again.');
+   const end=actual.start+actual.length,moved=next.start-actual.start;
+   if(mode==='move'){
+    actual.start=next.start;
+    if(next.laneId!==base.laneId||next.track!==base.track){const lanes=(project.cloud||={}).timelineLaneIds||=[],laneId=this.savedLane(next.laneId);let at=lanes.indexOf(laneId);if(at<0){at=next.track;lanes[at]=laneId;}Object.assign(actual,{track:at,laneId});}
+   }else if(mode==='trim-start'){actual.start=next.start;actual.length=end-next.start;if(actual.patternId)actual.cloudRaw={...actual.cloudRaw,offsetMs:next.cloudRaw.offsetMs};else actual.offset=(actual.offset||0)+moved;}
+   else actual.length=next.start+next.length-actual.start;
+   if(mode!=='move'&&actual.patternId&&Number(actual.cloudRaw?.windowMs)>0)actual.cloudRaw={...actual.cloudRaw,windowMs:this.seconds(next.length)*1000};
+  };
   const options={bpm:p.bpm,pixelsPerSecond:this.scale,mode,snapSeconds:this.snap?Number(document.querySelector('#au-snap-grid').value)*60/p.bpm:0};
   let next;try{next=computeClipGesture(base,options);}catch(error){this.onError(error);return;}
   this.scroll.focus?.({preventScroll:true});
@@ -421,12 +500,9 @@ export class AudacityWorkspace {
    el.onpointermove=null;el.onpointerup=null;el.onpointercancel=null;el.onlostpointercapture=null;try{if(el.hasPointerCapture?.(pointer))el.releasePointerCapture(pointer);}catch{}ghost?.remove();clearTargets();el.style.opacity='';this.clipGesture=null;this.engine.interacting=false;
    if(cancel){this.deferredRender=false;this.render();return;}
    if(next.start===base.start&&next.length===base.length&&next.track===base.track&&next.laneId===base.laneId&&Number(next.cloudRaw?.offsetMs??next.offset??0)===Number(base.cloudRaw?.offsetMs??base.offset??0)){this.finishDeferredRender();this.renderWindow();return;}
-   try{resolveTarget();if(!base.patternId&&(next.track!==base.track||next.laneId!==base.laneId)&&this.crossTrackPasteSupported!==true)throw new Error('Cross-track audio moves require the dedicated Studio move route.');const applied=this.edit(()=>{const {current,actual}=resolveTarget();
-     if(mode==='move'&&target){current.cloud.timelineLaneIds||=[];current.cloud.timelineLaneIds[target.index]=target.laneId;}
-     Object.assign(actual,{start:next.start,length:next.length,track:next.track,laneId:next.laneId});this.selectedTracks=new Set([next.track]);this.focusedTrack=next.track;
-     if(mode==='trim-start'){if(actual.patternId)actual.cloudRaw={...actual.cloudRaw,offsetMs:next.cloudRaw.offsetMs};else actual.offset=next.offset;}if(mode!=='move'&&actual.patternId&&Number(actual.cloudRaw?.windowMs)>0)actual.cloudRaw={...actual.cloudRaw,windowMs:this.seconds(next.length)*1000};
-    });if(applied===false)this.render();else this.engine.flush?.().catch(error=>this.onError(error));
-   }catch(error){this.render();this.onError(error);}
+   this.deferredRender=false;
+   if(!base.patternId&&(next.track!==base.track||next.laneId!==base.laneId)&&this.crossTrackPasteSupported!==true){this.render();this.onError(new Error('Cross-track audio moves require the dedicated Studio move route.'));return;}
+   this.selectedTracks=new Set([next.track]);this.focusedTrack=next.track;this.run(()=>this.change(mode==='move'?'Move clip':'Trim clip',change)).then(()=>this.render());
   };
   this.clipGesture={element:el,cancel:()=>finish(true),repaint:()=>latest&&paint(latest)};this.engine.interacting=true;try{el.setPointerCapture(pointer);}catch{}
   el.onpointermove=event=>{if(event.pointerId!==pointer)return;latest=event;if(frame===null)frame=requestAnimationFrame(()=>{frame=null;try{paint(latest);}catch(error){this.onError(error);finish(true);}});};
@@ -435,12 +511,14 @@ export class AudacityWorkspace {
 
  zoom(factor,anchor=TRACK_GUTTER_PX){return this.viewport.zoom(factor,anchor);}
  fit(selection){return this.viewport.command(selection?'fit-selection':'fit-project');}
- selected(){const p=this.getProject();return [...p.clips,...(p.audioClips||[])].find(c=>c.id===this.selectedClip);}
- async split(){this.assertOwnedEditsSettled();if(this.rangeSupported&&!(this.selected()?.patternId&&this.selectedTracks.size===1&&this.selectedTracks.has(this.selected().track)))return this.rangeEdit('split');this.coreEdits??=new AudacityCoreEdits(this);return this.coreEdits.split();}
- trim(){this.assertOwnedEditsSettled();if(this.rangeSupported&&!(this.selected()?.patternId&&this.selectedTracks.size===1&&this.selectedTracks.has(this.selected().track)))return this.rangeEdit('trim-to-selection');this.coreEdits??=new AudacityCoreEdits(this);return this.coreEdits.trim();}
- deleteClip(){const clip=this.selected();if(!clip)return;this.edit(()=>{const p=this.getProject();if(clip.patternId)p.clips=p.clips.filter(c=>c.id!==clip.id);else p.audioClips=p.audioClips.filter(c=>c.id!==clip.id);});this.selectedClip=null;}
- deleteSelection({ripple=true}={}){if(this.selection.end<=this.selection.start)return;if(this.rangeSupported&&!(this.selected()?.patternId&&this.selectedTracks.size===1&&this.selectedTracks.has(this.selected().track)))return this.rangeEdit('delete',{ripple});if(this.selectedTracks.size>1)throw new Error('Deleting a selection across multiple tracks needs the cloud range-edit transaction.');const clip=this.selected();if(!clip)return;const a=this.seconds(clip.start),b=this.seconds(clip.start+clip.length);if(this.selection.end>this.selection.start&&(Math.abs(this.selection.start-a)>.001||Math.abs(this.selection.end-b)>.001))throw new Error('Deleting a time range requires the cloud range-edit API. Use Delete clip for the entire selected clip.');this.deleteClip();}
- async duplicate(){this.assertOwnedEditsSettled();const clip=this.selected();if(!clip)throw new Error('Select a clip first.');if(this.selectedTracks.size>1)throw new Error('Duplicating multiple tracks needs a cloud range-edit transaction.');if(this.selection.end>this.selection.start&&(Math.abs(this.selection.start-this.seconds(clip.start))>.001||Math.abs(this.selection.end-this.seconds(clip.start+clip.length))>.001))throw new Error('Duplicating part of a clip needs a cloud range-edit transaction. Select the whole clip.');if(clip.patternId){this.edit(()=>this.getProject().clips.push({...structuredClone(clip),id:crypto.randomUUID(),cloudId:undefined,start:clip.start+clip.length}));}else{await this.engine.flush();this.assertOwnedEditsSettled();await this.engine.session.duplicateAudioClip(clip);}}
+ selected(){return onScreen(this,()=>{const p=this.getProject();return [...p.clips,...(p.audioClips||[])].find(c=>c.id===this.selectedClip);});}
+ async split(){if(this.rangeSupported&&!(this.selected()?.patternId&&this.selectedTracks.size===1&&this.selectedTracks.has(this.selected().track)))return this.rangeEdit('split');this.coreEdits??=new AudacityCoreEdits(this);return this.coreEdits.split();}
+ trim(){if(this.rangeSupported&&!(this.selected()?.patternId&&this.selectedTracks.size===1&&this.selectedTracks.has(this.selected().track)))return this.rangeEdit('trim-to-selection');this.coreEdits??=new AudacityCoreEdits(this);return this.coreEdits.trim();}
+ deleteClip(){const clip=this.selected();if(!clip)return;this.selectedClip=null;return this.change('Delete clip',project=>{const gone=this.clipIn(project,clip);if(clip.patternId)project.clips=project.clips.filter(c=>c!==gone);else project.audioClips=project.audioClips.filter(c=>c!==gone);});}
+ deleteSelection({ripple=true}={}){if(this.selection.end<=this.selection.start)return;if(this.rangeSupported&&!(this.selected()?.patternId&&this.selectedTracks.size===1&&this.selectedTracks.has(this.selected().track)))return this.rangeEdit('delete',{ripple});if(this.selectedTracks.size>1)throw new Error('Deleting a selection across multiple tracks needs the cloud range-edit transaction.');const clip=this.selected();if(!clip)return;const a=this.seconds(clip.start),b=this.seconds(clip.start+clip.length);if(this.selection.end>this.selection.start&&(Math.abs(this.selection.start-a)>.001||Math.abs(this.selection.end-b)>.001))throw new Error('Deleting a time range requires the cloud range-edit API. Use Delete clip for the entire selected clip.');return this.deleteClip();}
+ async duplicate(){const clip=this.selected();if(!clip)throw new Error('Select a clip first.');if(this.selectedTracks.size>1)throw new Error('Duplicating multiple tracks needs a cloud range-edit transaction.');if(this.selection.end>this.selection.start&&(Math.abs(this.selection.start-this.seconds(clip.start))>.001||Math.abs(this.selection.end-this.seconds(clip.start+clip.length))>.001))throw new Error('Duplicating part of a clip needs a cloud range-edit transaction. Select the whole clip.');const copy=project=>{const from=this.clipIn(project,clip),rows=clip.patternId?project.clips:project.audioClips;rows.push({...structuredClone(from),id:clip.patternId?crypto.randomUUID():'pending-copy-'+(this.newCopies=(this.newCopies||0)+1),cloudId:clip.patternId?undefined:null,...clip.patternId?{}:{pending:true,waveSource:from.waveSource||from.cloudId||from.id},start:from.start+from.length});};
+  if(clip.patternId)return this.change('Duplicate',copy);
+  return takeTurn(this,'Duplicate',async()=>{await this.engine.flush();const now=this.clipIn(this.getProject(),clip);if(!await this.rangeEdits?.duplicate?.(now))await this.engine.session.duplicateAudioClip(now);},{show:copy,step:'range'});}
  fade(direction){return this.regionFades.fade(direction);}
  menuAt(el,items,options){const r=el.getBoundingClientRect();return this.menu({clientX:r.left,clientY:r.bottom},items,options);}
  trackMenu(e,t){
@@ -587,10 +665,7 @@ export class AudacityWorkspace {
   const tracks=this.tracks.filter(track=>track.laneId),start=track=>track.clips?.length?Math.min(...track.clips.map(clip=>clip.start)):Infinity;if(tracks.length<2)return false;
   const order=tracks.map((track,index)=>({track,index})).sort((a,b)=>(by==='name'?String(a.track.name).localeCompare(String(b.track.name),undefined,{numeric:true,sensitivity:'base'}):start(a.track)===start(b.track)?0:start(a.track)-start(b.track))||a.index-b.index).map(item=>item.track.laneId);
   if(order.every((id,index)=>id===tracks[index].laneId)){this.engine.onStatus?.('The tracks are already in that order.');return false;}
-  const reorder=()=>this.engine.session.call('reorderLanes',{project_id:this.historyScope(),lane_ids:order});
-  // A reorder right after another edit can still carry the previous revision (412): re-read once and send the same order again.
-  await this.engine.flush?.();try{await reorder();}catch(error){if(Number(error?.status)!==412&&error?.code!=='precondition_failed')throw error;await this.engine.refresh();await reorder();}
-  await this.engine.refresh();this.render();
+  await this.orderTracks(order);
   this.engine.onStatus?.(by==='name'?'Sorted tracks by name.':'Sorted tracks by start time.');return true;
  }
  /** View > Enter / Exit Full Screen. */
@@ -600,16 +675,26 @@ export class AudacityWorkspace {
  /** Edit > Remove Special > Silence Audio: the selection becomes silence. Freestyle has no in-clip silence, so the audio is removed without closing the gap (it plays as silence; the clip is split around it). */
  async silence(){if(!(this.selection.end>this.selection.start))throw new Error('Select the audio to silence first.');const result=await this.deleteSelection({ripple:false});this.engine.onStatus?.('Silenced the selection (left as a gap).');return result;}
  /** Edit > Remove Special > Split Cut: copy the selection to the clipboard, then remove it without closing the gap. */
- async splitCut(){if(!(this.selection.end>this.selection.start))throw new Error('Select the audio to cut first.');await this.clipboardEdit('copy');return this.deleteSelection({ripple:false});}
+ async splitCut(){if(!(this.selection.end>this.selection.start))throw new Error('Select the audio to cut first.');const copied=this.clipboardEdit('copy'),[,cut]=await Promise.all([copied,this.deleteSelection({ripple:false})]);return cut;}
  /** Edit > Clip Boundaries > Join: merge touching clips that continue the same audio (the two sides of a Split). */
- join(){this.assertOwnedEditsSettled();if(!this.rangeSupported||this.capabilityContext&&this.capabilityContext!==this.cloudContext())throw new Error('Refresh the connected Freestyle tools before joining clips.');return this.ownedEdit('range',()=>this.rangeEdits.join());}
+ join(){this.rangeReady();return this.rangeEdits.join();}
+ /** The tracks in a new order (public reorderLanes); selected tracks stay selected. */
+ orderTracks(order){
+  const rows=onScreen(this,()=>this.tracks),lane=index=>rows.find(track=>track.index===index)?.laneId,chosen=[...this.selectedTracks].map(lane),focused=lane(this.focusedTrack);
+  const keep=()=>onScreen(this,()=>{const at=id=>this.tracks.find(track=>track.laneId===this.savedLane(id))?.index;this.selectedTracks=new Set(chosen.map(at).filter(Number.isInteger));this.focusedTrack=at(focused)??this.focusedTrack;this.render();});
+  const task=takeTurn(this,'Track order',async()=>{
+   const lanes=order.map(id=>this.savedLane(id)),send=()=>this.engine.session.call('reorderLanes',{project_id:this.historyScope(),lane_ids:lanes});
+   // A reorder right after another edit can still carry the previous revision (412): re-read once and send the same order again.
+   await this.engine.flush?.();try{await send();}catch(error){if(Number(error?.status)!==412&&error?.code!=='precondition_failed')throw error;await this.engine.refresh();await send();}
+   await this.engine.refresh();
+  },{alone:true,show:project=>{Object.assign(project,orderLanes(project,order));}});
+  keep();return task.finally(keep);
+ }
  /** Track menu > Move Track Up / Down / to Top / to Bottom (public reorderLanes). */
  async moveTrack(track,where){
   const order=this.tracks.map(item=>item.laneId).filter(Boolean),from=order.indexOf(track.laneId);if(from<0)throw new Error('This track has no saved Freestyle lane to move.');
   const to=where==='up'?from-1:where==='down'?from+1:where==='top'?0:order.length-1;if(to<0||to>=order.length||to===from)return false;
-  order.splice(from,1);order.splice(to,0,track.laneId);const projectId=this.historyScope();
-  await this.engine.flush?.();await this.engine.session.call('reorderLanes',{project_id:projectId,lane_ids:order});await this.engine.refresh();
-  const moved=this.tracks.find(item=>item.laneId===track.laneId);if(moved){if(this.selectedTracks.has(track.index)){this.selectedTracks.delete(track.index);this.selectedTracks.add(moved.index);}this.focusedTrack=moved.index;this.render();}
+  order.splice(from,1);order.splice(to,0,track.laneId);await this.orderTracks(order);
   this.engine.onStatus?.('Moved track '+(where==='top'?'to top':where==='bottom'?'to bottom':where)+'.');return true;
  }
  focusedTrackRow(){const track=this.tracks.find(item=>item.index===this.focusedTrack)??this.tracks[0];return track?{track,row:this.root.querySelector(`.au-track[data-track="${track.index}"]`)}:null;}
@@ -638,7 +723,8 @@ export class AudacityWorkspace {
  removeSelectedTracks(){const tracks=this.tracks.filter(t=>this.selectedTracks.has(t.index)&&t.laneId);if(!tracks.length)return;if(tracks.length===1)return this.removeTrack(tracks[0]);const d=this.dialog('Remove tracks',`<p>Remove ${tracks.length} tracks and their clips from the cloud project?</p><button id="au-confirm-remove">Remove tracks</button><button id="au-cancel-remove">Cancel</button>`);d.querySelector('#au-cancel-remove').onclick=()=>d.close();d.querySelector('#au-confirm-remove').onclick=()=>{d.close();this.run(async()=>{for(const t of tracks)await this.action('remove_track',{track_id:t.laneId},{confirmedDestructive:true});});};}
  cycleTool(step){const tools=['select','envelope','draw','zoom','multi'].filter(tool=>tool!=='draw'||this.pencil?.available()===true),at=tools.indexOf(this.tool);return this.setTool(tools[(at+step+tools.length)%tools.length]);}
  selectAll(){this.selectedTracks=new Set(this.tracks.map(t=>t.index));this.selection={start:0,end:this.duration()};this.paintSelection();}
- keyboard(e){
+ keyboard(e){return onScreen(this,()=>this.key(e));}
+ key(e){
   if(menuIsOpen())return;// the open menu owns the keyboard (arrows, Enter, Esc)
   const toolSwitch=!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&['F1','F2','F3','F4','F6'].includes(String(e.key).toUpperCase());
   if(this.pencil?.active&&!toolSwitch){e.preventDefault();e.stopImmediatePropagation();if(e.key==='Escape')this.pencil.cancel();return;}
@@ -654,11 +740,11 @@ export class AudacityWorkspace {
   if((this.selectionGesture?.active||this.clipGesture||this.envelopeView?.active)&&!toolSwitch){state.blockedBy=this.selectionGesture?.active?'selection gesture':this.clipGesture?'clip gesture':'envelope gesture';e.preventDefault();e.stopImmediatePropagation();return;}
   if(document.querySelector('dialog[open]')){state.blockedBy='dialog';return;}
   const meta=e.metaKey||e.ctrlKey,key=audacityShortcutKey(e),variant=audacityShortcutVariant(e);
-  if(variant===false){if(e.target.closest('input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox]')){state.blockedBy='editor field';return;}state.blockedBy='unsupported shortcut modifiers';e.stopImmediatePropagation();return;}
-  if(e.repeat&&this.busy&&!e.target.closest('input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox]')){state.blockedBy='cloud edit';e.preventDefault();e.stopImmediatePropagation();return;}
-  if(meta&&(key==='s'||key===','||key==='e'&&e.shiftKey||key==='z'&&!e.target.closest('input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox]'))){e.preventDefault();e.stopImmediatePropagation();this.run(()=>key===','?this.showPreferences():key==='z'?this.history(e.shiftKey?'redo':'undo'):key==='s'?(e.shiftKey?this.projectSaveDialog.open('duplicate'):this.save()):this.showExport());return;}
+  if(variant===false){if(keysGoToField(e)){state.blockedBy='editor field';return;}state.blockedBy='unsupported shortcut modifiers';e.stopImmediatePropagation();return;}
+  if(e.repeat&&this.editQueue?.depth>8&&!keysGoToField(e)){state.blockedBy='cloud edit';e.preventDefault();e.stopImmediatePropagation();return;}
+  if(meta&&(key==='s'||key===','||key==='e'&&e.shiftKey||key==='z'&&!keysGoToField(e))){e.preventDefault();e.stopImmediatePropagation();this.run(()=>key===','?this.showPreferences():key==='z'?this.history(e.shiftKey?'redo':'undo'):key==='s'?(e.shiftKey?this.projectSaveDialog.open('duplicate'):this.save()):this.showExport());return;}
   if(!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&['f1','f2','f3','f4','f6'].includes(e.key.toLowerCase())){e.preventDefault();e.stopImmediatePropagation();this.run(()=>this.setTool({f1:'select',f2:'envelope',f3:'draw',f4:'zoom',f6:'multi'}[e.key.toLowerCase()]));return;}
-  if(e.target.closest('input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox]')){state.blockedBy='editor field';return;}
+  if(keysGoToField(e)){state.blockedBy='editor field';return;}
   if(document.querySelector('#piano')&&!document.querySelector('#piano').classList.contains('hidden')&&!this.root?.contains(e.target)&&!this.header?.contains(e.target)&&!this.bottom?.contains(e.target)){state.blockedBy='piano roll';return;}
   if(meta&&!e.shiftKey&&!e.altKey&&['x','c','v'].includes(key)&&!e.target.closest('.automation-lanes')){e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)this.run(()=>this.clipboardEdit({x:'cut',c:'copy',v:'paste'}[key]));return;}
   if(e.target.closest('.au-envelope,.automation-lanes')&&!(!meta&&!e.altKey&&(key===' '||key==='p'))){state.blockedBy='editor field';return;}

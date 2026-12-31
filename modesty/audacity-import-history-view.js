@@ -1,3 +1,4 @@
+import {takeTurn} from './audacity-turns.js';
 import {isIdempotencyInProgress,retainInProgress,captureWriteRequest,replayKnownBusyWrite} from './cloud-errors.js';
 import {ImportHistoryController} from './audacity-import-history.js';
 import {normalizeCloudProject,assertCompleteCanonicalData} from './cloud-session.js';
@@ -31,7 +32,7 @@ export class AudacityImportHistory{
  uncertain(id=scope(this.w)){return !!this.provisional||this.controller.uncertain(id);}
  unverified(id=scope(this.w)){return this.controller.unverified(id);}
  clearFuture(id=scope(this.w)){this.controller.clearFuture(id);}
- idle(){const w=this.w,e=w.engine;if(w.busy||e.loading||e.applying||e.interacting||e.playing||e.playAttempt||w.paused||e.recorder?.recording||w.clipGesture||w.selectionGesture?.active||w.envelopeView?.active||w.multiToolView?.active||w.groupMoves?.active||w.trackLayout?.active||w.amplitudeView?.active||w.panGesture||w.loopRegion?.active||w.viewport?.pinDrag)throw new Error('Stop audio and finish the current edit before applying import history.');}
+ idle(){const e=this.w.engine;if(e.loading||e.playing||e.playAttempt||this.w.paused||e.recorder?.recording)throw new Error('Stop audio before applying import history.');}
  async flush(c){await this.w.envelopeView?.controller.saveQueue;await this.w.engine.flush();this.assertContext(c);}
  invalidateFuture(id){this.w.ownedHistoryFuture?.get(id)?.splice(0);for(const view of this.w.ownedViews?.()??[])view?.clearFuture?.(id);}
  beforeCreate(job){if(this.provisional&&this.provisional.batch!==job.batch)throw new Error('Verify the pending project creation before another import.');this.provisional??={batch:job.batch,status:'sending',job};}
@@ -117,7 +118,8 @@ export class AudacityImportHistory{
   await w.envelopeView?.reload();
  }
  can(direction){try{this.idle();return !this.provisional&&this.controller.can(direction);}catch{return false;}}
- async lock(action){this.idle();const w=this.w,body=w.root?.ownerDocument?.body;w.busy=true;body?.classList.add('au-cloud-busy');try{return await action();}finally{w.busy=false;body?.classList.remove('au-cloud-busy');w.lanePan?.sync?.();}}
+ /** Undo, Redo and Verify run inside the turn that called them. */
+ async lock(action){this.idle();return takeTurn(this.w,'Import audio',action,{within:true});}
  async history(direction){if(this.provisional)throw new Error('Verify the pending project creation before applying history.');return this.lock(async()=>{const result=await this.controller.history(direction);if(result)this.w.engine.onStatus?.('Audio import '+(direction==='undo'?'undone.':'redone.'));return result;});}
  async reconcile(){const pending=this.pending.get(scope(this.w));if(pending?.kind==='import'){const job=this.w.importView?.records.find(row=>row.batch&&this.batch(row)===pending&&(row.trackAttempt||row.error?.trackAttempt||row.importRecord));if(job){if(job.kind==='track')return this.w.importView.reconcileTrack(job);return this.w.importView.reconcileSaved(job.id,{retryAttach:true});}}if(this.provisional)throw new Error('Project creation has an uncertain receipt. Inspect the retained import before another edit.');return this.lock(async()=>{this.reconciling=true;try{const pending=this.pending.get(scope(this.w));if(pending?.kind==='history'&&pending.hydration?.some(row=>row.idempotencyInProgress)){for(const attempt of pending.hydration.filter(row=>row.idempotencyInProgress)){const {raw}=await replayKnownBusyWrite({knownBusy:true,request:attempt.request,call:(name,args)=>this.write(name,args,pending.entry.context),assertCurrent:()=>this.assertContext(pending.entry.context),parse:unwrapRangeEditResult});attempt.raw=clone(raw);attempt.status='acknowledged';attempt.idempotencyInProgress=false;}pending.idempotencyInProgress=pending.attempts.some(row=>row.idempotencyInProgress);pending.recoveringHydration=true;}const result=await this.controller.reconcile({beforeFinish:record=>this.w.ownedHistoryReconciled?.('import',record)});if(result.registered)this.w.recordOwnedHistory?.('import',result.record.context.projectId);this.w.engine.onStatus?.('The saved import history is verified.');return result;}finally{this.reconciling=false;}});}
 }

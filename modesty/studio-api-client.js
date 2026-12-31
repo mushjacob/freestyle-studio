@@ -446,7 +446,12 @@ export class StudioApiClient {
       if (response.status === 304) {
         // Also fence requests planned before a timeline edit: source-only 304 cannot prove clip geometry.
         if (request.operationId === 'getClipWaveform') throw new StudioApiPlanningError('A source-only waveform 304 cannot verify placement; re-read unconditionally.');
-        const cached = this.cache.get(request.url);
+        const cached = this.cache.get(request.url), known = headerOf(request.headers, 'If-None-Match');
+        // An edit made while this read was on its way has dropped what it could have confirmed: read again, this time in full.
+        if (request.method === 'GET' && known != null && (!cached || cached.epoch !== (this.epochs.get(key) ?? 0)) && !signal?.aborted) {
+          const headers = Object.fromEntries(Object.entries(request.headers).filter(([name]) => name.toLowerCase() !== 'if-none-match'));
+          return this.send(new StudioApiRequest({...request, headers, cacheEpoch: this.epochs.get(key) ?? 0}), {signal});
+        }
         if (!cached) throw new StudioApiPlanningError('A 304 response has no matching cached representation; re-read unconditionally.');
         if (cached.epoch !== (this.epochs.get(key) ?? 0)) throw new StudioApiPlanningError('The cached representation changed while its conditional read was pending.');
         return new StudioApiResponse(304, clone(cached.data), {...cached.headers, ...response.headers}, true);

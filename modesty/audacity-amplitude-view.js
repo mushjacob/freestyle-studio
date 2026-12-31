@@ -43,7 +43,7 @@ export class AudacityAmplitudeView {
   const description=describeWaveformTrack(this.w,track);return description.kind==='audio'?{count:description.channelCount}:{count:0,reason:'The track’s source channel layout is unavailable.'};
  }
  channelLayout(track){return this.w.channelLayoutForClip?.(track)??this.w.trackLayout?.layoutForClip?.(track)??null;}
- blocked(){const w=this.w;return !!(w.busy||w.trackLayout?.active||w.multiToolView?.active||w.clipGesture||w.selectionGesture?.active||w.envelopeView?.active||w.loopRegion?.active||w.viewport?.pinDrag||w.panGesture);}
+ blocked(){const w=this.w;return !!(w.trackLayout?.active||w.multiToolView?.active||w.clipGesture||w.selectionGesture?.active||w.envelopeView?.active||w.loopRegion?.active||w.viewport?.pinDrag||w.panGesture);}
  setDisplay(track,display){
   if(this.blocked()||this.active)throw new Error('Finish the current edit or gesture before changing the waveform scale.');
   const next=validateAmplitudeDisplay(display);this.displays().set(this.laneKey(track),next);this.refresh(track);return copy(next);

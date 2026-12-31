@@ -93,16 +93,28 @@ export function eqCurvePath(bands,width,height,steps=160){
  return path;
 }
 
+/** How each EQ was last seen in this session. */
+const EQS_SEEN=new Map();
+/** The open views of all EQs: what one of them (or Undo) changes shows in every other view of the same EQ. */
+const EQS_OPEN=new Set();
+const FLAT_EQ=Object.freeze(Array.from({length:EQ_LIMITS.bands},(_,band)=>Object.freeze({band,enabled:false,type:'bell',frequency_hz:1000,gain_db:0,q:1})));
+/** A band as it is, with what was turned on top. `look`: how it was drawn before that. */
+const onTop=(real,look,wanted)=>{if(eqBandPristine(real))return{...wanted};const next={...real};for(const key of ['enabled','type','frequency_hz','gain_db','q'])if(wanted[key]!==look?.[key])next[key]=wanted[key];return next;};
+
 /**
  * Band state + writes. `send(request)` performs one generated-client request
  * and resolves to the JSON body (errors carry status/code). `onCommit` receives
  * {band, before, after} once per confirmed persisted edit (one history step).
  */
 export class LaneEqController extends EventTarget{
- constructor({send,projectId,laneId=null,busId=null,trackId=null,instanceId=null,onCommit=null,onBegin=null,onFail=null,tickMs=60,now=()=>Date.now(),setTimer=(callback,ms)=>setTimeout(callback,ms),clearTimer=id=>clearTimeout(id),log=()=>{}}={}){
+ constructor({send,projectId,laneId=null,busId=null,trackId=null,instanceId=null,onCommit=null,onBegin=null,onFail=null,tickMs=60,now=()=>Date.now(),setTimer=(callback,ms)=>setTimeout(callback,ms),clearTimer=id=>clearTimeout(id),log=()=>{},look=band=>({...band,frequency_hz:eqDisplayFrequency(band)})}={}){
   super();if(typeof send!=='function'||!projectId||!laneId===!busId)throw new Error('Open a loaded lane EQ before editing its bands.');
-  Object.assign(this,{send,projectId,laneId,busId,trackId,instanceId,onCommit,onBegin,onFail,tickMs,now,setTimer,clearTimer,log});
-  this.target=null;this.bands=[];this.confirmed=[];this.chain=Promise.resolve();this.drag=null;this.error=null;
+  Object.assign(this,{send,projectId,laneId,busId,trackId,instanceId,onCommit,onBegin,onFail,tickMs,now,setTimer,clearTimer,log,look});
+  this.target=null;this.chain=Promise.resolve();this.drag=null;this.error=null;
+  // `asked`: the last value sent per band. `early`: how a band was drawn when it was turned before the first read arrived.
+  this.asked=new Map();this.early=new Map();this.reading=null;this.key=[projectId,laneId||'',busId||'',instanceId||''].join('|');
+  // The controls are there from the first moment: as this EQ was last seen here, else flat (a track's own EQ always has these eight bands).
+  const seen=EQS_SEEN.get(this.key)||(laneId&&!instanceId?FLAT_EQ:[]);this.bands=seen.map(band=>({...band}));this.confirmed=seen.map(band=>({...band}));EQS_OPEN.add(new WeakRef(this));
  }
  emit(){this.dispatchEvent(new Event('change'));}
  band(index){return this.bands.find(item=>item.band===index)||null;}
@@ -116,7 +128,26 @@ export class LaneEqController extends EventTarget{
   if(data?.projectId!==this.projectId||data?.laneId!==this.laneId)throw new Error('Freestyle returned another lane’s EQ.');
   return selectEqTarget(data,{instanceId:this.instanceId});
  }
- async load(){const target=await this.read();this.target=target;this.bands=target.bands.map(band=>({...band}));this.confirmed=target.bands.map(band=>({...band}));this.error=null;this.emit();return this.bands;}
+ load(){const read=this.takeIn().finally(()=>{if(this.reading===read)this.reading=null;});this.reading=read;return read;}
+ /** Reads the EQ. A band that is held, or whose new value is still being saved, stays as it is on screen. */
+ async takeIn(){
+  const target=await this.read(),first=!this.target,drawn=this.bands;this.target=target;this.error=null;this.confirmed=target.bands.map(band=>({...band}));if(first)this.firstRead=target.bands.map(band=>({...band}));
+  this.bands=target.bands.map(band=>{
+   const index=band.band,local=drawn.find(item=>item.band===index),look=this.early.get(index),held=this.drag?.band===index;if(!local||!held&&!this.asked.has(index))return{...band};
+   if(held&&first)this.drag.before=this.asked.has(index)?onTop(band,look,this.asked.get(index)):{...band};return look?onTop(band,look,local):local;
+  });
+  this.early.clear();this.remember();if(this.drag?.pending)this.armTick(this.drag,this.drag.band);this.emit();return this.bands;
+ }
+ remember(changed=null){
+  EQS_SEEN.set(this.key,this.confirmed.map(band=>({...band})));if(changed)this.tell(changed);
+ }
+ tell(band,saved=true){for(const link of EQS_OPEN){const view=link.deref();if(!view)EQS_OPEN.delete(link);else if(view!==this&&view.key===this.key)view.hear(band,saved);}}
+ hear(band,saved){const index=this.confirmed.findIndex(item=>item.band===band.band),local=this.band(band.band);if(saved&&index>=0)this.confirmed[index]={...band};if(local&&this.drag?.band!==band.band&&!this.asked.has(band.band))Object.assign(local,band);this.emit();}
+ /** Waits for the first read, also when it is refused a few times (the project is still opening). */
+ async loaded(){for(let tries=0;!this.target;tries++)try{await(this.reading??this.load());}catch(error){if(this.target)return;if(tries>=3)throw error;await new Promise(resolve=>this.setTimer(resolve,1200*(tries+1)));}}
+ /** Before a band is turned while the EQ is not read yet. */
+ touch(index){if(!this.target&&!this.early.has(index))this.early.set(index,this.look({...this.band(index)}));}
+ lastBand(index){return this.asked.get(index)||this.confirmedBand(index);}
  // Writes run in order. A drag tick (persist:false) still queued when a persisted write is
  // queued behind it is skipped: the release value supersedes it, so the confirmed write and
  // its history step do not wait for stale ticks (~0.5-1 s each through the proxy).
@@ -129,36 +160,53 @@ export class LaneEqController extends EventTarget{
  /** Optimistic local change; persist:false engine tick (throttled, latest wins). */
  preview(index,patch){
   const current=this.band(index);if(!current)throw new Error('Choose one of the returned EQ bands.');
-  const next=clampEqBand({...current,...patch,band:index});Object.assign(current,next);this.emit();
-  const drag=this.drag?.band===index?this.drag:(this.drag={band:index,before:{...this.confirmedBand(index)},timer:null,lastAt:-Infinity,pending:false});
-  drag.pending=true;if(drag.timer!==null)return next;
-  const wait=Math.max(0,drag.lastAt+this.tickMs-this.now());
-  drag.timer=this.setTimer(()=>{drag.timer=null;if(!drag.pending||this.drag!==drag)return;drag.pending=false;drag.lastAt=this.now();this.write(this.band(index),false).catch(error=>this.log('eq-band-tick',{band:index,outcome:'error',code:error?.code??null}));},wait);
+  this.touch(index);const next=clampEqBand({...current,...patch,band:index});Object.assign(current,next);this.emit();
+  const drag=this.drag?.band===index?this.drag:(this.drag={band:index,before:{...this.lastBand(index)},timer:null,lastAt:-Infinity,pending:false});
+  drag.pending=true;this.armTick(drag,index);
   return next;
+ }
+ /** ONE drag tick on the wire at a time: while a tick is unanswered the newest value waits
+  * (latest wins) and goes out as soon as that tick answers. A round trip slower than tickMs
+  * therefore never builds a queue of stale values behind the pointer (the engine used to
+  * fall seconds behind on a long drag); the audible update rate is the round-trip rate. */
+ armTick(drag,index){
+  if(drag.timer!==null||!this.target)return;
+  const wait=Math.max(0,drag.lastAt+this.tickMs-this.now());
+  drag.timer=this.setTimer(()=>{drag.timer=null;if(!drag.pending||this.drag!==drag||drag.inFlight)return;drag.pending=false;drag.lastAt=this.now();drag.inFlight=true;
+   this.write(this.band(index),false).catch(error=>this.log('eq-band-tick',{band:index,outcome:'error',code:error?.code??null})).finally(()=>{drag.inFlight=false;if(drag.pending&&this.drag===drag)this.armTick(drag,index);});},wait);
  }
  confirmedBand(index){return this.confirmed.find(item=>item.band===index)||null;}
  /** Persist the band (release / field edit): write, read back, then one history step. */
  async commit(index,patch={},{history=true}={}){
   const drag=this.drag?.band===index?this.drag:null;if(drag){if(drag.timer!==null)this.clearTimer(drag.timer);this.drag=null;}
   const current=this.band(index);if(!current)throw new Error('Choose one of the returned EQ bands.');
-  const before={...(drag?.before||this.confirmedBand(index))},after=clampEqBand({...current,...patch,band:index});Object.assign(current,after);this.emit();
-  if(eqBandsEqual(before,after))return{changed:false,band:after};
+  this.touch(index);const look=this.early.get(index),prior=this.asked.get(index);
+  let before={...(drag?.before||this.lastBand(index))},after=clampEqBand({...current,...patch,band:index});Object.assign(current,after);this.emit();
+  if(eqBandsEqual(before,after))return{changed:false,band:after};this.asked.set(index,after);
   // The history step opens at release (optimistic), before the write: a ⌘Z
   // pressed meanwhile waits for this edit instead of missing it.
   let token=null;if(history)try{token=this.onBegin?.({band:index,before,after})??null;}catch{token=null;}
-  try{const reply=await this.write(after,true);const confirmed=this.confirmFromReply(reply,after)??await this.verify(after);
+  const latest=()=>this.asked.get(index)===after;
+  try{
+   if(!this.target){
+    // Only what was turned is changed: the rest of the band is as the read says.
+    await this.loaded();const real=this.firstRead.find(item=>item.band===index),last=latest();before=prior?onTop(real,look,prior):{...real};after=clampEqBand(onTop(real,look,after));if(last)this.asked.set(index,after);
+   }
+   const reply=await this.write(after,true);const confirmed=this.confirmFromReply(reply,after)??await this.verify(after);if(latest())this.asked.delete(index);
    if(history)try{this.onCommit?.({band:index,before,after:confirmed,token});}catch{}
    return{changed:true,band:confirmed,before};}
-  catch(error){this.rollback(index,before);this.error=error;this.emit();if(history)try{this.onFail?.({band:index,token,error});}catch{}throw error;}
+  catch(error){if(latest()){this.asked.delete(index);if(this.drag?.band===index)this.drag.before={...(this.confirmedBand(index)||before)};else this.rollback(index,this.confirmedBand(index)||before);}this.error=error;this.emit();if(history)try{this.onFail?.({band:index,token,error});}catch{}throw error;}
  }
  async verify(expected){
   const target=await this.read(),observed=target.bands.find(item=>item.band===expected.band);
   this.target=target;const index=this.confirmed.findIndex(item=>item.band===expected.band);if(observed){if(index>=0)this.confirmed[index]={...observed};}
   if(!eqBandsEqual(observed,expected))throw Object.assign(new Error(`Freestyle reports EQ band ${expected.band+1} as ${describeEqBand(observed)}, not ${describeEqBand(expected)}.`),{code:'eq_readback_mismatch',observed});
-  const local=this.band(expected.band);if(local&&!this.drag)Object.assign(local,observed);this.emit();return{...observed};
+  this.settle(expected,observed);return{...observed};
  }
+ /** What Freestyle has goes on screen, unless the band was turned again meanwhile. */
+ settle(expected,observed){this.remember(observed);const newer=this.asked.get(expected.band),local=this.band(expected.band);if(local&&!this.drag&&(!newer||eqBandsEqual(newer,expected)))Object.assign(local,observed);this.emit();}
  /** Adopt a band confirmed elsewhere (history undo/redo, another writer) and repaint now. */
- adopt(band){if(!band||this.drag?.band===band.band)return;const local=this.band(band.band),index=this.confirmed.findIndex(item=>item.band===band.band);if(local)Object.assign(local,band);if(index>=0)this.confirmed[index]={...band};this.emit();}
+ adopt(band){if(!band||this.drag?.band===band.band)return;const local=this.band(band.band),index=this.confirmed.findIndex(item=>item.band===band.band);if(local&&!this.asked.has(band.band))Object.assign(local,band);if(index>=0)this.confirmed[index]={...band};this.remember(band);this.emit();}
  rollback(index,band){const local=this.band(index);if(local&&band)Object.assign(local,band);this.emit();}
  /** QA round 23 speed: setLaneEqBand on the lane EQ STAGE answers with the engine's
   * band list (response.eq.bands: index, enabled, freq, gain, q, shapeNorm = type
@@ -169,7 +217,7 @@ export class LaneEqController extends EventTarget{
   const observed=eqBandFromReply(reply,expected.band);
   if(!observed||!eqBandsEqual(observed,expected)){this.log('history-receipt-confirm-declined',{kind:'eq_band',stage:'reply',reason:observed?'mismatch':'no_bands'});return null;}
   const index=this.confirmed.findIndex(item=>item.band===expected.band);if(index>=0)this.confirmed[index]={...observed};
-  const local=this.band(expected.band);if(local&&!this.drag)Object.assign(local,observed);this.emit();this.log('eq-confirmed-from-reply',{band:expected.band});return{...observed};
+  this.settle(expected,observed);this.log('eq-confirmed-from-reply',{band:expected.band});return{...observed};
  }
  /** History undo/redo: band must still hold `from`; writes `to` exactly and verifies it.
   * `known`: the band as an open view last confirmed it (no pre-read needed). */
@@ -178,8 +226,8 @@ export class LaneEqController extends EventTarget{
   if(known&&target&&eqBandsEqual(known,from)){this.target=target;observed={...known};}
   else{const read=await this.read();this.target=read;observed=read.bands.find(item=>item.band===from.band);}
   if(!eqBandsEqual(observed,from))throw Object.assign(new Error(`EQ band ${from.band+1} is now ${describeEqBand(observed)}: it changed elsewhere, so this step was not applied.`),{dispatched:false});
-  const local=this.band(to.band);if(local)Object.assign(local,to);this.emit();
-  try{const reply=await this.write(to,true);return this.confirmFromReply(reply,clampEqBand(to))??await this.verify(to);}catch(error){this.rollback(to.band,observed);throw error;}
+  const local=this.band(to.band);if(local)Object.assign(local,to);this.tell(to,false);this.emit();
+  try{const reply=await this.write(to,true);return this.confirmFromReply(reply,clampEqBand(to))??await this.verify(to);}catch(error){this.rollback(to.band,observed);this.tell(observed,false);throw error;}
  }
 }
 /** The engine's band from a setLaneEqBand reply (typed or engine units), or null. */

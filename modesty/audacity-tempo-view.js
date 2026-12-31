@@ -1,3 +1,4 @@
+import {takeTurn} from './audacity-turns.js';
 import {AudacityTempoController} from './audacity-tempo.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const id=p=>p?.cloud?.projectId||p?.id;
@@ -7,8 +8,8 @@ const precise=n=>Number(n.toFixed(6));
 export class AudacityTempoDialog {
  constructor(workspace,options={}){
   this.workspace=workspace;
-  this.controller=options.controller||new AudacityTempoController({getProject:()=>workspace.getProject(),getClip:()=>workspace.selected(),getSelection:()=>workspace.selection,getSelectedTracks:()=>workspace.selectedTracks,
-   flush:async()=>{if(workspace.busy||workspace.engine.interacting||workspace.clipGesture||workspace.envelopeView?.active)throw new Error('Finish the current cloud edit before changing tempo.');await workspace.envelopeView?.controller.saveQueue;await workspace.engine.flush();},
+  this.controller=options.controller||new AudacityTempoController({getProject:()=>workspace.getProject(),getClip:()=>this.chosen?.()??workspace.selected(),getSelection:()=>workspace.selection,getSelectedTracks:()=>workspace.selectedTracks,
+   flush:async()=>{await workspace.envelopeView?.controller.saveQueue;await workspace.engine.flush();},
    cloudCall:(name,args)=>workspace.engine.session.call(name,args),refresh:async(receipt)=>{const full=receipt&&Math.abs(workspace.selection.start-receipt.startSec)<1e-6&&Math.abs(workspace.selection.end-receipt.endSec)<1e-6;await workspace.engine.refresh();const clip=workspace.selected();if(full&&id(workspace.getProject())===receipt.projectId&&(clip?.cloudId||clip?.id)===receipt.trackId){workspace.selection={start:workspace.seconds(clip.start),end:workspace.seconds(clip.start+clip.length)};workspace.paintSelection();}},onChange:()=>this.render()});
  }
  open(){
@@ -47,10 +48,12 @@ export class AudacityTempoDialog {
  }
  async apply(){
   if(id(this.workspace.getProject())!==this.openedProjectId||(this.workspace.selected()?.cloudId||this.workspace.selected()?.id)!==this.openedClipId)return this.showError('The selected cloud clip changed. Close and reopen this dialog.');
-  try{this.localError='';await this.controller.apply({sourceBpm:this.values.sourceBpm,targetBpm:this.values.targetBpm});if(this.dialog?.isConnected&&this.controller.snapshot().canResume)await this.observe();}catch(error){this.showError(error.message);}
+  try{this.localError='';const w=this.workspace,clip=w.selected(),values={sourceBpm:this.values.sourceBpm,targetBpm:this.values.targetBpm};
+   // The clip chosen now, whatever is selected while the render is started.
+   await takeTurn(w,'Change tempo',async()=>{this.chosen=()=>w.layers?.find(clip)??clip;try{return await this.controller.apply(values);}finally{this.chosen=null;}});if(this.dialog?.isConnected&&this.controller.snapshot().canResume)await this.observe();}catch(error){this.showError(error.message);}
  }
  async observe(){try{await this.controller.resume();this.render();}catch(error){this.showError(error.message);}}
- async revert(){try{this.localError='';await this.controller.revert();if(this.dialog?.isConnected&&this.controller.snapshot().canResume)await this.observe();this.render();}catch(error){this.showError(error.message);}}
+ async revert(){try{this.localError='';await takeTurn(this.workspace,'Restore original audio',()=>this.controller.revert());if(this.dialog?.isConnected&&this.controller.snapshot().canResume)await this.observe();this.render();}catch(error){this.showError(error.message);}}
  showError(message){this.localError=message;this.render();}
  render(){
   const d=this.dialog;if(!d?.isConnected)return;const s=this.controller.snapshot({projectId:this.openedProjectId,clipId:this.openedClipId});

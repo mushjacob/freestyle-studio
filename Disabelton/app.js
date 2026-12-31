@@ -141,7 +141,7 @@ import {CloudLibraryBrowser} from './library-browser.js';
 import {LibraryDragDiagnostics} from './library-drag-diagnostics.js';
 import {inspectLibraryPreviewError} from './library-preview-error.js';
 import {clipOnlyEffect,busWindowNote,slotsToRead,savedSlotPosition} from './native-bus.js';
-import {openMixerTools,openPasteChannelStripSheet,MixerToolsController,normalizeLoadedPlugins,expectedPluginFields,NATIVE_PLUGIN_CATALOG} from './mixer-tools.js';
+import {openMixerTools,pluginWindowSaving,openPasteChannelStripSheet,MixerToolsController,normalizeLoadedPlugins,expectedPluginFields,NATIVE_PLUGIN_CATALOG} from './mixer-tools.js';
 import {pluginDisplayName} from './plugin-names.js';
 import {fxSlotMenuItems,savedSlotPlugins} from './mixer-fx-slot-menu.js';
 import {registerPluginWindow,refreshPluginWindows} from './plugin-window-registry.js';
@@ -206,7 +206,7 @@ automationStore.addEventListener('change',event=>{const detail=event.detail||{},
 const libraryDragDiagnostics=new LibraryDragDiagnostics({document});
 // Also a take that is being recorded or saved, and files that are being added or wait for that.
 const saving=createSaving();
-askBeforeLeaving(()=>saving.any||engine.recorder?.recording||fileDrop?.busy||audioImportBusy||engine.held?.any||engine.pending||engine.sending||mixerQueue?.busy||effectEdits?.busy||rackEditsQueued.length||slowTakes.any||writesRepeating());
+askBeforeLeaving(()=>saving.any||engine.recorder?.recording||fileDrop?.busy||audioImportBusy||engine.held?.any||engine.pending||engine.sending||mixerQueue?.busy||effectEdits?.busy||pluginWindowSaving()||rackEditsQueued.length||slowTakes.any||writesRepeating());
 window.addEventListener('beforeunload',()=>libraryDragDiagnostics.destroy(),{once:true});
 const monitorVolumeControl=mountMonitorVolumeControl($('#monitor-volume'),{monitor:engine.monitor,onStatus:message=>{$('#hint').textContent=message;}});
 let sampleEditor=null,timingMap=null,timingDialog=null,regionEffects=null;
