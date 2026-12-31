@@ -184,7 +184,7 @@ function mergeRows(kind,local=[],base=[],confirmed=[],map={},project={}){
    }
    out.push({...fieldMerge(row,before,saved),id:saved.id});continue;
   }
-  if(saved.id!==row.id&&kind!=='clips')throw conflict();
+  if(saved.id!==row.id&&kind!=='clips'&&kind!=='audioClips')throw conflict();
   out.push({...fieldMerge(row,before,saved),id:saved.id});
  }
  const mappedFromBase=new Set(Object.entries(map).filter(([from])=>baseById.has(from)).map(([,to])=>to));
@@ -194,14 +194,21 @@ function mergeRows(kind,local=[],base=[],confirmed=[],map={},project={}){
   if(baseById.has(row.id)||mappedFromBase.has(row.id))continue;
   out.push(clone(row));
  }
- return out;
+ return inSavedOrder(out,local,base,confirmed);
+}
+/** The saved order counts (a track may have moved meanwhile) unless these edits changed the order themselves. New rows stay behind
+ * the row they were added after. */
+function inSavedOrder(rows,local,base,confirmed){
+ const kept=new Set(local.map(row=>row.id)),old=new Set(base.map(row=>row.id));if(!same(local.filter(row=>old.has(row.id)).map(row=>row.id),base.filter(row=>kept.has(row.id)).map(row=>row.id)))return rows;
+ const at=new Map(confirmed.map((row,index)=>[row.id,index])),out=rows.filter(row=>at.has(row.id)).sort((a,b)=>at.get(a.id)-at.get(b.id));
+ rows.forEach((row,index)=>{if(!at.has(row.id))out.splice(index?out.indexOf(rows[index-1])+1:0,0,row);});return out;
 }
 
 export function rebaseLocalEdits(local,base,confirmed,ids={}){
  if(!object(local)||!object(base)||!object(confirmed))throw conflict('Reload the project before editing again.');
  const patternMap=ids.patterns||{},clipMap=ids.placements||{},out={};
  for(const key of new Set([...Object.keys(confirmed),...Object.keys(local),...Object.keys(base)])){
-  if(KEYED.includes(key)&&(Array.isArray(local[key])||Array.isArray(confirmed[key]))){out[key]=mergeRows(key,local[key]||[],base[key]||[],confirmed[key]||[],key==='patterns'?patternMap:key==='clips'?clipMap:{},{local,base,confirmed});continue;}
+  if(KEYED.includes(key)&&(Array.isArray(local[key])||Array.isArray(confirmed[key]))){out[key]=mergeRows(key,local[key]||[],base[key]||[],confirmed[key]||[],key==='patterns'?patternMap:key==='clips'||key==='audioClips'?clipMap:{},{local,base,confirmed});continue;}
   if(key==='cloud'){if(Object.hasOwn(confirmed,key))out[key]=clone(confirmed[key]);continue;}
   const value=same(local[key],base[key])?confirmed[key]:local[key];
   if(value!==undefined||Object.hasOwn(same(local[key],base[key])?confirmed:local,key))out[key]=clone(value);

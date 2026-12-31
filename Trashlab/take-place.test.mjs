@@ -28,7 +28,7 @@ test('it follows its track when the rows move, and is refused when the track is 
 // The rows of the Tracks area as app.js draws them: how many there are, which are empty, and who waits in them.
 function tracks(count){
  const shell={state:{selectedTrack:1},selectTrack(row){this.state.selectedTrack=row;}},lanes=Array.from({length:count},(_,index)=>'lane-'+index),amount=/const laneCount=(Math\.max\(.*?\)\+1\)\));/.exec(app)[1];
- const show=new Function('logicShell','lanes',`let pendingTracks=[],rows=[];const project={cloud:{timelineLaneIds:lanes}},allClips=()=>[],window={};
+ const show=new Function('logicShell','lanes',`let pendingTracks=[],rows=[],takeTrack=null;const project={cloud:{timelineLaneIds:lanes}},allClips=()=>[],window={};
   const row=track=>({dataset:{track:String(track)},className:track<lanes.length?'real':'logic-track-empty',classList:{toggle(){}},closest:()=>null,removeAttribute(){},setAttribute(){}});
   const $$=()=>rows.filter(item=>item.className==='logic-track-empty'),$=()=>({children:[]}),logicTrackHeaderHtml=()=>'',document={createElement:()=>({firstElementChild:{querySelectorAll:()=>[],querySelector:()=>null,innerHTML:''}})};
   const renderPlaylist=()=>{const laneCount=${amount};rows=Array.from({length:laneCount},(_,track)=>row(track));paintPendingTracks();};
@@ -60,7 +60,7 @@ test('a track chosen while the new one is saved stays chosen',()=>{const t=track
 
 test('an Undo that waited is not applied to a project opened meanwhile',async()=>{
  const applied=[],log=[],scope={projectId:'p1'};let waiting=true,release;
- const queue=new Function('applied','log','scope','wait','waits',`let historyQueue=Promise.resolve(),historyQueueDepth=0,historyQueueEpoch=0,lastHistoryPress=null,lastOperationError=null;const HISTORY_QUEUE_LIMIT=32,duplicateQueueDepth=0,duplicateQueue=Promise.resolve(),engine={patternHistory:null},document={activeElement:null};
+ const queue=new Function('applied','log','scope','wait','waits',`let historyQueue=Promise.resolve(),historyQueueDepth=0,historyQueueEpoch=0,lastHistoryPress=null,lastOperationError=null;const HISTORY_QUEUE_LIMIT=32,duplicateQueueDepth=0,duplicateQueue=Promise.resolve(),engine={patternHistory:null},effectEdits={hideLast:()=>false},document={activeElement:null};
   const tempoAdaptBlocked=()=>false,reserveHistoryPress=()=>null,fileImportScope=()=>scope,clientLog=(name,data)=>log.push(data.event+':'+(data.reason||'')),workspaceBusy=()=>false,historyRouteOwner=()=>null,historyRouteApplied=()=>{},historyStepWaits=waits,waitForMixerSaves=wait,undoStep=()=>applied.push(scope.projectId),redoStep=undoStep,$=()=>null,historyFeedbackBusy=()=>true,paintHistoryFeedback=()=>{};
   ${cut('function queueHistoryStep(','// A Mixer gesture, pattern slice')}
   return queueHistoryStep;`)(applied,log,scope,()=>new Promise(resolve=>{release=()=>{waiting=false;resolve();};}),()=>waiting);

@@ -168,13 +168,6 @@ export const pitchText=semitones=>`${semitones>0?'+':''}${Number(semitones.toFix
 export function rangeTurns(range){if(!range)return{start:0,length:1};const left=range.fullSec-range.startSec;return{start:range.startSec/range.fullSec,length:left>0?clamp((range.endSec-range.startSec)/left,0,1):1};}
 export function rangeFromTurns({start,length},full){if(!finite(full)||full<=0)return null;const startSec=round3(clamp(start,0,1)*Math.max(0,full-MIN_RANGE_SEC)),endSec=clamp(startSec+clamp(length,0,1)*(full-startSec),startSec+Math.min(MIN_RANGE_SEC,full),full);return{startSec,endSec:round3(endSec),fullSec:full};}
 
-/** Outline of part of the sample (0…1) from its stored peaks: `peak` is the loudest and `body` the average level of each column. */
-export function wavePaths(peaks,{from=0,to=1,width=544,height=110,columns=1088}={}){
- if(!Array.isArray(peaks)||peaks.length<2||!(to>from))return null;const mid=height/2,fmt=value=>Math.round(value*100)/100,trace=size=>{let top='',bottom='';for(let x=0;x<columns;x++){const h=Math.max(.35,Math.min(1,size[x])*mid),at=fmt((x+.5)*width/columns);top+=`${x?'L':'M'}${at} ${fmt(mid-h)}`;bottom=`L${at} ${fmt(mid+h)}${bottom}`;}return`${top}${bottom}Z`;};
- const loud=[],mean=[];
- for(let x=0;x<columns;x++){const a=(from+(to-from)*x/columns)*peaks.length,b=(from+(to-from)*(x+1)/columns)*peaks.length,first=Math.min(peaks.length-1,Math.floor(a)),last=Math.max(first,Math.min(peaks.length-1,Math.ceil(b)-1));let top=0,sum=0;for(let i=first;i<=last;i++){const value=Number(peaks[i])||0;top=Math.max(top,value);sum+=value;}loud.push(top);mean.push(sum/(last-first+1)*.7);}
- return{peak:trace(loud),body:trace(mean)};
-}
 const CURVE=24;
 /** Level at `part` of a rise whose tension is −1…1: below 0 it starts slowly, above 0 it starts fast. A fall is the same curve
  * read backwards. Measured in the original. */

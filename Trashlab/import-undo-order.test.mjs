@@ -28,3 +28,12 @@ for(const [what,create]of Object.entries(make)){
   for(const change of [{startMs:500},{laneId:'other'},{patternId:'other'}]){const history=create(saved=>Object.assign(saved.placements[0],change));await history.undo();await assert.rejects(history.redo(),/Unrelated saved content changed/);}
  });
 }
+test('what others save while a file or a track is on its way does not cost the Undo step',async()=>{
+ for(const withClip of [true,false]){
+  const s=service(withClip),other={id:'place-2',patternId:'pat',laneId:'labs',startMs:4000,durationMs:2000,displayOrder:1002,updatedAt:'c'};
+  s.getProject().placements.push(other);s.getProject().lanes.push(lane('theirs'));s.getProject().patterns[0].name='Renamed';counted(s.getProject());s.after=structuredClone(s.getProject());
+  const history=withClip?new AudioImportHistoryController({...s,clipId:'clip-new'}):new LaneCreateHistoryController({...s,laneId:'lane-new'});
+  assert.equal((await history.undo()).status,'undone');const left=s.getProject();
+  assert.deepEqual([left.lanes.map(l=>l.id),left.clips.length,left.placements.length,left.patterns[0].name],[['labs','theirs'],0,2,'Renamed']);assert.equal((await history.redo()).status,'committed');
+ }
+});

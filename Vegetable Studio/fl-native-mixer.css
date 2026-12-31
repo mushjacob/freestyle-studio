@@ -176,7 +176,7 @@
 #mixer .effect-slot-loaded > button.effect-slot-led[aria-pressed="false"]::after,
 #mixer .effect-slot-loaded > button.effect-slot-led.unknown::after {background:#4a5b53;border-color:#374b40;}
 #mixer .effect-slot-loaded > button.effect-slot-led.needs-inspection::after {background:#b3995f;border-color:#695333;}
-#mixer .effect-slot-loaded[aria-busy="true"] > .effect-slot-led {cursor:progress;}
+
 #mixer .effect-slot-loaded > button:focus-visible {outline:1px solid #aac7d2;}
 
 #mixer .effect-read-status {margin:2px 3px 5px;color:#a6b7bf;font:10px/14px "Vegetable FL UI",Arial,sans-serif;}
@@ -281,11 +281,12 @@
 /* Right panel: Equalizer (integrated three-band track EQ on the lane EQ stage).
    Geometry of everything inside the graph comes from mixer-eq-scale.js; the CSS only
    sizes the box. Layout: graph | 3 gain faders over 2 rows of 3 knobs (frequency, bandwidth). */
-/* The slot list takes the room that is left and scrolls; the Equalizer, output and stereo
-   tools stay docked under it (short windows used to clip the Equalizer's knobs). */
+/* As in FL: input, ten slots that keep their full height, Equalizer, output. The window is never made too low
+   for them (min-height below); on a very small screen the Equalizer gets lower first, then the panel scrolls. */
 #mixer .effect-rack {display:flex;flex-direction:column;overflow:hidden auto;scrollbar-width:thin;scrollbar-color:#31424b transparent;}
 #mixer .effect-rack > * {flex:none;}
-#mixer .effect-rack > .effect-slots {flex:0 1 auto;min-height:66px;overflow:hidden auto;scrollbar-width:thin;scrollbar-color:#31424b transparent;}
+#mixer .effect-rack > .mixer-output {margin-top:auto;}
+#desktop > .mixer-window {min-height:min(484px,calc(100vh - 124px));}
 /* Measured on fl_mixer_panel_eq.png (2x): panel grey #5f686d; graph 145 x 104 with a hairline
    #3e474c frame in the SAME grey (no recess gradient), one faint 1 px #565f64 line per band, a
    hairline #3e474c centre line, one ~3 px #bfc8cd curve, readouts in near-black with a dimmer
@@ -322,7 +323,7 @@
 #mixer .mixer-eq-slot {position:absolute;left:9px;top:0;bottom:0;width:4px;background:#50595e;box-shadow:inset 0 0 0 1px #3e474c;pointer-events:none;}
 #mixer .mixer-eq-level {position:absolute;left:10px;width:2px;top:min(var(--mid),var(--c));height:max(calc(var(--c) - var(--mid)),calc(var(--mid) - var(--c)));background:#febd5d;pointer-events:none;}
 /* Short windows: a shorter Equalizer, so the slots keep room (same layout, 84 px travel). */
-@media (max-height:900px) {#mixer .mixer-eq {--eqh:84px;padding-top:6px;}}
+@media (max-height:640px) {#mixer .mixer-eq {--eqh:72px;padding-top:6px;}}
 /* Metal cap: grey body, light trapezoid top, dark grip slit, dark-to-light concave bottom. */
 #mixer .mixer-eq-cap {position:absolute;left:4px;top:calc(var(--c) - 9px);width:14px;height:18px;box-sizing:border-box;border:.5px solid #2b3135;border-radius:2.5px;
  background:linear-gradient(#141617,#141617) 50% 8.25px/6px 1.25px no-repeat,linear-gradient(#83898e,#83898e) 50% 9.5px/6px .75px no-repeat,linear-gradient(90deg,#4f565b,#646b71 18%,#6b7278 50%,#646b71 82%,#4f565b);
@@ -364,17 +365,16 @@
 /* FL renders with greyscale antialiasing; macOS subpixel smoothing makes strip names look heavier. */
 #mixer {-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;}
 
-/* X08 strip stereo tools (selected insert's properties): separation knob, phase invert, swap L-R. */
-#mixer .stereo-tools {margin-top:8px;padding:0 4px 4px;font-size:11px;color:#9eafb4;}
-#mixer .stereo-tools .stereo-tools-row {display:flex;align-items:center;gap:6px;margin:4px 0;}
-#mixer .stereo-tools .stereo-tools-row > span {flex:0 0 auto;min-width:78px;}
-#mixer .stereo-tools input[type="range"] {flex:1;min-width:0;}
-#mixer .stereo-tools output {flex:0 0 34px;text-align:right;color:#c7c9ca;}
-#mixer .stereo-tools .stereo-tools-buttons {gap:4px;}
-#mixer .stereo-tools button[data-stereo-toggle] {flex:1;min-width:0;padding:2px 4px;border:1px solid #20333e;border-radius:3px;background:#354e5c;color:#c7c9ca;font:inherit;cursor:pointer;}
-#mixer .stereo-tools button[data-stereo-toggle][aria-pressed="true"] {background:#6f9a52;border-color:#9ac768;color:#10200a;}
-#mixer .stereo-tools button[data-stereo-toggle]:disabled,#mixer .stereo-tools input:disabled {opacity:.45;cursor:default;}
-#mixer .stereo-tools .stereo-tools-note {margin:2px 0 4px;color:#9eafb4;font-style:italic;}
+/* X08 strip stereo tools, where FL has them: a column left of the fader, under the pan knob. */
+#mixer .strip-stereo {position:absolute;left:2px;top:171px;width:18px;display:grid;justify-items:center;grid-template-rows:14px 16px 20px;row-gap:2px;z-index:2;}
+#mixer .strip-stereo > button {position:relative;display:grid;place-items:center;width:18px;height:100%;min-width:0;min-height:0;margin:0;padding:0;border:0;border-radius:2px;background:none;box-shadow:none;color:#a7afb4;cursor:pointer;touch-action:none;}
+#mixer .strip-stereo svg {display:block;height:10px;fill:currentColor;pointer-events:none;}
+#mixer .strip-stereo > button:hover {color:#dfe5e8;}
+#mixer .strip-stereo > button.on {color:#f7b64f;}
+#mixer .strip-stereo .strip-separation {width:18px;height:18px;align-self:center;border-radius:50%;background:radial-gradient(circle at 50% 38%,#4a535a,#343d43 6.2px,#1f262a 6.8px 7.3px,#3b444a 7.8px 8.3px,#232b30 8.8px);cursor:ns-resize;}
+#mixer .strip-stereo .strip-separation::after {content:"";position:absolute;left:50%;top:3px;width:1.5px;height:4px;margin-left:-.75px;border-radius:1px;background:#c9d0d4;transform-origin:50% 6px;transform:rotate(var(--rotation,0deg));pointer-events:none;}
+#mixer .strip-stereo .strip-separation:focus-visible,#mixer .strip-stereo > button:focus-visible {outline:1px solid #febd5d;outline-offset:0;}
+#mixer .strip-stereo.unavailable,#mixer .strip-stereo > [aria-disabled="true"] {cursor:default;}
 
 /* Slot mix knob (X04): compact wet/dry control on each loaded effect slot. */
 #mixer .effect-slot-loaded > input.slot-mix-knob {flex:0 0 30px;width:30px;height:10px;margin:0 2px;accent-color:#9ac768;cursor:pointer;}
@@ -405,7 +405,7 @@
 
 /* An effect's on/off this page asked for and the live room has not confirmed yet (fl-live-ui.js): the lamp is dimmed
    until the echo, then shows the room's value. */
-#mixer .effect-slot-loaded > button.effect-slot-led[data-pending]::after {opacity:.45;}
+
 
 /* The compact strip (fader 134 px, Mute and Solo ending 324 px down) now starts at 900 px of viewport height, not
    800: between the two the docked Mixer was shorter than the full strip and Solo, the row under Mute, was cut off

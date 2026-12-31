@@ -29,16 +29,16 @@ export class MixerPanKnob{
  report(error){try{this.onStatus(error instanceof Error?error.message:String(error));}catch{}}
  enabled(row){try{const control=row?.controls?.pan,target=control?.target,value=row?.values?.pan;// Lane pan (saved) and, since 338, bus/master pan (live only, not saved with the project).
   const bound=row?.kind==='lane'?target?.kind==='lane'&&target.laneId===row.id:row?.kind==='bus'&&target?.kind==='bus'&&target.busId===row.id;
-  return !this.destroyed&&!this.pending&&typeof row?.id==='string'&&!!row.id&&control?.enabled===true&&control?.supported!==false&&bound&&value?.known===true&&finite(value.value)&&value.value>= -1&&value.value<=1&&typeof this.onPan==='function'&&this.isEditable(row,'pan')===true;}catch{return false;}}
+  return !this.destroyed&&typeof row?.id==='string'&&!!row.id&&control?.enabled===true&&control?.supported!==false&&bound&&value?.known===true&&finite(value.value)&&value.value>= -1&&value.value<=1&&typeof this.onPan==='function'&&this.isEditable(row,'pan')===true;}catch{return false;}}
  paint(row,value){const known=finite(value)&&value>= -1&&value<=1;this.button.dataset.readState=known?'known':'unknown';this.button.dataset.origin=row?.values?.pan?.origin||'unknown';this.button.setAttribute('aria-label',`${row?.name||this.row.name||this.row.id} pan`);this.button.setAttribute('aria-valuetext',mixerPanText(value));if(known){this.button.setAttribute('aria-valuenow',String(value));this.button.style.setProperty('--rotation',`${value*125}deg`);}else{this.button.removeAttribute('aria-valuenow');this.button.style.removeProperty('--rotation');}this.button.title=`${row?.name||this.row.name||this.row.id} pan · ${mixerPanText(value)}${row?.controls?.pan?.liveOnly?' · live only, not saved with the project':''}${row?.controls?.pan?.reason?' · '+row.controls.pan.reason:''}`;}
  sync(){if(this.destroyed)return false;if(this.active&&!this.valid()){this.cancel();return false;}if(this.active)return true;let row=null,scoped=false;try{row=this.currentRow();const sameScope=same(this.scope(),this.renderScope);
   // Re-bind between gestures: the same strip (key/kind/id, same project scope) whose live or saved pan
   // changed — e.g. the first live bus/master pan arriving — adopts the current row without a re-render.
   // A change DURING a gesture still cancels it (valid() compares the gesture's captured state).
-  if(sameScope&&row&&!this.pending&&!same(state(row),state(this.row)))this.row=clone(row);
+  if(sameScope&&row&&!same(state(row),state(this.row)))this.row=clone(row);
   scoped=sameScope&&same(state(row),state(this.row));}catch{}this.button.disabled=!scoped||!this.enabled(row);const value=row?.values?.pan;this.paint(row,value?.known===true?value.value:null);return !this.button.disabled;}
  begin(kind,event){
-  if(this.destroyed||this.active||this.pending||this.button.disabled||!this.button.isConnected)return false;
+  if(this.destroyed||this.active||this.button.disabled||!this.button.isConnected)return false;
   try{const row=this.currentRow(),scope=this.scope();if(!row||!same(scope,this.renderScope)||!same(state(row),state(this.row))||!this.enabled(row))return false;
    this.gesture={kind,row:clone(row),state:clone(state(row)),scope,before:row.values.pan.value,value:row.values.pan.value,keys:new Set(),pointerId:event?.pointerId,origin:{x:event?.clientX,y:event?.clientY}};this.onInteraction(true);if(!this.valid()){this.cancel();return false;}return true;
   }catch(error){this.cancel();this.report(error);return false;}
@@ -56,7 +56,8 @@ export class MixerPanKnob{
   try{this.onInteraction(false);}catch(error){cancel=true;this.report(error);}let current;try{current=this.currentRow();if(!same(g.scope,this.scope())||!same(g.state,state(current))||!this.enabled(current))cancel=true;}catch{cancel=true;}
   this.sync();const packet={cancelled:cancel,changed:!cancel&&g.value!==g.before,row:clone(g.row),before:g.before,value:g.value,scope:clone(g.scope),bounds:{min:-1,max:1,step:.01}};
   if(!packet.changed&&g.liveSent)this.live(g,g.before,{restore:true});
-  if(packet.changed){this.pending=true;this.button.disabled=true;try{const result=this.onPan(clone(packet));if(result&&typeof result.then==='function')Promise.resolve(result).catch(error=>this.report(error)).finally(()=>{this.pending=false;this.sync();});else{this.pending=false;this.sync();}}catch(error){this.pending=false;this.report(error);this.sync();}}
+  // The value is on its way: the knob shows it already and can be turned again at once.
+  if(packet.changed)try{const result=this.onPan(clone(packet));if(result&&typeof result.then==='function')Promise.resolve(result).catch(error=>this.report(error)).finally(()=>this.sync());this.sync();}catch(error){this.report(error);this.sync();}
   return packet;
  }
  cancel(){return this.finish({cancel:true});}

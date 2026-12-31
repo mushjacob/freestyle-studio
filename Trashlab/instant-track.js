@@ -30,20 +30,21 @@ export class InstantTracks{
   * scope()          {projectId,trackId,loadVersion,contextVersion}
   * history()        CloudPatternHistory or null
   * flush()          save pending edits first
+  * inTurn(run,row)  optional: starts run() when every edit before this one is saved
   * refresh()        re-read the saved project
   * showRow(spec)    draw the row now; returns {select(),saved(),remove()}; saved(): Freestyle has the track (its lane may be drawn later)
   * onLane(id,row)   the saved lane is drawn (select it, …); row.selected: was its row still the chosen one?
   * prepare(id,spec) optional: load the lane in the running engine, after it is drawn
   * undoStep(id)     {undo,redo,previewModel}
   */
- constructor(deps){Object.assign(this,{prepare:null,undoStep:null,log:()=>{},onError:()=>{},onSettled:()=>{},history:()=>null},deps);this.queue=Promise.resolve();this.pending=[];}
+ constructor(deps){Object.assign(this,{inTurn:run=>run(),prepare:null,undoStep:null,log:()=>{},onError:()=>{},onSettled:()=>{},history:()=>null},deps);this.queue=Promise.resolve();this.pending=[];}
  get busy(){return this.pending.length>0;}
  /** Resolves when every track being added is saved, drawn and loaded (Record right after Add Track waits for this). */
  async settled(){while(this.pending.length)await Promise.allSettled(this.pending.map(entry=>entry.ready));}
  add({kind='vocal',name=TRACK_NAMES[kind],...options}={}){
   const scope=this.scope(),started=performance.now(),row=this.showRow({name,kind}),entry={kind,name,row,ready:null};
   row?.select?.();this.pending.push(entry);
-  const run=this.queue.then(()=>this.create({kind,name,scope,row,started,...options}));this.queue=run.catch(()=>{});
+  const before=this.queue,run=this.inTurn(()=>before.then(()=>this.create({kind,name,scope,row,started,...options})),row);this.queue=run.catch(()=>{});
   entry.ready=run.finally(()=>{const at=this.pending.indexOf(entry);if(at>=0)this.pending.splice(at,1);row?.remove?.();try{this.onSettled();}catch{}});
   entry.ready.catch(error=>{if(error?.name!=='AbortError')this.onError(error);});
   return entry.ready;

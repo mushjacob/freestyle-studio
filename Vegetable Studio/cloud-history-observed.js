@@ -4,21 +4,22 @@
  * mixer values, and those values change outside the edit journal: Pro Pause
  * persists `project.cursorSec`, the metronome/loop follow the live engine, and
  * fader/pan/mute/solo writes (which also flip a lane's `mixExplicit`) use the
- * dedicated mixer paths. Who may open the project, its owner's name, its text notes
+ * dedicated mixer paths. Effect chains are the same: effect steps name the exact effect they
+ * change and check it themselves, and the saved chain is read again after them. Who may open the project, its owner's name, its text notes
  * and its addresses are not written by any Undo either: a new project gets its share link once,
  * shortly after it was opened first. Treating them as authored project edits made any
  * Play/Pause, metronome toggle or fader move after a Playlist edit discard
  * the whole retained history ("The project changed outside the retained
- * pattern edit"). Everything else — lanes' identities, kinds, names, plugin
- * chains and order, tempo/timing map, opaque metadata, patterns, placements and
+ * pattern edit"). Everything else — lanes' identities, kinds, names
+ * and order, tempo/timing map, opaque metadata, patterns, placements and
  * clips — remains an exact guard.
  */
 const object=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const omit=(value,keys)=>Object.fromEntries(Object.entries(value||{}).filter(([key])=>!keys.includes(key)));
 export const OBSERVED_SAVED_PROJECT_FIELDS=Object.freeze(['cursorSec','masterGain','share','role','artist','notes','projectUrl','studioUrl']);
-export const LANE_MIX_FIELDS=Object.freeze(['volume','pan','muted','mute','solo','soloed','mixExplicit','sends']);
+export const LANE_MIX_FIELDS=Object.freeze(['volume','pan','muted','mute','solo','soloed','mixExplicit','sends','polarityInverted','swapLr','stereoSeparation','pluginChain','plugin_chain']);
 export const OBSERVED_MODEL_FIELDS=Object.freeze(['metronome','master','mutedTracks']);
-const CHANNEL_MIX_FIELDS=Object.freeze(['volume','pan','mute','solo']);
+const CHANNEL_MIX_FIELDS=Object.freeze(['volume','pan','mute','solo','plugins']);
 
 /** A saved project row (`rawProject`) without transport/mixer observations. */
 export function withoutObservedSavedState(raw){

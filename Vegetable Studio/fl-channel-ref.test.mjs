@@ -96,7 +96,7 @@ test('FL imports: per-sample playback lanes are not channels; an unnumbered audi
 });
 
 test('a lane with a plug-in in a project not from FL is still listed as an unused instrument',()=>{
- const view=projectRackView({id:'project',selectedPattern:'A',lanes:[{id:'pad',kind:'instrument',trackType:'pattern',pluginChain:[],name:'Pad'}],patterns:[{id:'A',name:'A',ppq:96,bars:1,lengthTicks:384,pattern:{version:1,sources:[],events:[]}}]});
+ const view=projectRackView({id:'project',selectedPattern:'A',lanes:[{id:'pad',kind:'instrument',trackType:'plugin',pluginChain:[{type:'pad-synth'}],name:'Pad'},{id:'p',kind:'instrument',trackType:'pattern',pluginChain:[],name:'Pattern 1'}],patterns:[{id:'A',name:'A',ppq:96,bars:1,lengthTicks:384,pattern:{version:1,sources:[],events:[]}}]});
  assert.deepEqual(view.rows.map(row=>row.name),['Pad']);
 });
 

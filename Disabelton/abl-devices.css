@@ -27,7 +27,7 @@
 .abl-device.folded .abl-device-title{writing-mode:vertical-rl;height:100%;flex-direction:row}
 .abl-device.folded .abl-device-body{display:none}
 .abl-device.off .abl-device-body{opacity:.55}
-.abl-device-pending{opacity:.7;border-style:dashed}
+
 .abl-device.dragging{opacity:.5}.abl-device.drop-before{box-shadow:-3px 0 0 var(--abl-dev-orange)}
 .abl-device-title{display:flex;align-items:center;gap:4px;height:18px;padding:0 3px;background:var(--abl-dev-title);border-bottom:1px solid var(--abl-dev-line);cursor:grab;flex:0 0 auto}
 /* QA r4: Live 12 colours the device title strips with the track colour (chain sets --abl-track-color). */
@@ -49,7 +49,7 @@
 .abl-device-preset{font-size:10px}
 .abl-device-preset:hover,.abl-device-step:hover{color:#000;background:#bdbdbd}
 .abl-device-preset:disabled,.abl-device-step:disabled{opacity:.45;cursor:default}
-.abl-device[aria-busy="true"] .abl-device-preset{opacity:.5}
+
 .abl-device-wrench:hover,.abl-device-fold:hover{color:#000;background:#bdbdbd}
 .abl-device-body{flex:1 1 auto;min-height:0;padding:6px;overflow:hidden;position:relative}
 .abl-device-note{margin:4px 0;color:var(--abl-dev-dim);font-size:10px;max-width:180px}.abl-device-note.error{color:#a01010}
@@ -156,7 +156,7 @@
 /* Live send knob (2026-11-14 aux sends): -inf … 0 dB over a 300° arc, value arc in Live's knob blue. */
 .abl-mixer .abl-send-knob[aria-disabled="false"]{opacity:1;cursor:ns-resize;touch-action:none;outline:none}
 .abl-mixer .abl-send-knob[aria-disabled="false"] .abl-send-dial{border:0;background:conic-gradient(from 210deg,#4cc3ff 0 calc(var(--abl-send-position,0)*300deg),#7a7a7a 0 300deg,transparent 0);-webkit-mask:radial-gradient(circle,transparent 5px,#000 5.5px);mask:radial-gradient(circle,transparent 5px,#000 5.5px)}
-.abl-mixer .abl-send-knob.pending .abl-send-dial{opacity:.55}
+
 .abl-mixer .abl-send-knob:focus-visible .abl-send-letter{outline:1px solid #ffa31a}
 .abl-mixer .abl-mixer-strip .strip-db{grid-area:db;all:unset;grid-area:db;box-sizing:border-box;height:15px;border:1px solid #6a6a6a;background:#d8d8d8;font:9px/13px var(--abl-dev-font);text-align:center;color:#111;cursor:text;overflow:hidden}
 .abl-mixer .abl-mixer-strip .mixer-pan{grid-area:pan;justify-self:center;align-self:center;width:24px!important;height:24px!important;min-width:0;border-radius:50%;border:2px solid #7a7a7a;background:#c9c9c9;box-sizing:border-box;margin:0;padding:0}
@@ -286,7 +286,7 @@ dialog.abl-plugin-window .plugin-window-tabs[hidden]{display:none}
 /* Control bar Scale chooser (abl-scale.js): root + scale name, lit when the project has a key */
 .abl-control-bar .abl-scale{min-width:58px;white-space:nowrap}
 .abl-control-bar .abl-scale.on{color:#000;background:var(--abl-dev-orange,#ffa31a)}
-.abl-control-bar .abl-scale[data-busy]{opacity:.6}
+
 
 /* Automation breakpoint Edit Value… (abl-auto.js valueBox): Live's small inline value field. */
 .abl-auto-value-box{font:11px/16px var(--abl-font,system-ui,sans-serif);height:18px;padding:0 4px;border:1px solid #ffb532;border-radius:2px;background:#1e1e1e;color:#e6e6e6;outline:none;text-align:center;box-sizing:border-box}

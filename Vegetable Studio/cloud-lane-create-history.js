@@ -11,6 +11,8 @@ function canonical(value){
  for(const key of collections){if(!Array.isArray(raw[key]))throw fail('Read the complete saved '+key+' before track history.');const seen=new Set();for(const row of raw[key]){if(!record(row)||!id(row.id)||seen.has(row.id))throw fail('Saved '+key+' identities are missing or duplicated.');seen.add(row.id);}if(raw.counts?.[key]!==undefined&&raw.counts[key]!==raw[key].length)throw fail('Track history counts do not match the complete saved project.');}
  return clone(raw);
 }
+/** Moving any track renumbers every lane's `order`; the lane itself is still the same. */
+function sameLane(a,b){const own=({order,...lane})=>lane;return same(own(a),own(b));}
 function withoutLane(raw,laneId){const copy=clone(raw);copy.lanes=copy.lanes.filter(l=>l.id!==laneId);if(copy.counts?.lanes!==undefined)copy.counts.lanes=copy.lanes.length;return copy;}
 function assertEmpty(raw,laneId){
  const references=raw.clips.some(c=>c.laneId===laneId||c.lane_id===laneId)||raw.placements.some(p=>p.laneId===laneId||p.lane_id===laneId)||raw.patterns.some(p=>{const content=p.pattern??p.data?.pattern??p;return(content.sources||[]).some(s=>s.laneId===laneId||s.lane_id===laneId);});
@@ -29,19 +31,22 @@ export class LaneCreateHistoryController{
  notify(){try{this.onChange(this.snapshot());}catch{}}
  assert(){if(!same(this.scope,this.getScope()))throw Object.assign(fail('The track history project or take changed.','lane_create_history_scope_changed'),{name:'AbortError'});}
  adopt({after,laneId}={}){
-  this.assert();if(this.busy||this.state.status!=='idle'||!id(laneId))throw fail('Adopt one newly confirmed empty lane once.');const raw=canonical(after),added=raw.lanes.filter(l=>!this.before.lanes.some(old=>old.id===l.id));
-  if(raw.id!==this.before.id||added.length!==1||added[0].id!==laneId||!same(withoutLane(raw,laneId),this.before))throw fail('Track creation changed content beyond one new empty lane.');
-  const lane=added[0],kind=lane.trackType??lane.kind;if(!['audio','vocal','instrument'].includes(kind)||lane.deleted===true)throw fail('Confirm the newly saved audio, vocal or instrument lane.');assertEmpty(raw,laneId);
+  this.assert();if(this.busy||this.state.status!=='idle'||!id(laneId))throw fail('Adopt one newly confirmed empty lane once.');const raw=canonical(after),lane=raw.lanes.find(l=>l.id===laneId);
+  if(raw.id!==this.before.id||!lane||this.before.lanes.some(old=>old.id===laneId))throw fail('Confirm the one new empty lane in this project.');
+  // Freestyle saves a software-instrument lane as kind "instrument" with trackType "plugin" (its generator is a
+  // plug-in); trackType names the audio flavours (audio / vocal). Either field may carry the supported kind.
+  const allowed=['audio','vocal','instrument'],kind=allowed.includes(lane.trackType)?lane.trackType:lane.kind;if(!allowed.includes(kind)||lane.deleted===true)throw fail('Confirm the newly saved audio, vocal or instrument lane.');assertEmpty(raw,laneId);
   // A source-free instrument uses Pro's same saved lane restore. Native plug-in
   // readiness after restore is separate; saved plug-in metadata stays protected.
-  this.lane=clone(lane);this.state={...this.state,status:'committed',laneId,laneKind:kind,createConfirmed:true,attempted:true,operationCommitted:true,knownNotApplied:false};this.notify();return this.snapshot();
+  // Everything else is as it is saved now: others go on saving while a lane is being created.
+  this.before=withoutLane(raw,laneId);this.lane=clone(lane);this.state={...this.state,status:'committed',laneId,laneKind:kind,createConfirmed:true,attempted:true,operationCommitted:true,knownNotApplied:false};this.notify();return this.snapshot();
  }
  failCreate({attempted,committed,uncertain,explicitRejection=false,error}={}){
   if(![attempted,committed,uncertain,explicitRejection].every(v=>typeof v==='boolean'))throw TypeError('Track failure needs explicit attempt, commit and uncertainty flags.');const knownNotApplied=!committed&&!uncertain&&(!attempted||explicitRejection);
   this.state={...this.state,status:knownNotApplied?'not_sent':'uncertain',attempted,operationCommitted:committed,knownNotApplied,error:String(error?.message||'Track creation was not confirmed.').slice(0,500)};this.notify();return this.snapshot();
  }
  async fresh(){this.assert();await this.read();this.assert();return canonical(this.getProject());}
- guard(raw,present){if(raw.id!==this.scope.projectId)throw fail('Read the same saved project before track history.');const matches=raw.lanes.filter(l=>l.id===this.state.laneId);if(present?matches.length!==1||!same(matches[0],this.lane):matches.length!==0)throw fail('The complete owned lane changed. Undo newer target edits before track history.');assertEmpty(raw,this.state.laneId);}
+ guard(raw,present){if(raw.id!==this.scope.projectId)throw fail('Read the same saved project before track history.');const matches=raw.lanes.filter(l=>l.id===this.state.laneId);if(present?matches.length!==1||!sameLane(matches[0],this.lane):matches.length!==0)throw fail('The complete owned lane changed. Undo newer target edits before track history.');assertEmpty(raw,this.state.laneId);}
  revision(raw){const meta=raw._studioApi,tag=meta?.etag;if(meta?.projectId!=null&&meta.projectId!==raw.id||typeof tag!=='string'||!tag||/[\r\n]/.test(tag))throw fail('Read the current project ETag before track history.');return tag;}
  key(){for(let n=0;n<64;n++){const key=this.createId();if(typeof key==='string'&&/^[A-Za-z0-9._:-]{8,128}$/.test(key)&&!this.keys.has(key)){this.keys.add(key);return key;}}throw fail('Track history needs a fresh write key.');}
  undo(){return this.apply('undo');}redo(){return this.apply('redo');}

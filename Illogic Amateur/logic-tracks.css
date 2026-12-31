@@ -107,9 +107,9 @@ body.editors-open #desktop>.playlist-window{bottom:var(--logic-editor-height,340
 #playlist .track-lane.logic-empty-row .track-label{background:#262626!important;border-right-color:#111!important}
 #playlist .track-lane.logic-empty-row .lane-grid{background-color:#1b1b1b!important;background-image:linear-gradient(90deg,#242424 1px,transparent 1px)!important;background-size:var(--grid-major,var(--bar)) 100%!important}
 /* A track that is being created in Freestyle: shown at once, dimmed, controls off until the saved track replaces it */
-#playlist .track-label.logic-track-pending{opacity:.62;cursor:progress}
+
 #playlist .track-label.logic-track-pending .logic-track-pending-note{margin-left:6px;font-size:10px;color:#9ab;font-style:italic;white-space:nowrap}
-#playlist .track-label.logic-track-pending button,#playlist .track-label.logic-track-pending input{pointer-events:none}
+
 
 /* OS file drop: light drop hint while dragging; while importing, the window stays usable and a placeholder region shows progress */
 #desktop>.file-drop-overlay{background:transparent!important;border:2px solid #3d8bf799!important;border-radius:6px!important;align-items:flex-start!important;padding:10px!important}
@@ -133,4 +133,4 @@ body.logic-track-reordering,body.logic-track-reordering *{cursor:grabbing!import
 #playlist .clip.audio-clip.logic-recording-region{background:#e0544c!important;border-color:#a52f29!important;color:#3d0b08!important;pointer-events:none;z-index:5;overflow:hidden}
 #playlist .clip.audio-clip.logic-recording-region .clip-title{color:#3d0b08!important;background:#c9463f!important}
 #playlist .clip.audio-clip.logic-recording-region canvas{position:absolute;left:0;top:15px;display:block}
-#playlist .clip.audio-clip.logic-recording-region[data-recording-state="saving"]{opacity:.78}
+

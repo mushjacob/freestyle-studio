@@ -203,7 +203,7 @@ export class StudioApiMixer{
      // the revision; only when every change since our baseline was ours (the
      // control is untouched by anyone else) is the write sent once more.
      const resolution=await this.mixRevision.resolveConflict(failure);entry.mixConflicts=(entry.mixConflicts||0)+1;
-     if(attempt>0||!resolution.explained||resolution.revision==null)throw this.mixConflict(failure,resolution);
+     if(!this.sendAgain(operation,attempt,resolution))throw this.mixConflict(failure,resolution);
      expectedRevision=resolution.revision;entry.expectedMixRevision=expectedRevision;
     }
    }
@@ -213,6 +213,9 @@ export class StudioApiMixer{
    operation.phase='confirming';entry.after=await this.readSaved(definition,scope,generation);entry.savedConfirmed=matchesValue(entry.after.savedValue,value);entry.status=entry.savedConfirmed?'confirmed':'saved_unconfirmed';await this.applied(entry,scope,generation);
   }catch(failure){this.failed(entry,failure);throw Object.assign(failure,{studioMixerReceipt:clone(entry)});}finally{entry.detached=!this.current(scope,generation);if(this.operation===operation)this.operation=null;this.notify();}})().then(()=>({receipt:clone(entry),liveApplyAcknowledged:entry.liveApplyAcknowledged,savedConfirmed:entry.savedConfirmed,audioVerified:false,snapshot:this.snapshot()}));this.notify();return operation.promise;
  }
+ /** The mix moved on while a value was on its way. What somebody just set is the newest value and is sent again on the current mix;
+  * a step of Undo or Redo only when nobody else changed the mix. */
+ sendAgain(operation,attempt,resolution){if(resolution.revision==null)return false;return operation?.intent&&!own(operation.intent,'expected')?attempt<4:attempt===0&&resolution.explained;}
  /** 338: lane gain (≤4, the saved range), pan, mute and solo — pattern lanes
   * included — go through ONE updateLane guarded by the live mix revision. */
  laneMixRoute(definition,value){return definition.target.kind==='lane'&&!definition.master&&!!laneFields[definition.control]&&!(definition.control==='gain'&&!(finite(value)&&value>=0&&value<=4));}
@@ -230,7 +233,7 @@ export class StudioApiMixer{
     if(!isMixRevisionConflict(failure)||!this.current(scope,generation))throw failure;
     // 412: adopt the server mix; resend once only when every change since our baseline was ours.
     const resolution=await this.mixRevision.resolveConflict(failure);entry.mixConflicts=(entry.mixConflicts||0)+1;
-    if(attempt>0||!resolution.explained||resolution.revision==null)throw this.mixConflict(failure,resolution);
+    if(!this.sendAgain(operation,attempt,resolution))throw this.mixConflict(failure,resolution);
     revision=resolution.revision;entry.expectedMixRevision=revision;continue;
    }
    this.mixRevision?.noteWrite?.(result,changes,{expected:revision});entry.receipt=clone(result.data);const data=resultData(result,scope.projectId);entry.savedAcknowledged=true;
@@ -261,7 +264,7 @@ export class StudioApiMixer{
    catch(failure){
     if(!isMixRevisionConflict(failure)||!this.current(scope,generation))throw failure;
     const resolution=await this.mixRevision.resolveConflict(failure);entry.mixConflicts=(entry.mixConflicts||0)+1;
-    if(attempt>0||!resolution.explained||resolution.revision==null)throw this.mixConflict(failure,resolution);
+    if(!this.sendAgain(operation,attempt,resolution))throw this.mixConflict(failure,resolution);
     revision=resolution.revision;
    }
   }
@@ -315,7 +318,8 @@ export class StudioApiMixer{
    try{result=await this.send(request);}
    catch(failure){
     const status=failure?.status??failure?.statusCode;
-    if(attempt===0&&[409,412].includes(status)&&this.current(scope,generation)){entry.heldStale=true;const read=await this.readSaved(definition,scope,generation);tag=read.etag;if(matchesValue(read.savedValue,entry.requested)){stage.status='not_needed';return confirmFrom(read);}stage.status='conflict';continue;}
+    // Sent again even when the project already shows the value: that can be the live message, which is not saved for good.
+    if(attempt===0&&[409,412].includes(status)&&this.current(scope,generation)){entry.heldStale=true;const read=await this.readSaved(definition,scope,generation);tag=read.etag;stage.status='conflict';continue;}
     stage.error=failure.message;stage.status=explicitRejection(failure)?isConflict(failure)?'conflict':'rejected':'uncertain';throw failure;
    }
    stage.receipt=clone(result.data);const data=resultData(result,scope.projectId);stage.acknowledged=true;entry.savedAcknowledged=true;this.noteSavedTag(scope,result.etag,record(data.lane)&&data.lane.id===entry.target.id?data.lane:null);this.assert(scope,generation);
@@ -375,7 +379,7 @@ export class StudioApiMixer{
     catch(failure){
      if(!isMixRevisionConflict(failure)||!this.current(scope,generation))throw failure;
      const resolution=await this.mixRevision.resolveConflict(failure);entry.mixConflicts=(entry.mixConflicts||0)+1;
-     if(attempt>0||!resolution.explained||resolution.revision==null)throw this.mixConflict(failure,resolution);
+     if(!this.sendAgain({intent:expected===null?{}:{expected}},attempt,resolution))throw this.mixConflict(failure,resolution);
      revision=resolution.revision;entry.expectedMixRevision=revision;
     }
    }

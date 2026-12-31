@@ -119,6 +119,20 @@ export class SampleWaveformCache{
  clear(){this.entries.clear();}
 }
 
+/** A pattern row's channels and notes, wherever the row keeps them. */
+const bodyOf=row=>record(row?.data?.pattern)?row.data:record(row?.pattern)?row:null;
+/** Two saved contents mean the same: the order of keys does not count, and an empty value equals a missing one. */
+const plain=value=>Array.isArray(value)?value.map(plain):record(value)?Object.fromEntries(Object.keys(value).filter(key=>value[key]!==null&&value[key]!==undefined).sort().map(key=>[key,plain(value[key])])):value;
+export const patternBodies=rows=>new Map((Array.isArray(rows)?rows:[]).map(row=>[row?.id??row?.pattern_id,bodyOf(row)?.pattern]).filter(([key,body])=>id(key)&&body));
+/** What Undo and Redo of a channel change will show: the saved patterns as they were before or after it. Nothing is shown when
+ * a pattern holds something else by now; the guarded write then says what happened. */
+export function channelPreview(before,after){
+ const changed=[...after].filter(([key,body])=>before.has(key)&&before.get(key)!==body&&!same(plain(before.get(key)),plain(body))).map(([key,body])=>({key,before:clone(before.get(key)),after:clone(body)}));if(!changed.length)return null;
+ return(direction,raw)=>{
+  const [now,then]=direction==='undo'?['after','before']:['before','after'],rows=changed.map(item=>({item,body:bodyOf((raw?.patterns||[]).find(row=>(row?.id??row?.pattern_id)===item.key))}));
+  if(rows.some(({item,body})=>!body||!same(plain(body.pattern),plain(item[now]))))return false;for(const {item,body}of rows)body.pattern=clone(item[then]);return true;
+ };
+}
 /** One saved per-channel change = one external history step. */
 export class PatternChannelOps{
  /**
@@ -131,8 +145,8 @@ export class PatternChannelOps{
   * @param flush async () => void: queued local edits saved before this step
   * @param fence (write) => its result: a project read that overlaps the write is not adopted, it is read again
   */
- constructor({client=new StudioApiClient(),getScope,read,adopt=null,revision,savedSources,history,flush=async()=>{},fence=write=>write(),onChange=()=>{}}={}){
-  Object.assign(this,{client,getScope,read,adopt,revision,savedSources,history,flush,fence,onChange});this.busy=false;this.last=null;this.receipts=[];
+ constructor({client=new StudioApiClient(),getScope,read,adopt=null,revision,savedSources,savedPatterns=()=>null,history,flush=async()=>{},fence=write=>write(),onChange=()=>{}}={}){
+  Object.assign(this,{client,getScope,read,adopt,revision,savedSources,savedPatterns,history,flush,fence,onChange});this.busy=false;this.last=null;this.receipts=[];
  }
  assertScope(scope){if(JSON.stringify(scope)!==JSON.stringify(this.getScope()))throw Object.assign(new Error('The project changed during this Channel Rack edit.'),{name:'AbortError',code:'pattern_channel_scope_changed'});}
  channel(patternId,channelId){const sources=this.savedSources(patternId);if(!Array.isArray(sources))throw notApplied('Reload the saved pattern before editing its channels.');return sources.find(source=>source?.id===channelId)??null;}
@@ -163,6 +177,16 @@ export class PatternChannelOps{
   try{return await run();}
   catch(error){if(Number(error?.status)!==412)throw error;await this.read();this.assertScope(scope);return run();}
  }
+ /** Give an instrument channel that has no track yet the track it plays through. A repair, not an edit: no Undo step. */
+ async link(patternId,channelId,laneId){
+  if(this.busy)throw notApplied('Wait for the current Channel Rack edit to finish saving.');
+  this.busy=true;let release=null;
+  try{
+   await this.flush();release=this.hold?.()??null;const scope=this.getScope();this.receipts=[];
+   const sent=await this.guarded412(scope,async()=>{const current=this.channel(patternId,channelId);if(!current||current.laneId)return false;await this.sendRequest({operationId:'updatePatternChannel',path:{pattern_id:patternId,channel_id:channelId},body:{channel:{laneId}}},scope);return true;});
+   this.assertScope(scope);if(sent)await this.settle();return sent;
+  }finally{this.busy=false;release?.();}
+ }
  async step({label,detail,forward,undo,redo}){
   if(this.busy)throw notApplied('Wait for the current Channel Rack edit to finish saving.');
   this.busy=true;let token=null;
@@ -171,11 +195,11 @@ export class PatternChannelOps{
    // write (If-Match). Only a 412 (nothing applied) costs a read and one resend.
    await this.flush();const scope=this.getScope();
    token=this.history.beginExternalStep({kind:'rack_channel',label});
-   this.receipts=[];const state=await this.guarded412(scope,()=>forward(scope));this.assertScope(scope);
+   this.receipts=[];const before=patternBodies(this.savedPatterns()),state=await this.guarded412(scope,()=>forward(scope));this.assertScope(scope);
    if(state?.unchanged){this.history.failExternalStep(token,{operationUncertain:false});token=null;return state;}
    await this.settle();this.assertScope(scope);
    const guarded=direction=>async()=>{const now=this.getScope();this.receipts=[];const result=await this.guarded412(now,()=>(direction==='undo'?undo:redo)(state,now));await this.settle();return result;};
-   this.history.finishExternalStep(token,{detail:detail?.(state)??null,undo:guarded('undo'),redo:guarded('redo')});token=null;
+   this.history.finishExternalStep(token,{detail:detail?.(state)??null,undo:guarded('undo'),redo:guarded('redo'),previewModel:channelPreview(before,patternBodies(this.savedPatterns()))});token=null;
    this.last={label,status:'saved'};this.onChange(this.last);return state;
   }catch(error){if(token)this.history.failExternalStep(token,error);if(token)try{await this.read();}catch{}this.last={label,status:'failed',error:error.message};this.onChange(this.last);throw error;}
   finally{this.busy=false;}

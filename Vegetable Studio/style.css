@@ -2,7 +2,7 @@
 
 .small-knob{min-height:16px!important}.mixer-pan{min-height:20px!important}button:disabled{cursor:default;opacity:.45}.cloud-error .toolbar{box-shadow:inset 0 -2px #dc7a71}
 
-/* Saved edits queue behind the optimistic local model; only library writes lock input. */.cloud-library-writing #desktop :is(.step,.clip,.piano-note,.small-knob,input[type=range],#piano-grid,#velocity-grid,.lane-grid,.track-label){pointer-events:none}.cloud-pending .toolbar{box-shadow:inset 0 -2px #d4ad6c}.playlist-clone-pending{pointer-events:none;opacity:.55;outline:1px dashed #d4ad6c;z-index:11}
+/* Saved edits queue behind the optimistic local model; nothing locks input. */.cloud-pending .toolbar{box-shadow:inset 0 -2px #d4ad6c}.playlist-clone-pending{pointer-events:none;opacity:.55;outline:1px dashed #d4ad6c;z-index:11}
 
 .native-plugin-viewport{position:relative;width:100%;min-height:260px;max-height:65vh;overflow:auto;background:#17252e;border:1px solid #607b8c;padding:8px;color:#a7bac4;font-size:11px;margin-bottom:12px}.native-plugin-viewport.native-plugin-inactive{min-height:0;max-height:none}.native-plugin-viewport img,.native-plugin-viewport canvas{max-width:100%;touch-action:none}.cloud-plugin-slot{cursor:pointer}
 
@@ -80,7 +80,7 @@
 .playhead>span{top:calc(var(--playlist-scroll-y,0px) + 2px)}
 
 /* Hold arrangement gestures while an atomic cloud slice is being acknowledged. */
-.atomic-slice-pending #desktop :is(.step,.clip,.piano-note,.small-knob,input[type=range],#piano-grid,#velocity-grid,.lane-grid,.track-label){pointer-events:none}
+
 
 /* Playlist marquee is visual-only; clip selection stays in the project scope. */
 .playlist-marquee{position:absolute;z-index:18;pointer-events:none;border:1px solid #d9a263;background:#e9a55b22;box-shadow:inset 0 0 0 1px #201c1740}
@@ -110,10 +110,10 @@
 /* Hardware MIDI keys held on the selected channel (web-midi-input.js). */
 .piano-key.midi-active{background:#97bb7f;box-shadow:inset 3px 0 0 var(--orange)}
 /* FL edge trim: JS hit zones (playlistTrimEdge) mark the hovered clip edge. */#playlist .clip[data-trim-edge],#playlist .clip[data-trim-edge] *{cursor:ew-resize!important}
-/* Optimistic Playlist drop: provisional clip until the cloud placement confirms. */.playlist-pending-clip{position:absolute;opacity:.6;outline:1px dashed #d4ad6c;filter:saturate(.6)}
+/* Optimistic Playlist drop: provisional clip until the cloud placement confirms. */.playlist-pending-clip{position:absolute}
 
 /* Pattern clip dropped on a lane-less row: placeholder lane while Freestyle creates the track. */
-.clip.pending-lane{opacity:.7;outline:1px dashed #e7c583;outline-offset:-1px}
+
 
 /* Audio clip fades (L12): corner handles + curve over the waveform. */
 .clip .clip-fade-layer{position:absolute;top:0;height:100%;pointer-events:none;z-index:2}
@@ -126,9 +126,10 @@
 .clip .clip-fade-handle:hover{background:#fff}
 .audio-clip .audio-wave-canvas{position:absolute;left:0;top:14px;height:calc(100% - 16px);pointer-events:none;opacity:.9}
 .audio-clip .audio-clip-label[hidden]{display:none}
-.clip.audio-clip.recording-clip{position:absolute;top:0;bottom:0;background:#8a3f48;border-color:#e0707b;pointer-events:none;z-index:3;overflow:hidden}
-.clip.audio-clip.recording-clip .clip-title{background:#c2525f99;color:#fff0f1}
-.clip.audio-clip.recording-clip.recording-clip-saving{opacity:.7}
+.clip.audio-clip.recording-clip{pointer-events:none;z-index:3;overflow:hidden}
+.recording-clip .recording-dot{display:inline-block;width:7px;height:7px;margin:0 5px 0 3px;border-radius:50%;background:#ff4a42;box-shadow:0 0 4px #ff4a42}
+.recording-clip-saving .recording-dot{background:#9aa5ab;box-shadow:none}
+.piano-note.piano-note-live{pointer-events:none;z-index:2}
 .timeline-ruler>.ruler-bar{position:relative}
 .timeline-ruler>.ruler-bar>i{display:none;position:absolute;top:6px;font-style:normal;font-size:8px;opacity:.6;padding-left:3px;border-left:1px solid #ffffff33;height:14px;pointer-events:none}
 .timeline-ruler.ruler-beats>.ruler-bar>i{display:block}

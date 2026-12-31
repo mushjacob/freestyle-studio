@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {EVERY_PATTERN,PatternChannelOps,rowsWithChannels} from './pattern-channel-ops.js';
+import {EVERY_PATTERN,PatternChannelOps,channelPreview,patternBodies,rowsWithChannels} from './pattern-channel-ops.js';
 import {STUDIO_API_OPERATIONS} from './studio-api-client.js';
-import {projectRackView} from './project-rack-view.js';
+import {projectRackView,rackOrderedSources,starterLabsRank} from './project-rack-view.js';
 import {emptyRackSource,emptyRackSourceTemplate} from './rack-empty-score.js';
 import {planChannelClone} from './rack-clone.js';
 import {CloudEngine} from './cloud-engine.js';
@@ -24,7 +24,7 @@ function studio({known=STUDIO_API_OPERATIONS,key='ck-1'}={}){
  const adopt=data=>{const rows=data.copies?rowsWithChannels(state.patterns,data.copies):[data.pattern];if(!rows)return false;state.patterns=state.patterns.map(item=>rows.find(row=>row.id===item.id)??item);return true;};
  const history={beginExternalStep:step=>step,finishExternalStep:(_,step)=>state.steps.push(step),failExternalStep:()=>{}};
  state.volumes=()=>state.patterns.map(({id})=>source(id,`kick-${id}`).volume);
- state.ops=new PatternChannelOps({client,operations:known,getScope:()=>({projectId:'project'}),read:async()=>{state.reads++;},adopt,revision:()=>`r${state.revision}`,savedSources:pattern=>state.patterns.find(item=>item.id===pattern).pattern.sources,history});return state;
+ state.ops=new PatternChannelOps({client,operations:known,getScope:()=>({projectId:'project'}),read:async()=>{state.reads++;},adopt,revision:()=>`r${state.revision}`,savedSources:pattern=>state.patterns.find(item=>item.id===pattern).pattern.sources,savedPatterns:()=>state.patterns,history});return state;
 }
 test('a channel setting reaches every pattern in one request; Undo gives each pattern its own value back, Redo repeats it',async()=>{
  assert.equal(route.method,'PATCH');assert.equal(route.path,'/projects/{project_id}/channels/{channel_key}');const s=studio();await s.ops.update('a','kick-a',{volume:.8});assert.deepEqual(s.volumes(),[.8,.8]);assert.equal(s.calls.length,1);assert.deepEqual(s.calls[0],{op:EVERY_PATTERN,path:{project_id:'project',channel_key:'ck-1'},body:{channel:{volume:.8}}});
@@ -210,4 +210,33 @@ test('an instrument step that FL Studio saved under another id is still that ste
 test('a channel save is fenced: a project read under way when it starts is not adopted over it',async()=>{
  const s=studio(),seen=[];s.ops.fence=async write=>{seen.push(['start',s.volumes()[0]]);const result=await write();seen.push(['end',s.calls.length]);return result;};
  await s.ops.update('a','kick-a',{volume:.8});assert.deepEqual(seen,[['start',1],['end',1]]);await s.steps[0].undo();assert.equal(seen.length,4,'Undo too');
+});
+
+const starterSources=(first=0)=>[{id:'plugin:labs',kind:'plugin',name:'LABS',laneId:'',instrumentType:'labs',channelKey:'ck-l',order:first},...['Kick','Snare','Hi Hat','808'].map((name,index)=>({id:`sample:${index}`,kind:'sample',name,audioFileId:`a${index}`,rackId:['kick-audio','snare-audio','hihat-audio','808-audio'][index],channelKey:`ck-${index}`,order:first?index:index+1}))];
+const starterLanes=[{id:'l1',kind:'instrument',trackType:'plugin',name:'LABS',pluginChain:[{type:'labs'},{type:'native-eq'}]},{id:'l2',kind:'instrument',trackType:'pattern',name:'Pattern 1',pluginChain:[{type:'native-reverb'}]}],names=(sources,lanes=starterLanes)=>projectRackView({id:'project',selectedPattern:'a',patterns:[{id:'a',pattern:{events:[],sources}}],lanes}).rows.map(row=>row.name);
+test('a new project’s rack is Kick, Snare, Hi Hat, 808 and one LABS: no pattern and no second LABS in it',()=>{
+ assert.deepEqual(names(starterSources()),['Kick','Snare','Hi Hat','808','LABS']);
+ assert.deepEqual(names([...starterSources(),{id:'s5',kind:'sample',name:'Bongo',audioFileId:'b',rackId:'b',channelKey:'ck-b',order:5}]),['Kick','Snare','Hi Hat','808','LABS','Bongo'],'new channels come after it');
+});
+test('an instrument track that no channel plays keeps its own row, also a second one of the same type',()=>{
+ assert.deepEqual(names(starterSources(),[...starterLanes,{id:'l3',kind:'instrument',trackType:'plugin',name:'LABS 2',pluginChain:[{type:'labs'}]},{id:'l4',kind:'instrument',trackType:'plugin',name:'Serum',pluginChain:[{type:'serum'}]}]).slice(0,5),['Kick','Snare','Hi Hat','808','LABS']);
+ assert.deepEqual(names(starterSources(),[...starterLanes,{id:'l3',kind:'instrument',trackType:'plugin',name:'LABS 2',pluginChain:[{type:'labs'}]},{id:'l4',kind:'instrument',trackType:'plugin',name:'Serum',pluginChain:[{type:'serum'}]}]).slice(5).sort(),['LABS 2','Serum']);
+});
+test('a moved channel ends the starter order: the saved order counts',()=>{
+ const moved=starterSources().map(source=>source.id==='plugin:labs'?{...source,order:1}:source.id==='sample:0'?{...source,order:0}:source);assert.equal(starterLabsRank(moved),null);assert.deepEqual(names(moved),['Kick','LABS','Snare','Hi Hat','808']);
+ assert.deepEqual(rackOrderedSources(starterSources()).map(source=>source.name),['Kick','Snare','Hi Hat','808','LABS']);assert.deepEqual(rackOrderedSources(moved),moved);
+});
+test('Undo and Redo of a channel change can be shown before the server answers',async()=>{
+ const s=studio();await s.ops.update('a','kick-a',{volume:.8});const {previewModel}=s.steps[0],volumes=raw=>raw.patterns.map(row=>row.pattern.sources[0].volume),raw={patterns:structuredClone(s.patterns)};
+ assert.equal(previewModel('undo',raw),true);assert.deepEqual(volumes(raw),[1,.6]);assert.equal(previewModel('redo',raw),true);assert.deepEqual(volumes(raw),[.8,.8]);assert.deepEqual(s.volumes(),[.8,.8],'the saved rows stay as they are');
+ raw.patterns[1].pattern.sources[0].volume=.3;assert.equal(previewModel('undo',raw),false,'another value by now: nothing is shown');assert.deepEqual(volumes(raw),[.8,.3]);
+});
+test('a preview compares what the channels hold, not how the answer is written',()=>{
+ const row=sources=>[{id:'a',data:{pattern:{sources,events:[]}}}],before=patternBodies(row([{id:'k',volume:1,laneId:null}])),after=patternBodies(row([{id:'k',volume:.5}])),show=channelPreview(before,after),raw={patterns:row([{volume:.5,id:'k',pitch:null}])};
+ assert.equal(show('undo',raw),true);assert.equal(raw.patterns[0].data.pattern.sources[0].volume,1);assert.equal(channelPreview(after,patternBodies(row([{volume:.5,id:'k'}]))),null,'nothing changed, nothing to show');
+});
+test('LABS stays below the 808 in a pattern that uses only some of the channels',()=>{
+ const all=starterSources(),shown=second=>projectRackView({id:'project',selectedPattern:'b',patterns:[{id:'a',pattern:{events:[],sources:all}},{id:'b',pattern:{events:[],sources:second}}],lanes:starterLanes}).rows.map(row=>row.name),order=['Kick','Snare','Hi Hat','808','LABS'];
+ assert.deepEqual(shown([]),order,'an empty pattern');assert.deepEqual(shown([all[1]]),order,'only the kick');assert.deepEqual(shown([all[0]]),order,'only LABS');
+ const moved=all.map(source=>({...source,order:{LABS:4,Kick:1,Snare:0,'Hi Hat':2,808:3}[source.name]}));assert.deepEqual(shown(moved),['Snare','Kick','Hi Hat','808','LABS'],'moved in this pattern: its own order counts, nothing jumps to the end');
 });

@@ -15,41 +15,47 @@ export const MARKERS_OPERATIONS=Object.freeze(['getMarkers','setMarkers']);
 export class CloudMarkers{
  constructor({engine,client=new StudioApiClient(),onChange=()=>{}}={}){
   if(!engine||typeof client?.call!=='function')throw new TypeError('Markers need an engine and a Studio API client.');
-  Object.assign(this,{engine,client,onChange});this.projectId=null;this.revision=null;this.markers=[];this.available=null;this.busy=false;this.history=new MarkersHistory();
+  Object.assign(this,{engine,client,onChange});this.projectId=null;this.revision=null;this.markers=[];this.available=null;this.history=new MarkersHistory();this.saved=[];this.queue=Promise.resolve();this.waiting=0;this.round=0;
  }
+ get busy(){return this.waiting>0;}
  get ready(){return this.available===true&&!!this.projectId&&this.projectId===this.engine.projectId;}
  snapshot(){return{projectId:this.projectId,revision:this.revision,markers:clone(this.markers),available:this.available,busy:this.busy};}
  notify(){try{this.onChange(this.snapshot());}catch{}}
- adopt(projectId,data){this.projectId=projectId;this.revision=Number.isInteger(data?.revision)?data.revision:0;this.markers=normalizeMarkers(data?.markers);this.available=true;}
+ adopt(projectId,data){this.projectId=projectId;this.revision=Number.isInteger(data?.revision)?data.revision:0;this.markers=normalizeMarkers(data?.markers);this.saved=clone(this.markers);this.available=true;}
  /** Forget everything (project closed or switched). */
- reset(){this.projectId=null;this.revision=null;this.markers=[];this.available=null;this.history.forget();this.notify();}
+ reset(){this.round++;this.projectId=null;this.revision=null;this.markers=[];this.available=null;this.history.forget();this.notify();}
  /** Read the saved list. A backend without getMarkers (or any read failure) leaves the feature unavailable until the next load. */
  async load(){
   const projectId=this.engine.projectId;if(!projectId||!this.engine.ready)return this.snapshot();
-  if(this.projectId!==projectId){this.projectId=null;this.markers=[];this.history.forget();}
+  if(this.projectId!==projectId){this.round++;this.projectId=null;this.markers=[];this.history.forget();}
   let result;
   try{result=await this.client.call('getMarkers',{path:{project_id:projectId}});}
   catch{if(projectId===this.engine.projectId){this.available=false;this.notify();}return this.snapshot();}
   if(projectId!==this.engine.projectId)return this.snapshot();
   this.adopt(projectId,result.data);this.notify();return this.snapshot();
  }
- /** Replace the list at the last read revision. Returns the saved list. */
+ /** Replace the list. It is shown at once and saved after the changes made before it; returns the saved list. When one is refused,
+  * the saved list comes back and the changes that waited behind it are dropped. */
  async write(next,{label='Edit markers',record=true}={}){
   if(!this.ready)throw fail('Open a Freestyle project with markers before editing them.','markers_unavailable');
-  if(this.busy)throw fail('Wait for the current marker change to finish.','markers_busy');
-  const projectId=this.projectId,before=clone(this.markers),list=normalizeMarkers(next);this.busy=true;this.notify();
-  try{
-   let result;
-   try{result=await this.client.call('setMarkers',{path:{project_id:projectId},body:{markers:list}},{ifMatch:`"${this.revision}"`});}
-   catch(error){
-    const current=error?.status===412?error.details?.current:null;
-    if(current&&projectId===this.engine.projectId){this.adopt(projectId,current);throw fail('The markers changed elsewhere. Repeat the edit on the current markers.','markers_revision_conflict',{status:412});}
-    throw error;
-   }
-   if(projectId!==this.engine.projectId)throw fail('The project changed while the markers were saving.','markers_scope_changed');
-   this.adopt(projectId,result.data);if(record)this.history.record({projectId,before,after:this.markers,label});
-   return clone(this.markers);
-  }finally{this.busy=false;this.notify();}
+  const projectId=this.projectId,before=clone(this.markers),list=normalizeMarkers(next),round=this.round;
+  this.markers=list;this.waiting++;if(record)this.history.record({projectId,before,after:list,label});this.notify();
+  const run=this.queue.then(()=>{if(round!==this.round)throw fail('The markers changed elsewhere. Repeat the edit on the current markers.','markers_revision_conflict',{status:412});return this.send(projectId,list);});
+  this.queue=run.catch(()=>{});
+  try{await run;}finally{this.waiting--;this.notify();}
+  return clone(this.markers);
+ }
+ async send(projectId,list){
+  let result;
+  try{result=await this.client.call('setMarkers',{path:{project_id:projectId},body:{markers:list}},{ifMatch:`"${this.revision}"`});}
+  catch(error){
+   if(projectId!==this.projectId||projectId!==this.engine.projectId)throw error;
+   const current=error?.status===412?error.details?.current:null;this.round++;this.history.forget();
+   if(current){this.adopt(projectId,current);throw fail('The markers changed elsewhere. Repeat the edit on the current markers.','markers_revision_conflict',{status:412});}
+   this.markers=clone(this.saved);throw error;
+  }
+  if(projectId!==this.projectId||projectId!==this.engine.projectId)throw fail('The project changed while the markers were saving.','markers_scope_changed');
+  if(this.waiting>1){this.revision=Number.isInteger(result.data?.revision)?result.data.revision:this.revision;this.saved=normalizeMarkers(result.data?.markers);}else this.adopt(projectId,result.data);
  }
  canUndo(){return this.ready&&this.history.canUndo(this.projectId);}
  canRedo(){return this.ready&&this.history.canRedo(this.projectId);}

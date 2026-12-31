@@ -319,7 +319,7 @@ export class CloudLibraryBrowser{
   * Playlist placement. Catalog rows register through their published handle
   * (no Rack attachment); project-sample rows are re-read, never trusted. */
  async resolvePlacementSample(item){
-  for(const end=Date.now()+30000;this.writeBusy&&Date.now()<end;)await new Promise(done=>setTimeout(done,40));
+  for(const end=Date.now()+180000;this.writeBusy&&Date.now()<end;)await new Promise(done=>setTimeout(done,40));
   if(this.writeBusy)throw new Error('Wait for the current library operation to finish.');
   const registered=item?._libraryView==='project-samples';if(!item?.id||!registered&&(item.materializable===false||item.canAdd===false||item._libraryView==='audio'))throw new Error('This row cannot be placed on the Playlist. Use a playable sound returned by Sounds, a sound pack or Current project.');
   this.writeBusy=true;this.error=null;
@@ -341,10 +341,10 @@ export class CloudLibraryBrowser{
  addSound(item){
   let shown=null;try{if(item?.id&&this.addAvailability(item).enabled)shown=this.onAddStart?.(item)??null;}catch{}
   const from=this.registrationProject(),run=async()=>{
-   for(const end=Date.now()+30000;this.writeBusy&&Date.now()<end;)await new Promise(done=>setTimeout(done,40));
+   for(const end=Date.now()+180000;this.writeBusy&&Date.now()<end;)await new Promise(done=>setTimeout(done,40));
    if(from!==this.registrationProject())throw new Error('Another project was opened before this sound was added.');
-   await this.waitReady?.();return this.addSoundNow(item,shown);
-  },added=(this.soundAdds||Promise.resolve()).then(run,run);this.soundAdds=added.catch(()=>{});
+   if(!shown?.inTurn)await this.waitReady?.();return this.addSoundNow(item,shown);
+  },added=shown?.inTurn?shown.inTurn(run):(this.soundAdds||Promise.resolve()).then(run,run);this.soundAdds=added.catch(()=>{});
   return added.finally(()=>{try{shown?.done?.();}catch{}});
  }
  registrationProject(){try{return this.getRegistrationScope?.()?.projectId??null;}catch{return null;}}
@@ -360,7 +360,7 @@ export class CloudLibraryBrowser{
   }finally{this.writeBusy=false;try{this.onWriteState(false);}finally{this.render();}}
  }
  async applyPattern(asset,{mode='pattern_and_sounds',targetPatternId,channelIds}={}){
-  if(this.writeBusy)return null;if(!asset?.id)throw new Error('Choose a pattern returned by Freestyle.');if(!['pattern','sounds','pattern_and_sounds'].includes(mode))throw new Error('Choose a supported pattern import mode.');if(targetPatternId==='empty'||typeof targetPatternId==='string'&&targetPatternId.startsWith('local-'))throw new Error('Save and select a persisted cloud pattern before targeting it.');
+  await this.waitReady?.();for(const end=Date.now()+180000;this.writeBusy&&Date.now()<end;)await new Promise(done=>setTimeout(done,40));if(this.writeBusy)return null;if(!asset?.id)throw new Error('Choose a pattern returned by Freestyle.');if(!['pattern','sounds','pattern_and_sounds'].includes(mode))throw new Error('Choose a supported pattern import mode.');if(targetPatternId==='empty'||typeof targetPatternId==='string'&&targetPatternId.startsWith('local-'))throw new Error('Save and select a persisted cloud pattern before targeting it.');
   this.writeBusy=true;this.error=null;
   try{this.onWriteState(true);this.render();const {projectId,project}=await this.projectContext();this.featureProject=project;const availability=this.feature('library_apply_pattern',project);if(!availability.enabled)return this.quietUnavailable(availability);this.onStatus(`Applying ${asset.name||'pattern'} in Freestyle…`);const args={project_id:projectId,asset_id:asset.id,mode};if(targetPatternId&&targetPatternId!=='empty')args.target_pattern_id=targetPatternId;if(channelIds?.length)args.channel_ids=channelIds.slice(0,64);
    const result=await this.request('apply_marketplace_pattern',args),payload={projectId,asset,mode,targetPatternId,result};await this.onPatternApply?.(payload);this.onStatus('Pattern applied in the cloud project.');return payload;
@@ -479,7 +479,7 @@ export class CloudLibraryBrowser{
   const segment=librarySegment(this.view),shell=node('div',null,'library-shell logic-library');shell.dataset.librarySegment=segment;
   const scope=node('div',null,'logic-browser-scope library-heading'),scopes=node('div',null,'logic-browser-scopes');scopes.setAttribute('role','group');scopes.setAttribute('aria-label',segment==='files'?'File locations':segment==='library'?'Library locations':'Loop locations');
   if(this.view==='pack')scope.append(button('‹','Back to sound packs',()=>this.execute(()=>this.open('packs')),'logic-browser-back'));
-  for(const [view,label]of SEGMENT_SCOPES[segment]){const active=this.view===view||this.view==='pack'&&view==='packs',b=button(label,view==='project-samples'?'Browse samples in the current project':`Browse ${label.toLowerCase()}`,()=>this.execute(()=>this.open(view)),active?'active':'');b.setAttribute('aria-pressed',String(active));const availability=this.viewFeature(view);b.disabled=this.writeBusy||!availability.enabled;if(!availability.enabled){b.title=availability.reason;b.setAttribute('aria-description',availability.reason);}b.dataset.libraryView=view;scopes.append(b);}
+  for(const [view,label]of SEGMENT_SCOPES[segment]){const active=this.view===view||this.view==='pack'&&view==='packs',b=button(label,view==='project-samples'?'Browse samples in the current project':`Browse ${label.toLowerCase()}`,()=>this.execute(()=>this.open(view)),active?'active':'');b.setAttribute('aria-pressed',String(active));const availability=this.viewFeature(view);b.disabled=!availability.enabled;if(!availability.enabled){b.title=availability.reason;b.setAttribute('aria-description',availability.reason);}b.dataset.libraryView=view;scopes.append(b);}
   scope.append(scopes);if(segment==='files'){const favorites=button('★','Show only files marked as favourites',()=>this.setFavoritesOnly(),'logic-favorites-filter');favorites.setAttribute('aria-pressed',String(this.favoritesOnly));scope.append(favorites);}scope.append(button('↻','Refresh cloud library',()=>this.execute(()=>this.refresh()),'logic-browser-refresh'));shell.append(scope);
   if(this.view==='pack')shell.append(node('div',this.pack?.name||'Loop pack','logic-browser-crumb'));
   if(segment==='loops'&&!this.unavailable)shell.append(this.keywordGrid());
@@ -501,7 +501,7 @@ export class CloudLibraryBrowser{
  }
  soundRow(item,{registered=false}={}){
   if(item._libraryView==='project-samples'&&!registered)return this.projectSampleRow(item);
-  const row=node('div',null,'library-sound-row');row.dataset.librarySoundId=item.id;row.addEventListener('pointerenter',()=>this.warmPreview(item));row.addEventListener('pointerdown',()=>this.warmPreview(item));const addAvailability=this.addAvailability(item);row.draggable=!!item.materializable&&addAvailability.enabled;row.ondragstart=event=>{if(!item.materializable||this.writeBusy||!addAvailability.enabled){event.preventDefault();return;}writeLibraryDragData(event.dataTransfer,{id:item.id,name:item.name,_libraryView:item._libraryView,materializable:item.materializable,canAdd:item.canAdd,...(item.assetId?{assetId:item.assetId}:{}),...(item._packAssetId?{_packAssetId:item._packAssetId}:{}),...(item.audioFileId?{audioFileId:item.audioFileId}:{}),...(item.audio_file_id?{audio_file_id:item.audio_file_id}:{}),...(item.preset_pack_item_id?{preset_pack_item_id:item.preset_pack_item_id}:{}),...(item.sound_pack_item_id?{sound_pack_item_id:item.sound_pack_item_id}:{}),...(item.catalog_sound_id?{catalog_sound_id:item.catalog_sound_id}:{}),...(Object.prototype.hasOwnProperty.call(item,'register')?{register:item.register}:{})});};row.title=[item.name,item.bpm?`${item.bpm} BPM`:null,item.key,list(item.tags).join(', ')].filter(Boolean).join(' · ');
+  const row=node('div',null,'library-sound-row');row.dataset.librarySoundId=item.id;row.addEventListener('pointerenter',()=>this.warmPreview(item));row.addEventListener('pointerdown',()=>this.warmPreview(item));const addAvailability=this.addAvailability(item);row.draggable=!!item.materializable&&addAvailability.enabled;row.ondragstart=event=>{if(!item.materializable||!addAvailability.enabled){event.preventDefault();return;}writeLibraryDragData(event.dataTransfer,{id:item.id,name:item.name,_libraryView:item._libraryView,materializable:item.materializable,canAdd:item.canAdd,...(item.assetId?{assetId:item.assetId}:{}),...(item._packAssetId?{_packAssetId:item._packAssetId}:{}),...(item.audioFileId?{audioFileId:item.audioFileId}:{}),...(item.audio_file_id?{audio_file_id:item.audio_file_id}:{}),...(item.preset_pack_item_id?{preset_pack_item_id:item.preset_pack_item_id}:{}),...(item.sound_pack_item_id?{sound_pack_item_id:item.sound_pack_item_id}:{}),...(item.catalog_sound_id?{catalog_sound_id:item.catalog_sound_id}:{}),...(Object.prototype.hasOwnProperty.call(item,'register')?{register:item.register}:{})});};row.title=[item.name,item.bpm?`${item.bpm} BPM`:null,item.key,list(item.tags).join(', ')].filter(Boolean).join(' · ');
   const playable=!!item.previewUrl||!!this.onPreview||libraryPreviewRoute(item)==='splice';const play=button('',`Preview ${item.name}`,()=>this.previewSoundRow(item),'library-preview-button');play.innerHTML=studioIcon(this.isPreviewPlaying(item.id)?'pause':'play');play.setAttribute('aria-label',`Preview ${item.name||'sound'}`);play.disabled=!playable;row.append(play);
   const copy=node('div',null,'library-sound-copy'),label=button(item.name||'Unnamed sound','Preview this cloud sound',()=>this.previewSoundRow(item),'library-sound-name');label.disabled=!playable;copy.append(label);const metadata=libraryRowMetadata(item);if(metadata){const subtitle=node('small',metadata,'library-sound-meta');subtitle.title=metadata;copy.append(subtitle);}if(item.coverUrl){const cover=node('img',null,'library-sound-cover');cover.src=item.coverUrl;cover.alt='';cover.width=28;cover.height=28;cover.loading='lazy';cover.referrerPolicy='no-referrer';row.append(cover);}if(item.externalUrl){const link=node('a',item.externalLabel||'Open ↗','library-external');link.href=item.externalUrl;link.target='_blank';link.rel='noopener noreferrer';copy.append(link);}row.append(copy);
   const length=node('span',null,'logic-browser-length'),lengthLabel=libraryLengthLabel(item);if(lengthLabel){const cell=node('small',lengthLabel.text,'library-sound-duration');cell.title=lengthLabel.title;if(lengthLabel.beats)cell.dataset.unit='beats';length.append(cell);}row.append(length);
@@ -510,9 +510,9 @@ export class CloudLibraryBrowser{
   return row;
  }
  projectSampleRow(item){
-  const row=this.soundRow(item,{registered:true}),availability=this.addAvailability(item);row.draggable=availability.enabled&&!this.writeBusy;
+  const row=this.soundRow(item,{registered:true}),availability=this.addAvailability(item);row.draggable=availability.enabled;
   row.ondragstart=event=>{if(!availability.enabled||this.writeBusy){event.preventDefault();return;}writeLibraryDragData(event.dataTransfer,{id:item.id,name:item.name,_libraryView:'project-samples',projectId:item.projectId,audioFileId:item.audioFileId,_projectSampleScope:item._projectSampleScope,canReuse:item.canReuse});};
-  const add=button('+',`Add ${item.name||'sample'} to the Channel Rack`,()=>this.execute(()=>this.addSound(item)),'library-add');add.disabled=this.writeBusy||!availability.enabled;if(!availability.enabled)add.title=availability.reason;row.append(add);return row;
+  const add=button('+',`Add ${item.name||'sample'} to the Channel Rack`,()=>this.execute(()=>this.addSound(item)),'library-add');add.disabled=!availability.enabled;if(!availability.enabled)add.title=availability.reason;row.append(add);return row;
  }
  assetRow(asset){
   const row=node('div',null,'library-asset-row'),assetType=asset.assetType||ASSET_TYPES[this.view],isPattern=assetType==='pattern',isPack=assetType==='sound_pack';
@@ -521,7 +521,7 @@ export class CloudLibraryBrowser{
   const source=button('',asset.name||'Cloud asset',()=>this.execute(()=>isPack?this.openPack(asset):this.inspectAsset(asset)),'library-folder-icon');source.innerHTML=studioIcon(isPattern?'piano':isPack?'document':'cloud');source.setAttribute('aria-label',asset.name||'Cloud asset');row.append(gate(source,openAvailability));
   const copy=node('div',null,'library-asset-copy');copy.append(gate(button(asset.name||'Unnamed asset',isPack?'Open this sound pack':'Inspect this asset',()=>this.execute(()=>isPack?this.openPack(asset):this.inspectAsset(asset)),'library-asset-name'),openAvailability));const metadata=libraryRowMetadata(asset);if(metadata){const subtitle=node('small',metadata,'library-asset-meta');subtitle.title=metadata;copy.append(subtitle);}row.append(copy);
   const count=asset.soundPack?.itemCount??asset.capabilities?.soundCount;if(count!=null)row.append(node('small',String(count)));
-  if(isPattern){const add=button('+','Create a cloud pattern with its sounds',()=>this.execute(()=>this.applyPattern(asset)),'library-add');add.disabled=this.writeBusy||asset.capabilities?.importPattern===false;row.append(gate(add,applyAvailability));}else row.append(gate(button('i','Read asset details',()=>this.execute(()=>this.inspectAsset(asset)),'library-info'),detailAvailability));
+  if(isPattern){const add=button('+','Create a cloud pattern with its sounds',()=>this.execute(()=>this.applyPattern(asset)),'library-add');add.disabled=asset.capabilities?.importPattern===false;row.append(gate(add,applyAvailability));}else row.append(gate(button('i','Read asset details',()=>this.execute(()=>this.inspectAsset(asset)),'library-info'),detailAvailability));
   if(this.featureProject?.cloud?.rawState?.studioApi===true){const url=libraryMediaUrl(asset.url);if(url){const link=node('a','Open ↗','library-external');link.href=url;link.target='_blank';link.rel='noopener noreferrer';link.title='Open this asset in Freestyle';row.append(link);}}
   return row;
  }
@@ -530,7 +530,7 @@ export class CloudLibraryBrowser{
   if(asset.assetType==='pattern'){
    const mode=node('select');mode.setAttribute('aria-label','Pattern import mode');for(const [value,label]of [['pattern_and_sounds','Pattern + sounds'],['pattern','Pattern events only'],['sounds','Sounds only']]){const option=node('option',label);option.value=value;mode.append(option);}details.append(mode);
    const target=node('label',null,'library-current-target'),check=node('input');check.type='checkbox';target.append(check,document.createTextNode(' Use selected pattern'));details.append(target);
-   const apply=button('Apply in Freestyle','Apply this asset with the selected mode',()=>this.execute(async()=>{const {project}=await this.projectContext();let id;if(check.checked){id=project.selectedPattern;if(!id||id==='empty')throw new Error('Select a persisted cloud pattern first.');}return this.applyPattern(asset,{mode:mode.value,targetPatternId:id});}),'library-apply');const availability=this.feature('library_apply_pattern');apply.disabled=this.writeBusy||asset.capabilities?.importPattern===false||!availability.enabled;if(!availability.enabled)apply.title=availability.reason;details.append(apply);
+   const apply=button('Apply in Freestyle','Apply this asset with the selected mode',()=>this.execute(async()=>{const {project}=await this.projectContext();let id;if(check.checked){id=project.selectedPattern;if(!id||id==='empty')throw new Error('Select a persisted cloud pattern first.');}return this.applyPattern(asset,{mode:mode.value,targetPatternId:id});}),'library-apply');const availability=this.feature('library_apply_pattern');apply.disabled=asset.capabilities?.importPattern===false||!availability.enabled;if(!availability.enabled)apply.title=availability.reason;details.append(apply);
   }
   const url=libraryMediaUrl(asset.url);if(url){const link=node('a','Open in Freestyle ↗');link.href=url;link.target='_blank';link.rel='noopener noreferrer';details.append(link);}return details;
  }

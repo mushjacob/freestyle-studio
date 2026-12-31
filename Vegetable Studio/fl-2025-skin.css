@@ -5,7 +5,6 @@
 /* ============================== Mixer: right-hand insert panel ============================== */
 /* Panel grey #5f686d inside a #3f484d frame with a #323b40 inner line (fl_mixer_panel.png). */
 #mixer .effect-rack {background:#5f686d;border-left:3px solid #3f484d;box-shadow:inset .5px 0 #323b40;padding:4px 3px 6px 4px;color:#d3d9dd;scrollbar-color:#4a5358 transparent;}
-#mixer .effect-rack > .effect-slots {scrollbar-color:#4a5358 transparent;}
 /* Top row: the track name in the reference's dark selector box (ridged #292e32 field, #2e373c rim,
    light 13 px text and a dim ▸), the real FX options action beside it. */
 #mixer .effects-title {display:flex;align-items:center;gap:5px;height:27px;margin:0 0 3px;padding:0 0 0 1px;}
@@ -18,7 +17,9 @@
 #mixer .effects-title > #cloud-more-fx:active {background:#525b60;}
 /* Slot rows: 19 px #576065 bars with #4e575c hairlines, a light ▸, the dim italic slot name; the
    row stops short of the panel edge and its enable LED sits on the panel grey to the right. */
-#mixer .effect-slots {padding:0 15px 0 0;overflow-x:visible;}
+#mixer .effect-slots {padding:0 15px 0 0;overflow:visible;}
+/* FL's input row: icon, dropdown, then the options where FL has its latency button. */
+#mixer .effects-title > .mixer-input {flex:1;min-width:0;margin:0;padding:0 0 0 2px;border:0;}
 #mixer .effect-rack .effect-slot {position:relative;height:20.5px;min-height:20.5px;margin:0;padding:0 2px 0 7px;gap:7px;border:0;border-top:.5px solid #4e575c;border-bottom:.5px solid #4e575c;margin-bottom:.5px;border-radius:0;
  background:#576065;box-shadow:none;color:#7d878c;font:italic 400 13px/19px "Vegetable FL Narrow","Arial Narrow",Arial,sans-serif;transition:background-color .1s ease-out;}
 #mixer .effect-rack .effect-slot:first-child {border-top-color:#485156;}
@@ -63,11 +64,6 @@
 #mixer .effect-rack .mixer-io-picker:hover:not(:disabled) {filter:brightness(1.15);}
 #mixer .effect-rack .mixer-io-picker:disabled {opacity:.7;}
 /* Stereo tools (selected insert) on the panel grey. */
-#mixer .effect-rack .stereo-tools {color:#262d31;border-top:.5px solid #485156;margin:6px -3px 0 -4px;padding:4px 6px;}
-#mixer .effect-rack .stereo-tools output {color:#11171b;}
-#mixer .effect-rack .stereo-tools .stereo-tools-note {color:#3a4247;}
-#mixer .effect-rack .stereo-tools button[data-stereo-toggle] {border-color:#3e474c;background:#4f585d;color:#d0d6da;}
-#mixer .effect-rack .stereo-tools button[data-stereo-toggle][aria-pressed="true"] {background:#7aa93e;border-color:#a0dd48;color:#10200a;}
 @media (prefers-reduced-motion:reduce){#mixer .effect-rack .effect-slot,#mixer .effects-title > #cloud-more-fx,#mixer .effect-rack .mixer-io-picker {transition:none;}}
 
 /* ============================== Mixer: window title and insert strips ============================== */

@@ -2,6 +2,8 @@ import {HostRefresh} from './host-refresh.js';
 import {FirstTrackWait,OTHER_PROJECT,engineBusy} from './first-track.js';
 import {freestyleHost} from './freestyle-host-actions.js';
 import {installHostRecording} from './host-recording.js';
+import {keepClicks} from './keep-clicks.js';
+keepClicks(document);
 import './freestyle-standalone-host.js';
 import {StudioRealtime} from './cloud-studio-realtime.js';
 import {AudacityWorkspace} from './audacity-ui.js';

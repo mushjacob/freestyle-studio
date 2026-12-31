@@ -200,7 +200,7 @@ export class RecordingTakeHistory{
   * finalized clip's refresh is never observed as an outside change. */
  beginNow(){
   if(this.token)return true;if(!this.controller)return false;
-  try{this.token=this.history()?.beginAudioImport?.(this.controller)??null;if(!this.token)this.reason='Edit history is unavailable.';}catch(error){this.reason=error?.message||'Edit history is busy.';this.token=null;}
+  try{this.controller.rebase?.(this.getProject());const history=this.history();this.token=(history?.beginRecording?history.beginRecording(this.controller):history?.beginAudioImport?.(this.controller))??null;if(!this.token)this.reason='Edit history is unavailable.';}catch(error){this.reason=error?.message||'Edit history is busy.';this.token=null;}
   return !!this.token;
  }
  /** finalizeRecording stayed uncertain: adopt the take only if exactly one new clip
