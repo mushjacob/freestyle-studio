@@ -27,3 +27,11 @@ test('a repeated delete that finds nothing is done; one that never went out befo
  const first=setup([{status:404,data:{}}]);assert.equal((await first.send({operationId:'deleteLane'})).status,404);
  const other=setup([{status:502},{status:404,data:{}}]);assert.equal((await other.send({operationId:'updateLane'})).status,404);
 });
+test('an edit of clips the engine is still loading waits for them',async()=>{
+ const {withRepeats,writesRepeating,LOADING_CLIPS_MS}=await import('./repeat-writes.js'),answer=(status,data)=>({status,data,headers:{}}),notLoaded=answer(400,{error:{code:'invalid_argument',message:'None of lane_ids is an audio lane with loaded clips',details:{skipped_lanes:[{lane_id:'l',reason:'clips_not_loaded'}]}}});
+ const run=async(refusals,refusal=notLoaded,operationId='editTimeRange')=>{let key=0;const sent=[],waits=[],send=withRepeats(async payload=>{sent.push(payload.idempotencyKey);return sent.length<=refusals?refusal:answer(200,{ok:true});},{operationOf:()=>({operationId,method:'POST',parameters:[{in:'header',name:'Idempotency-Key'}]}),createKey:()=>'new-'+ ++key,sleep:async ms=>{waits.push(ms);assert.equal(writesRepeating(),true,'closing the page asks meanwhile');}});return{result:await send({operationId,idempotencyKey:'first'}),sent,waits};};
+ const late=await run(2);assert.equal(late.result.status,200);assert.deepEqual(late.sent,['first','new-1','new-2'],'nothing was written: each try has a key of its own');assert.deepEqual(late.waits,LOADING_CLIPS_MS.slice(0,2));assert.equal(writesRepeating(),false);
+ const never=await run(99);assert.equal(never.result.status,400);assert.equal(never.sent.length,LOADING_CLIPS_MS.length+1);
+ for(const other of [answer(400,{error:{code:'invalid_argument',details:{skipped_lanes:[{lane_id:'l',reason:'not_audio'}]}}}),answer(400,{error:{code:'invalid_argument'}})])assert.equal((await run(1,other)).sent.length,1);
+ assert.equal((await run(1,notLoaded,'updateLane')).sent.length,1);
+});

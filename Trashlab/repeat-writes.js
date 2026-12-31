@@ -3,6 +3,10 @@
  * a repeat gets that answer and nothing runs twice. After a 500 a repeat really runs again, so only writes that set a value are
  * repeated then. Playing, recording, previews and live input belong to their moment and are never repeated. */
 export const REPEAT_DELAYS_MS=[2000,5000,15000,30000,30000,30000,30000,30000];
+/** Pauses while the engine still loads the clips an edit is about: right after an Undo has brought one back. */
+export const LOADING_CLIPS_MS=[400,800,1500,2500,4000,6000];
+/** Refused only because of that. Nothing was written, so the same edit goes out again, with a key of its own. */
+export const clipsLoading=(operationId,status,data)=>{const lanes=data?.error?.details?.skipped_lanes;return operationId==='editTimeRange'&&status===400&&Array.isArray(lanes)&&lanes.length>0&&lanes.every(lane=>lane?.reason==='clips_not_loaded');};
 let repeating=0;
 /** True from the first failure of a write that is sent again until it has its answer. */
 export const writesRepeating=()=>repeating>0;
@@ -26,10 +30,11 @@ export function repeatDelay({statuses,status,code=null,attempt,retryAfterSec=nul
 export function withRepeats(send,{operationOf,createKey,refused=()=>false,log=()=>{},sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
  return async(payload,options={})=>{
   const statuses=repeatable(operationOf(payload?.operationId),payload?.operationId);if(!statuses)return send(payload,options);
-  const kept={...payload,idempotencyKey:payload.idempotencyKey??createKey()},deletes=operationOf(payload.operationId).method==='DELETE';let again=false;
+  const kept={...payload,idempotencyKey:payload.idempotencyKey??createKey()},deletes=operationOf(payload.operationId).method==='DELETE',loading=[...LOADING_CLIPS_MS];let again=false;
   try{for(let attempt=0;;attempt++){
    let result=null,failure=null;try{result=await send(kept,options);}catch(error){failure=error;}
    const status=failure?failure.status:result.status,code=(failure||result).data?.error?.code??null;
+   if(loading.length&&!options?.signal?.aborted&&clipsLoading(kept.operationId,status,(failure||result).data)){const wait=loading.shift();log({operationId:kept.operationId,status,code:'clips_not_loaded',attempt:attempt+1,waitMs:wait});if(!again){again=true;repeating++;}await sleep(wait);kept.idempotencyKey=createKey();attempt--;continue;}
    // The first try deleted it, only its answer was lost.
    if(deletes&&attempt>0&&status===404&&!failure)return{...result,status:200,data:{ok:true,applied:true}};
    const wait=failure&&!['studio_unreachable','invalid_studio_response'].includes(code)?null:repeatDelay({statuses,status,code,attempt,retryAfterSec:result?.headers?.['Retry-After'],refused:!!result&&refused(result)});
