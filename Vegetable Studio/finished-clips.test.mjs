@@ -37,3 +37,9 @@ test('the key Freestyle finds in the first take is no edit; a key someone change
  assert.ok(savedLater(view(null),view('C')));assert.ok(savedLater(view('C'),view(null)));assert.equal(savedLater(view('C'),view('D')),null);
  assert.deepEqual(carryKey({key:null,scale:null,bpm:1},{key:'C',scale:'major',bpm:2}),{key:'C',scale:'major',bpm:1});assert.deepEqual(carryKey({key:'A',scale:'minor'},{key:'C',scale:'major'}),{key:'A',scale:'minor'});
 });
+test('Undo of a longer pattern whose clip followed it works when the take beside it was finished meanwhile; not when somebody else changed something',async()=>{
+ const {CloudPatternHistory}=await import('./cloud-pattern-history.js'),{normalizeCloudProject}=await import('./cloud-session.js');
+ const project=({clip=take(),ms=6000,title='P'}={})=>normalizeCloudProject({id:'p',title,bpm:120,lanes:[{id:'lane-1',name:'Vocal',kind:'audio'},{id:'lane-l',name:'LABS',kind:'instrument'}],clips:[clip],patterns:[{id:'a',name:'a',bars:3,ppq:96,pattern:{sources:[{id:'kick',kind:'sample',name:'Kick',audioFileId:'f',volume:.8}],events:[]}}],placements:[{id:'c',patternId:'a',laneId:'lane-l',name:'a',startMs:0,durationMs:ms,loopDurationMs:ms,repeatCount:1,offsetMs:0,loopPhaseMs:0,windowMs:null,sourceBusOverrides:{}}]});
+ const after=next=>{const history=new CloudPatternHistory({engine:{session:{},project:project()}});history.context=()=>({projectId:'p',trackId:'t',contextVersion:1});history.observe(project());history.entries=[];history.engine.project=project(next);return history.adoptFollowDrift({strict:false});};
+ assert.equal(after({ms:2000}),true);assert.equal(after({ms:2000,clip:done()}),true,'the take got its source and exact length');assert.equal(after({ms:2000,title:'Other'}),false);assert.equal(after({ms:2000,clip:done({startMs:500})}),false);
+});

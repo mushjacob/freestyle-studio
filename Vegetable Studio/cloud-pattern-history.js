@@ -799,6 +799,8 @@ export class CloudPatternHistory{
  adoptFollowDrift({strict=true}={}){
   let next;try{next=fingerprint(this.engine.project);}catch{this.invalidate('Reload the complete canonical pattern before using history.',{force:true,code:'follow_unconfirmed'});return false;}
   const others=fp=>({...fp,outside:{...fp.outside,clips:undefined},savedMetadata:{...fp.savedMetadata,counts:undefined}});
+  // Freestyle finishes a recorded take some seconds after it: that is no change by somebody else.
+  if(this.baseline&&!same(others(this.baseline),others(next)))this.takeFinished(next);
   if(this.baseline&&!same(others(this.baseline),others(next))){if(!strict)return false;this.invalidate('The project changed while the pattern clips followed the pattern length. Reopen the project before using older history.',{force:true,code:'follow_unconfirmed',paths:driftPaths(this.baseline,next)});return false;}
   this.baseline=next;return true;
  }

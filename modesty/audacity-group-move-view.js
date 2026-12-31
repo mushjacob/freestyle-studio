@@ -1,3 +1,4 @@
+import {sameLength} from './cloud-waveform-recovery.js';
 import {finishedClips} from './finished-clips.js';
 import {asNow} from './history-state.js';
 import {movingTimeline} from './audacity-edit-queue.js';
@@ -104,7 +105,7 @@ export class AudacityGroupMoves {
     if(item.patternId)return {id:item.cloudId||item.id,start_ms:w.seconds(item.start)*1000,duration_sec:w.seconds(item.length),audio_offset_sec:0,patternId:item.patternId};
     const id=item.cloudId||item.id,take=rawById.get(id);if(!take||take.laneId!==row.laneId)throw new Error('The canonical clip lane differs from its visible routing.');
     const timing=rawTiming(take),source=sources.get(id);
-    if(source && (!Object.is(source.startMs,timing.start_ms)||!sameNumber(source.clipFrameCount/source.sampleRate,timing.duration_sec)||!sameNumber(source.clipOffsetFrames/source.sampleRate,timing.audio_offset_sec)))throw new Error('The source sample window differs from the canonical clip timing. Refresh before moving this group.');
+    if(source && (!Object.is(source.startMs,timing.start_ms)||!sameLength(source.clipFrameCount/source.sampleRate,timing.duration_sec)||!sameNumber(source.clipOffsetFrames/source.sampleRate,timing.audio_offset_sec)))throw new Error('The source sample window differs from the canonical clip timing. Refresh before moving this group.');
     return {id,lane_id:row.laneId,...Object.fromEntries(Object.entries(timing).filter(([,value])=>value!==undefined)),...(source?{sampleRate:source.sampleRate,channelCount:source.channelCount,sourceRevision:source.revision}:{}),canonical:clone(take)};
    });
    const first=clips.find(item=>sources.has(item.id)),source=first&&sources.get(first.id);

@@ -1,3 +1,4 @@
+import {sameLength} from './cloud-waveform-recovery.js';
 import {turnsDone} from './audacity-turns.js';
 import {createClipWaveformTransport} from './cloud-waveform.js';
 import {planZeroCrossingWindow,selectAtZeroCrossings} from './audacity-zero-crossing.js';
@@ -64,8 +65,9 @@ export class AudacityZeroCrossings{
   // those integer windows exactly: a one-frame stale trim must not pass under
   // a broad duration tolerance, while legitimate fractional-frame times remain
   // equivalent when they resolve to the same actual native source frame.
-  const nativeFrame=seconds=>planZeroCrossingWindow(seconds,tile.sampleRate).centerSample;
-  if(nativeFrame(tile.startMs/1000)!==nativeFrame(w.seconds(clip.start))||tile.clipFrameCount!==nativeFrame(w.seconds(clip.length))||clip.offsetKnown===true&&tile.clipOffsetFrames!==nativeFrame(w.seconds(clip.offset)))throw new Error('The cloud source waveform placement differs from the selected clip. Refresh the project.');
+  // A take whose saved length is rounded reaches to the end of its source: that is no trim.
+  const nativeFrame=seconds=>planZeroCrossingWindow(seconds,tile.sampleRate).centerSample,toItsEnd=tile.clipOffsetFrames+tile.clipFrameCount===tile.frameCount&&sameLength(tile.clipFrameCount/tile.sampleRate,w.seconds(clip.length));
+  if(nativeFrame(tile.startMs/1000)!==nativeFrame(w.seconds(clip.start))||tile.clipFrameCount!==nativeFrame(w.seconds(clip.length))&&!toItsEnd||clip.offsetKnown===true&&tile.clipOffsetFrames!==nativeFrame(w.seconds(clip.offset)))throw new Error('The cloud source waveform placement differs from the selected clip. Refresh the project.');
   return tile;
  }
  metadataEqual(a,b){return ['clipId','revision','sampleRate','channelCount','frameCount','clipOffsetFrames','clipFrameCount','startMs','gain'].every(key=>a[key]===b[key]);}
