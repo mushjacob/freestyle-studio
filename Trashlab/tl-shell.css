@@ -121,7 +121,7 @@ body.tl-app button,body.tl-app input,body.tl-app select,body.tl-app textarea{fon
 #tl-header #record.recording::before{border-radius:4px;transform:scale(.8);animation:tl-rec 1.1s ease-in-out infinite}
 @keyframes tl-rec{50%{box-shadow:0 0 0 6px rgba(241,43,24,.25)}}
 #tl-header #logic-cycle:is(.lit,[aria-pressed="true"]){background:var(--tl-pill)!important;color:var(--tl-red)!important}
-#tl-header #logic-cycle[aria-busy="true"]{opacity:.7}
+
 #tl-header .tl-time{display:flex!important;align-items:center;justify-content:center;width:124px;min-width:124px!important;height:40px!important;padding:0!important;background:var(--tl-pill)!important;border-radius:0!important;box-shadow:none!important;contain:layout;cursor:default;box-sizing:border-box}
 #tl-header .tl-time-digits{display:flex;font:500 16px/1 var(--tl-font);color:#fff;font-variant-numeric:tabular-nums lining-nums;font-feature-settings:"tnum" 1,"lnum" 1;white-space:nowrap}
 #tl-header .tl-time-digits i{font-style:normal;display:inline-block;text-align:center;width:.64em}
@@ -274,7 +274,7 @@ body.tl-app button,body.tl-app input,body.tl-app select,body.tl-app textarea{fon
 .tl-app #playlist .logic-knob.logic-track-pan:is(.disabled,[aria-disabled="true"]){background:#8b929c!important}
 .tl-app #playlist .tl-pan-l,.tl-app #playlist .tl-pan-r{position:absolute;top:64px;font:400 9.5px/1 var(--tl-font);color:var(--tl-dim);pointer-events:none}
 .tl-app #playlist .tl-pan-l{left:229px}.tl-app #playlist .tl-pan-r{left:262px}
-.tl-app #playlist .track-label.logic-track-pending{opacity:.6}
+
 .tl-app #playlist .track-label.logic-drop-above{box-shadow:inset 0 2px 0 #fff!important}.tl-app #playlist .track-label.logic-drop-below{box-shadow:inset 0 -2px 0 #fff!important}
 /* compact rows: hide the second line */
 .tl-app #playlist .track-lane{container-type:normal}

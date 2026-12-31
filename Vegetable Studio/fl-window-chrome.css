@@ -16,8 +16,9 @@
 #time-value .tv-d{display:inline-block;width:.54em;text-align:center;overflow:visible}
 #time-value .tv-s{display:inline-block;width:.28em;text-align:center}
 /* FL default layout: Channel rack top-left over the Playlist, Mixer docked along the lower part of the desktop. */
-#desktop>.rack-window{height:min(440px,calc(46% - 8px));max-height:none;min-height:200px}
-#desktop>.mixer-window{left:8px;right:8px;top:calc(46% + 2px);bottom:10px;width:auto;height:auto}
+#desktop>.rack-window{height:min(440px,46% - 8px,100% - 548px);max-height:none;min-height:min(244px,46%)}
+/* The Mixer is as tall as its ten slots, Equalizer and output need, and ends above the Freestyle bar in the corner. */
+#desktop>.mixer-window{left:8px;right:8px;top:max(0px,min(46% + 2px,100% - 538px));bottom:54px;width:auto;height:auto}
 
 /* FL plug-in wrapper chrome (plugin-window-chrome.js) */
 dialog.studio-dialog.fl-plugin-wrapper > header{display:flex;align-items:center;gap:4px;padding:3px 5px;min-height:26px}

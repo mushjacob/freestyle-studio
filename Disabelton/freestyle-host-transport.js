@@ -18,6 +18,7 @@ import {planCall,executePlan,transportPayload,capability as _capability,proActio
  documentedPatternBody,singleLengthPatternBody,RETAINED_KEY_OPERATIONS,IF_MATCH_OPERATIONS,AI_ONLY_ACTIONS} from './studio-api-adapter.js';
 import documentedTools from './docs/tools.json' with {type:'json'};
 import {createBackingTransport} from './backing-transport.js';
+import {withRepeats} from './repeat-writes.js';
 
 const record=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const copy=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
@@ -171,7 +172,7 @@ function prepareStudio(payload){
 // The backing track appears as a Backing lane + clip (backing-transport.js).
 let backingTransportCall=null;
 export function studioTransportCall(payload,options={}){
- backingTransportCall??=createBackingTransport({raw:studioTransportCallRaw,methodOf:id=>operations()[id]?.method,host:freestyleHost});
+ backingTransportCall??=createBackingTransport({raw:withRepeats(studioTransportCallRaw,{operationOf:id=>operations()[id],createKey:uuid,refused:result=>!!engineRetryCode(result.status,result.data),log:detail=>recordClientLog({event:'write-repeated',data:detail})}),methodOf:id=>operations()[id]?.method,host:freestyleHost});
  return backingTransportCall(payload,options);
 }
 async function studioTransportCallRaw(payload,{signal}={}){

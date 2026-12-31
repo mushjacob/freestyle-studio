@@ -8,7 +8,7 @@
  * key settles, `optimistic()` exposes the desired value so the view follows the
  * user immediately regardless of network latency.
  *
- * `persist(target,control,value,scope)` performs one typed write and resolves
+ * `persist(target,control,value,scope,setAt,from)` (setAt: when the user set it; from: the saved value before) performs one typed write and resolves
  * when it is confirmed; a `studio_mixer_busy` rejection (another mixer request
  * or an active gesture) is retried, never reported. Any other failure drops the
  * optimistic value (the view returns to saved state) and is reported once.
@@ -29,6 +29,7 @@ export class MixerControlQueue{
   if(entry&&!same(entry.scope,scope)){this.settle(entry,Object.assign(new Error('The mixer context changed before this control was saved.'),{code:'studio_mixer_scope_changed'}));entry=null;}
   this.held.delete(key);
   if(!entry){entry={key,target:{kind:target.kind,id:target.id},control,scope,confirmed:before,desired:value,waiters:[],busyRetries:0};this.entries.set(key,entry);}else entry.desired=value;
+  entry.setAt=Date.now();
   const promise=new Promise((resolve,reject)=>entry.waiters.push({resolve,reject}));promise.catch(()=>{});
   this.changed();this.pump();return promise;
  }
@@ -44,7 +45,7 @@ export class MixerControlQueue{
   for(let entry=this.next();entry;entry=this.next()){
    if(!this.isCurrent(entry.scope)){this.settle(entry,Object.assign(new Error('The mixer context changed before this control was saved.'),{code:'studio_mixer_scope_changed'}));this.changed();continue;}
    const value=entry.desired;entry.inFlight=true;
-   try{await this.persist(entry.target,entry.control,value,entry.scope);entry.confirmed=value;entry.saved=true;entry.busyRetries=0;entry.inFlight=false;}
+   try{await this.persist(entry.target,entry.control,value,entry.scope,entry.setAt,entry.confirmed);entry.confirmed=value;entry.saved=true;entry.busyRetries=0;entry.inFlight=false;}
    catch(failure){
     entry.inFlight=false;
     if(failure?.code==='studio_mixer_busy'&&entry.busyRetries++<this.maxBusyRetries){await this.wait(this.retryMs);continue;}

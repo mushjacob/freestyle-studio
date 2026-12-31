@@ -57,7 +57,7 @@ body.mixer-open #desktop>#playlist,body.mixer-open #desktop>.playlist-window{bot
 .logic-audio-fx{display:flex;flex-direction:column;gap:2px;padding:2px;border-radius:3px;background:#222;flex:0 0 auto;box-sizing:border-box;height:82px;overflow-y:auto;scrollbar-width:none}
 .logic-fx-slot.filled{position:relative;display:flex;align-items:center;height:17px;border-radius:3px;background:#2361b8;overflow:hidden;box-shadow:inset 0 1px 0 #ffffff1c}
 .logic-fx-slot.filled.bypassed{background:#4a4a4a}.logic-fx-slot.filled.bypassed .logic-fx-name{color:#a9a9a9}
-.logic-fx-slot.filled.pending{opacity:.6}
+
 .logic-fx-slot.filled.dragging{opacity:.45}
 .logic-fx-slot.filled.drop-target{box-shadow:0 -2px 0 #e8e8e8 inset,0 2px 0 #e8e8e8}
 .logic-strip-top .logic-fx-slot .logic-fx-name{flex:1;min-width:0;height:17px;background:none;box-shadow:none;color:#f1f6ff;padding:0 3px}

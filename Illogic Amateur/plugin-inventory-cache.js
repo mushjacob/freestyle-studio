@@ -30,7 +30,8 @@ export class PluginInventoryCache {
   read(scope,loader,{fresh=false}={}){
     const key=pluginInventoryKey(scope);if(!key)return Promise.resolve().then(loader);
     if(!fresh){const entry=this.peek(scope);if(entry){this.stats.hits++;return Promise.resolve(structuredClone(entry.result));}}
-    const running=this.inflight.get(key);if(running){this.stats.shared++;return running.then(result=>structuredClone(result));}
+    // A reader that was turned away before Freestyle answered says nothing about this one: it reads for itself then.
+    const running=this.inflight.get(key);if(running){this.stats.shared++;return running.then(result=>structuredClone(result),error=>{if(Number(error?.status)>0)throw error;return this.read(scope,loader,{fresh:true});});}
     const generation=this.generation;this.stats.reads++;
     const promise=Promise.resolve().then(loader).then(result=>{if(generation===this.generation&&this.inflight.get(key)===promise)this.entries.set(key,{result:structuredClone(result),atMs:this.now()});return result;}).finally(()=>{if(this.inflight.get(key)===promise)this.inflight.delete(key);});
     this.inflight.set(key,promise);return promise.then(result=>structuredClone(result));

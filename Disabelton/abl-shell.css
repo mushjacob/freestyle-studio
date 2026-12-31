@@ -125,7 +125,7 @@ body.abl-headers-right #playlist .track-label{left:calc(var(--abl-arr-viewport-w
 #playlist .timeline-ruler>.ruler-bar{border-left:1px solid #7d7d7d!important;color:#111!important;font:10.5px var(--abl-font)!important;padding:2px 0 0 3px!important;background:none!important;box-shadow:none!important}
 #playlist .timeline-ruler>.ruler-bar.in-loop{background:none!important;color:#111!important;border-left-color:#7d7d7d!important;box-shadow:inset 0 -6px 0 var(--abl-orange)!important}
 #playlist .playlist-loop-region{background:var(--abl-orange)!important;border:1px solid #9c6410!important;height:7px!important;top:auto!important;bottom:0!important;border-radius:0!important;opacity:1}
-#playlist .playlist-loop-region.pending{opacity:.6}
+
 /* Browser Preview (headphone) switch */
 .abl-preview-switch{color:#555}.abl-preview-switch.on{color:#111;background:var(--abl-orange)}
 /* Loop switch off: the brace stays where it was, greyed (Freestyle #17 keeps the region). */
@@ -154,7 +154,7 @@ body.abl-headers-right #playlist .track-label{left:calc(var(--abl-arr-viewport-w
 #playlist .clip.audio-clip svg[data-cloud-waveform]{position:absolute;left:0;top:12px;width:100%;height:calc(100% - 12px);padding:0!important;margin:0;opacity:1!important;pointer-events:none;z-index:1;display:block}
 #playlist .clip.audio-clip svg[data-cloud-waveform] path[data-waveform-channel]{fill:none!important;stroke:color-mix(in srgb,var(--abl-track,#c8e39c) 38%,#000)!important}
 #playlist .clip.audio-clip svg[data-cloud-waveform] path[data-waveform-rms]{fill:none!important;stroke:color-mix(in srgb,var(--abl-track,#c8e39c) 22%,#000)!important;stroke-opacity:.55}
-#playlist .clip.playlist-pending-clip.abl-pending-clip{opacity:.75!important;filter:none!important;outline:0!important;border:1px dashed #3f3f3f!important;background:var(--abl-track,#c8e39c)!important}
+#playlist .clip.playlist-pending-clip.abl-pending-clip{filter:none!important;outline:0!important;background:var(--abl-track,#c8e39c)!important}
 #playlist .clip.playlist-pending-clip.abl-pending-clip .clip-title{font-style:italic}
 #playlist .clip.playlist-pending-clip.abl-pending-clip .abl-pending-status{margin-left:6px;opacity:.7;font-weight:400}
 #playlist .clip.playlist-pending-clip.abl-pending-clip .abl-pending-status::before{content:"· "}
@@ -167,9 +167,9 @@ body.abl-headers-right #playlist .track-label{left:calc(var(--abl-arr-viewport-w
 /* QA r3: OS-file import placeholder in the target track colour, dashed like Live's pending clip. */
 #playlist .clip.audio-clip.logic-import-ghost.abl-import-ghost{opacity:.75!important;border:1px dashed #3f3f3f!important}
 /* QA r3: optimistic ⌘T / ⇧⌘T row until the real lane arrives. */
-#playlist .track-lane.abl-pending-track .track-label{background:var(--abl-track,#c8e39c)!important;opacity:.7;display:flex;align-items:center;padding-left:6px}
+#playlist .track-lane.abl-pending-track .track-label{background:var(--abl-track,#c8e39c)!important;display:flex;align-items:center;padding-left:6px}
 #playlist .track-lane.abl-pending-track .abl-pending-track-name{font:italic 11px var(--abl-font);color:#111}
-#playlist .track-lane.abl-pending-track .abl-pending-track-name::after{content:" · saving…";opacity:.7}
+
 #playlist .track-lane:not(.abl-unfolded) .clip.audio-clip svg[data-cloud-waveform]{top:11px;height:calc(100% - 11px)}
 #playlist .clip.audio-clip .audio-clip-label{color:#333!important}
 #playlist .clip.selected{outline:0!important;filter:none!important;box-shadow:inset 0 0 0 1px #000!important}
@@ -226,7 +226,7 @@ body.abl-headers-right #playlist .track-label{left:calc(var(--abl-arr-viewport-w
 .abl-slot.empty::before{content:"";width:9px;height:9px;border:1px solid #8c8c8c;background:#b9b9b9;flex:0 0 auto}
 .abl-slot.empty.creatable:hover{background:#d5d5d5}
 .abl-slot.filled{background:var(--abl-track,#c8e39c);border-bottom-color:#7a7a7a}
-.abl-slot.abl-slot-pending{opacity:.7}
+
 /* A MIDI clip dragged over a track column: the slot it will land in. */
 #abl-session-grid .abl-slot.empty.abl-slot-drop{background:color-mix(in srgb,var(--abl-track,#c8e39c) 55%,#d5d5d5)!important;box-shadow:inset 0 0 0 1px #111}
 .abl-slot.filled.selected{box-shadow:inset 0 0 0 1px #000;background:color-mix(in srgb,var(--abl-track,#c8e39c) 80%,#fff)}

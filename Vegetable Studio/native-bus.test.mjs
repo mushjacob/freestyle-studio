@@ -43,11 +43,11 @@ test('after a reload the saved effects of a bus are read live, like those of a t
  assert.equal(slotsToRead(null,[{index:null}]),false);
 });
 test('the selected strip of a visible Mixer has its live slots read without a click on it, once Freestyle is free',async()=>{
- const {readFileSync}=await import('node:fs'),source=readFileSync(new URL('./app.js',import.meta.url),'utf8'),body=source.match(/let mixerFxWait=null;\nfunction readShownMixerFx\([\s\S]*?\n/)[0]+source.match(/\nfunction readShownMixerFx\(.*\n/)[0].slice(1);
+ const {readFileSync}=await import('node:fs'),source=readFileSync(new URL('./app.js',import.meta.url),'utf8'),body=source.match(/\nconst mixerFxUnread=.*\n/)[0]+source.match(/let mixerFxWait=null;\n[\s\S]*?function readShownMixerFx\([\s\S]*?\n/)[0]+source.match(/\nfunction readShownMixerFx\(.*\n/)[0].slice(1);
  assert.match(source,/if\(id==='mixer'\)\{requestMixerInspection\(\);readShownMixerFx\(\);\}/);
- const renders=(plugins,{busyFor=0,shown=true}={})=>{let count=0,asked=0;new Function('setTimeout','clearTimeout','mixerShown','mixerFxReadable','currentMixerRow','mixerRowChannel','slotsToRead','renderEffects',`${body.split('\n').filter((line,i,all)=>all.indexOf(line)===i).join('\n')};readShownMixerFx();`)(run=>run(),()=>{},()=>shown,()=>++asked>busyFor,()=>({kind:'bus',id:'master'}),()=>({plugins}),slotsToRead,()=>{count++;});return[count,asked];};
+ const renders=(plugins,{busyFor=0,shown=true}={})=>{let count=0,asked=0;new Function('setTimeout','clearTimeout','mixerShown','mixerFxReadable','currentMixerRow','mixerRowChannel','slotsToRead','renderEffects','effectEdits',`${body.split('\n').filter((line,i,all)=>all.indexOf(line)===i).join('\n')};readShownMixerFx();`)(run=>run(),()=>{},()=>shown,()=>++asked>busyFor,()=>({kind:'bus',id:'master'}),()=>({plugins}),slotsToRead,()=>{count++;},{shown:()=>plugins});return[count,asked];};
  assert.deepEqual(renders([{index:null}]),[1,1]);assert.deepEqual(renders([{index:null}],{busyFor:3}),[1,4]);assert.deepEqual(renders([{index:null}],{busyFor:1000}),[0,41]);
- assert.deepEqual(renders([{index:0}]),[0,0]);assert.deepEqual(renders([{index:null}],{shown:false}),[0,0]);
+ assert.deepEqual(renders([{index:0,mix:1}]),[0,0]);assert.deepEqual(renders([{index:0,mix:1},{index:1}]),[1,1],'a slot whose mix is not known yet');assert.deepEqual(renders([{index:0,mix:1},{index:1,adding:true}]),[0,0],'one that is still being added');assert.deepEqual(renders([{index:null}],{shown:false}),[0,0]);
 });
 test('the slot of a saved effect is read as a track and as a bus name it',()=>{
  assert.equal(savedSlotPosition({position:2,pluginKey:'a'}),2);assert.equal(savedSlotPosition({chainPosition:0,pluginKey:'a'}),0);

@@ -117,7 +117,7 @@ export class WaveformPyramid{
   return record;
  }
  /** {revision,sampleRate,channelCount,frameCount,placement} once the overview (or live data) is known, else null. */
- info(clipId){const record=this.clips.get(clipId);return record?.info??record?.live?.info??null;}
+ info(clipId){const record=this.clips.get(clipId);return record?.live?.info??record?.info??null;}
  has(clipId){const record=this.clips.get(clipId);return !!(record?.overview||record?.live);}
 
  /** Warm the whole-source overview. Safe to call repeatedly. */
@@ -126,11 +126,12 @@ export class WaveformPyramid{
  /**
   * Live (recording) peaks: the caller owns the growing arrays and replaces them
   * as the take grows. channels: [{min,max,rms}] of `bucketCount` buckets that
-  * evenly cover [0,frameCount). Cleared by clearLive() or by invalidate().
+  * evenly cover [0,frameCount). Cleared by clearLive() or by invalidate(). `until:'stored'`: a finished take keeps
+  * them until its stored waveform has arrived, which then takes their place in the same paint.
   */
- setLive(clipId,{sampleRate,frameCount,bucketCount,channels}){
+ setLive(clipId,{sampleRate,frameCount,bucketCount,channels},{until=null}={}){
   const record=this.record(clipId),peaks=checkPeaks({revision:'live',sampleRate,channelCount:channels.length,frameCount,startFrame:0,endFrame:frameCount,bucketCount,channels});
-  record.live={info:{revision:'live',sampleRate,channelCount:channels.length,frameCount,placement:null},block:block(peaks)};
+  record.live={info:{revision:'live',sampleRate,channelCount:channels.length,frameCount,placement:null},block:block(peaks),until};if(until==='stored')this.request(record,'overview');
   this.notify(clipId);
  }
  clearLive(clipId){const record=this.clips.get(clipId);if(record?.live){record.live=null;this.notify(clipId);}}
@@ -167,6 +168,7 @@ export class WaveformPyramid{
   */
  resolve(clipId,startFrame,endFrame,framesPerPixel){
   const record=this.record(clipId);
+  if(record.live?.until==='stored'&&!record.overview)this.request(record,'overview');
   if(record.live)return{blocks:[{from:startFrame,to:endFrame,block:record.live.block}],exact:true,info:record.live.info};
   if(!record.overview){this.request(record,'overview');return{blocks:[],exact:false,info:null};}
   const info=record.info,from=Math.max(0,Math.floor(startFrame)),to=Math.min(info.frameCount,Math.ceil(endFrame)),blocks=[];
@@ -226,7 +228,7 @@ export class WaveformPyramid{
     const changed=record.info&&String(record.info.revision)!==String(peaks.revision);
     if(changed){this.tileCount-=record.tiles.size;record.tiles.clear();}
     record.info={revision:peaks.revision,sampleRate:peaks.sampleRate,channelCount:peaks.channelCount,frameCount:peaks.frameCount,placement:peaks.placement??null};
-    record.overview=block(peaks);record.jobs.delete(job.key);
+    record.overview=block(peaks);record.jobs.delete(job.key);if(record.live?.until==='stored')record.live=null;
    }else if(String(peaks.revision)!==String(record.info.revision)){
     // The source changed under us: keep painting what we have, reload from the top.
     record.jobs.delete(job.key);this.invalidate(record.clipId);return;

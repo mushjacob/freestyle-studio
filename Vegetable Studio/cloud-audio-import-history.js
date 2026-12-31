@@ -1,5 +1,7 @@
 /** One confirmed file import, restored through documented saved-clip/lane inverses. */
-import {withoutObservedSavedState} from './cloud-history-observed.js';
+import {changedPaths,onMovingRevision} from './moving-revision.js';
+import {carryLinks} from './linked-instruments.js';
+import {carryFinished,carryKey,finishedClip,finishedClips} from './finished-clips.js';
 import {assertCompleteCanonicalData} from './cloud-session.js';
 import {validateClipBatchOps,validateClipEditReceipt,clipBatchCommitOutcome,clipBatchAppliedCount} from './cloud-range-edits.js';
 import {audioGeometryEqual} from './cloud-audio-history.js';
@@ -48,18 +50,22 @@ export class AudioImportHistoryController{
   this.state={status:'idle',scope:clone(this.scope),clipId:null,laneId:null,ownedLane:false,attempted:false,operationCommitted:false,knownNotApplied:true,importConfirmed:false,rejected:false,error:null,receipts:[]};this.keys=new Set();this.inverse=null;
   if(after!==undefined)this.adopt({after,clipId});
  }
+ /** The project as it is saved now becomes the state before the import. */
+ rebase(project){if(this.busy||this.state.status!=='idle')return false;try{const raw=canonical(project);if(raw.id!==this.before.id)return false;this.before=raw;return true;}catch{return false;}}
  snapshot(){return clone({...this.state,busy:this.busy,canUndo:!this.busy&&this.state.status==='committed',canRedo:!this.busy&&this.state.status==='undone'});}
  notify(){try{this.onChange(this.snapshot());}catch{}}
  assert(){if(!same(this.scope,this.getScope()))throw Object.assign(fail('The import history project or take changed.','audio_import_history_scope_changed'),{name:'AbortError'});}
  adopt({after,clipId}={}){
   this.assert();if(this.busy||this.state.status!=='idle'||!id(clipId))throw fail('Adopt one uniquely confirmed uploaded clip once.');
   const raw=canonical(after);if(raw.id!==this.before.id||this.before.clips.some(c=>c.id===clipId))throw fail('The uploaded clip is not a new identity in this project.');
-  const added=raw.clips.filter(c=>!this.before.clips.some(old=>old.id===c.id));if(added.length!==1||added[0].id!==clipId||!id(added[0].laneId))throw fail('Confirm exactly one saved imported clip before retaining its history.');
-  const clip=added[0],lane=raw.lanes.find(l=>l.id===clip.laneId);// The service may leave a lane untyped (no kind) after placing audio on it;
+  const clip=raw.clips.find(c=>c.id===clipId);if(!clip||!id(clip.laneId))throw fail('Confirm the saved imported clip before retaining its history.');
+  const lane=raw.lanes.find(l=>l.id===clip.laneId);// The service may leave a lane untyped (no kind) after placing audio on it;
   // only lanes typed as something other than audio/vocal are refused.
   if(!lane||!(lane.kind==null||lane.kind===''||['audio','vocal'].includes(lane.kind)))throw fail('The imported clip needs a uniquely saved audio lane.');
-  const ownedLane=!this.before.lanes.some(l=>l.id===lane.id),newLanes=raw.lanes.filter(l=>!this.before.lanes.some(old=>old.id===l.id));
-  if(newLanes.length!==(ownedLane?1:0)||!same(withoutObservedSavedState(without(raw,clipId,ownedLane?lane.id:null)),withoutObservedSavedState(this.before)))throw fail('The import changed saved content beyond its owned clip and optional new lane.');
+  const ownedLane=!this.before.lanes.some(l=>l.id===lane.id);
+  // The clip and its new lane are the import's own. Everything else is as it is saved now: other people, and Freestyle in a new
+  // project, go on saving while a file is on its way.
+  this.before=without(raw,clipId,ownedLane?lane.id:null);
   this.clip=clone(clip);this.lane=clone(lane);this.timing=geometry(clip);this.state={...this.state,status:'committed',clipId,laneId:lane.id,ownedLane,attempted:true,operationCommitted:true,knownNotApplied:false,importConfirmed:true};this.guard(raw,true);this.notify();return this.snapshot();
  }
  failImport({attempted,committed,uncertain,explicitRejection=false,error}={}){
@@ -72,6 +78,7 @@ export class AudioImportHistoryController{
  guard(raw,present){
   if(raw.id!==this.scope.projectId)throw fail('Read the same project before import history.');
   const clips=raw.clips.filter(c=>c.id===this.state.clipId),lanes=raw.lanes.filter(l=>l.id===this.state.laneId);
+  if(present&&clips.length===1&&finishedClip(this.clip,clips[0])){this.clip=clone(clips[0]);this.timing=geometry(this.clip);}
   if(present){if(clips.length!==1||!same(clips[0],this.clip)||lanes.length!==1||!same(lanes[0],this.lane))throw fail('The complete imported clip or lane changed; undo newer target edits first.');}
   else if(this.state.ownedLane?(clips.length||lanes.length):(clips.length||lanes.length!==1||!same(lanes[0],this.lane)))throw fail('The removed import or its retained lane changed before Redo.');
   if(this.state.ownedLane&&(raw.clips.some(c=>c.laneId===this.state.laneId&&c.id!==this.state.clipId)||raw.placements.some(p=>p.laneId===this.state.laneId)||raw.patterns.some(p=>(p.pattern?.sources||p.data?.pattern?.sources||[]).some(s=>s.laneId===this.state.laneId))))throw fail('The imported lane now contains other content and cannot be removed by import Undo.');
@@ -86,18 +93,17 @@ export class AudioImportHistoryController{
   try{
    // QA round 21 speed: the journal's own verified read just before this call is the
    // before-state (no second read); If-Match on its revision makes Freestyle refuse
-   // (412, nothing applied) if it went stale, and only then is it read and sent once more.
+   // (412, nothing applied) if it went stale, and only then is it read and sent again.
    const handed=this.freshBefore;this.freshBefore=null;
-   this.assert();await this.flush();let raw=null,cached=false;if(handed){try{raw=canonical(handed);this.guard(raw,direction==='undo');this.revision(raw);cached=true;}catch{raw=null;}}if(!raw){raw=await this.fresh();this.guard(raw,direction==='undo');}
+   this.assert();await this.flush();let raw=null;if(handed){try{raw=canonical(handed);this.guard(raw,direction==='undo');this.revision(raw);}catch{raw=null;}}if(!raw){raw=await this.fresh();this.guard(raw,direction==='undo');}
    let protectedBefore=without(raw,this.state.clipId,this.state.ownedLane?this.state.laneId:null),headers={ifMatch:this.revision(raw),idempotencyKey:this.key()};let name,args;
    if(this.state.ownedLane){name=direction==='undo'?'delete_lane':'restore_lane';args={project_id:this.scope.projectId,lane_id:this.state.laneId,...direction==='redo'?{clip_ids:[...this.deletedClipIds]}:{}};}
    else{name='apply_clip_batch';const ops=direction==='undo'?[{op:'remove',id:this.state.clipId,expected:clone(this.timing)}]:clone(this.inverse);validateClipBatchOps(ops,{serverAuthoredInverse:direction==='redo'});args={project_id:this.scope.projectId,track_id:this.scope.trackId,ops};}
    const step={direction,name,status:'sending',idempotencyKey:headers.idempotencyKey};this.state.receipts.push(step);this.assert();attempted=true;this.state.attempted=true;this.state.knownNotApplied=false;this.notify();
-   let result;try{result=await this.call(name,args,headers);}catch(error){
-    if(!cached||Number(error?.status)!==412)throw error;
+   const result=await onMovingRevision(()=>this.call(name,args,headers),async()=>{
     attempted=false;this.state.knownNotApplied=true;raw=await this.fresh();this.guard(raw,direction==='undo');protectedBefore=without(raw,this.state.clipId,this.state.ownedLane?this.state.laneId:null);
-    Object.assign(headers,{ifMatch:this.revision(raw),idempotencyKey:this.key()});step.idempotencyKey=headers.idempotencyKey;attempted=true;this.state.knownNotApplied=false;result=await this.call(name,args,headers);
-   }
+    Object.assign(headers,{ifMatch:this.revision(raw),idempotencyKey:this.key()});step.idempotencyKey=headers.idempotencyKey;attempted=true;this.state.knownNotApplied=false;
+   },this.pause?{pause:this.pause}:{});
    acknowledged=true;this.assert();const receipt=payload(result,this.scope.projectId);
    if(receipt.ok!==true&&receipt.applied!==true)throw fail('The saved import action did not acknowledge application.');
    if(this.state.ownedLane){if(receipt.laneId!==undefined&&receipt.laneId!==this.state.laneId)throw fail('The lane acknowledgement identifies another lane.');if(direction==='undo'){const ids=receipt.deletedClipIds;if(!Array.isArray(ids)||ids.length!==1||ids[0]!==this.state.clipId)throw fail('Lane deletion did not return the exact owned deletedClipIds.');this.deletedClipIds=clone(ids);}}
@@ -110,7 +116,9 @@ export class AudioImportHistoryController{
     if(receipt.undo?.inverse_ops==null&&receipt.applied===true&&appliedThisOp)receipt.undo={inverse_ops:[{op:'restore',id:this.state.clipId,...clone(this.timing)}]};
     const inverse=validateClipBatchOps(receipt.undo?.inverse_ops,{serverAuthoredInverse:true});if(inverse.length!==1||inverse[0].op!=='restore'||inverse[0].id!==this.state.clipId||inverse[0].source_id!==undefined&&inverse[0].source_id!==this.state.clipId||!audioGeometryEqual(inverse[0],this.timing))throw fail('The deletion has no exact server-authored imported-clip restore inverse.');this.inverse=clone(inverse);}}
    const outcome=name==='apply_clip_batch'?clipBatchCommitOutcome(receipt):null;step.status='acknowledged';step.engineReloadRequired=receipt.engine_reload_required===true||outcome?.engineReloadRequired===true;if(outcome?.postCommitError){step.postCommitError=outcome.postCommitError;step.warning=outcome.warning;}const confirmed=await this.fresh();this.guard(confirmed,direction==='redo');
-   if(!same(without(confirmed,this.state.clipId,this.state.ownedLane?this.state.laneId:null),protectedBefore))throw fail('Unrelated saved content changed during import history.');
+   carryKey(protectedBefore,confirmed);carryFinished(protectedBefore.clips,finishedClips(protectedBefore,confirmed));
+   // Something else was saved meanwhile, by somebody else or by Freestyle itself: this step is done all the same, and every other step checks its own part.
+   const now=without(confirmed,this.state.clipId,this.state.ownedLane?this.state.laneId:null),was=protectedBefore;this.state.others=same(now,was)?[]:changedPaths(stable(was),stable(now));
    step.status='confirmed';this.state.status=direction==='undo'?'undone':'committed';this.state.operationCommitted=true;this.notify();
   }catch(error){
    const rejected=attempted&&!acknowledged&&error.explicitRejection===true;this.state.knownNotApplied=!attempted||rejected;this.state.rejected=rejected;this.state.status=this.state.knownNotApplied?prior:'uncertain';this.state.error=String(error?.message||'Import history was not confirmed.').slice(0,500);

@@ -358,27 +358,8 @@ export function installLogicShell(api){
   masterStrip?.querySelector('.logic-strip-fader')?.addEventListener('change',event=>{const current=api.masterRow();const before=current?.values?.gain;if(before?.known)safe(()=>api.setMasterGain(Number(before.value),dbToGain(Number(event.target.value))))();});
  }
 
- // ── OS file import: a placeholder region at the drop spot (progress + Cancel) instead of a window-wide dim.
- function paintImportGhost(snapshot){
-  const host=$('#arrangement');let ghost=$('#logic-import-ghost');
-  const target=snapshot?.target,active=!!snapshot?.busy&&target?.zone==='playlist'&&Number.isFinite(target.beat);
-  doc.body.classList.toggle('logic-file-import',!!snapshot?.busy);
-  if(!active||!host){ghost?.remove();return;}
-  // QA r7: draw on the row the import will bind (target.ghostTrack = bindPlaylistDropRow's clamp), not the cursor row.
-  const row=Number.isInteger(target.ghostTrack)?target.ghostTrack:Number.isInteger(target.track)?target.track:0;
-  const rect=api.trackRect(row)||api.trackRect(Number.isInteger(target.track)?target.track:0);if(!rect){ghost?.remove();return;}
-  if(!ghost){ghost=doc.createElement('div');ghost.id='logic-import-ghost';ghost.className='clip audio-clip logic-import-ghost';ghost.setAttribute('role','status');ghost.innerHTML='<div class="clip-title"></div><div class="logic-import-progress" aria-hidden="true"></div><button type="button" class="logic-import-cancel">Cancel</button>';ghost.querySelector('button').addEventListener('click',event=>{event.stopPropagation();safe(()=>api.cancelFileDrop())();});host.append(ghost);}
-  // QA r3: the placeholder is the file's real length (header seconds × tempo); one bar until that is known (was a fixed 2 bars).
-  let bpm=120;try{bpm=Number(api.getProject?.()?.bpm)||120;}catch{}
-  const seconds=Number(snapshot.files?.[0]?.seconds),files=(snapshot.files||[]).map(file=>file?.name||file).filter(Boolean),beats=Number.isFinite(seconds)&&seconds>0?seconds*bpm/60:4;
-  ghost.dataset.lengthKnown=String(Number.isFinite(seconds)&&seconds>0);
-  const trackColour=ghost.style.getPropertyValue('--abl-track');// a host shell's colour survives the repaint
-  ghost.style.cssText=`${trackColour?`--abl-track:${trackColour};`:''}left:${rect.left+target.beat*api.barWidth()/4}px;top:${rect.top+1}px;width:${Math.max(12,beats*api.barWidth()/4)}px;height:${Math.max(16,rect.height-3)}px`;
-  ghost.dataset.state=snapshot.writeStarted?'writing':'pending';
-  ghost.querySelector('.clip-title').textContent=`${files[0]||'Audio'}${files.length>1?` +${files.length-1}`:''} · ${snapshot.writeStarted?'importing…':'preparing…'}`;
-  const cancel=ghost.querySelector('button');cancel.disabled=!snapshot.cancellable;cancel.title=snapshot.cancellable?'Cancel before uploading':'Already uploading; Freestyle finishes this import (Undo removes it).';
- }
- logicShellHooks.fileDrop=paintImportGhost;
+ // ── OS file import: app.js draws the dropped files as clips.
+ logicShellHooks.fileDrop=snapshot=>{doc.body.classList.toggle('logic-file-import',!!snapshot?.busy);};
 
  // ── Hooks the application calls after its own renders
  logicShellHooks.afterTracks=()=>{decorateTracks();paintZoom();paintTools();paintCycle();queueInspector();};

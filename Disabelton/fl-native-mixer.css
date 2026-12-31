@@ -176,7 +176,7 @@
 #mixer .effect-slot-loaded > button.effect-slot-led[aria-pressed="false"]::after,
 #mixer .effect-slot-loaded > button.effect-slot-led.unknown::after {background:#4a5b53;border-color:#374b40;}
 #mixer .effect-slot-loaded > button.effect-slot-led.needs-inspection::after {background:#b3995f;border-color:#695333;}
-#mixer .effect-slot-loaded[aria-busy="true"] > .effect-slot-led {cursor:progress;}
+
 #mixer .effect-slot-loaded > button:focus-visible {outline:1px solid #aac7d2;}
 
 #mixer .effect-read-status {margin:2px 3px 5px;color:#a6b7bf;font:10px/14px "Vegetable FL UI",Arial,sans-serif;}

@@ -30,6 +30,11 @@ export class NoteRecorder{
   const start=this.loop?((held.start%this.patternLengthBeats)+this.patternLengthBeats)%this.patternLengthBeats:held.start;
   this.notes.push({pitch,start,duration,velocity:held.velocity});
  }
+ /** What the take holds so far, held keys up to `beat`: for drawing it while it records. */
+ preview(beat){
+  if(!this.active)return[];const kept=this.notes,end=this.clampBeat(beat);this.notes=kept.slice();
+  try{for(const [pitch,queue] of this.open)for(const held of queue)this.finish(pitch,held,end);return this.notes;}finally{this.notes=kept;}
+ }
  /** Closes still-held notes at endBeat and returns every captured note ordered by start then pitch. */
  stop(endBeat){
   if(!this.active)return[];const end=this.clampBeat(endBeat);

@@ -54,6 +54,14 @@ export class CloudSampleAudition{
   if(ready===false)return true;
   return send();
  }
+ /** A window with this sample has opened: connect, open the output and load the sample, so the first click is heard at once.
+  * True once the engine has it (or the silent request for it is on its way). */
+ async prime(channel){
+  const e=this.engine,source=this.source(channel);if(!source||!e.ready||e.loading)return false;const projectId=e.projectId,still=()=>e.projectId===projectId;
+  try{const audio=e.monitor.audio;if(audio?.srcObject&&audio.paused)Promise.resolve(e.monitor.resume?.()).catch(()=>{});}catch{}
+  if(!this.realtimeReady(source)){if(!this.opening(source))try{await e.prewarmMonitor?.();}catch{}if(!still()||!await this.whenOpen(source,8000)||!still())return false;}
+  const entry=this.entry(source.audioFileId);if(entry.ready||entry.warmSentAt&&Date.now()-entry.warmSentAt<PREWARM_RETRY_MS)return true;return this.warmOnControl(source,entry);
+ }
  /** Silent registration on the data channel: one `sample_preview` at gain 0. True when it was sent. */
  warmOnControl(source,entry){
   const e=this.engine;if(!this.realtimeReady(source))return false;

@@ -200,7 +200,7 @@ export class RecordingTakeHistory{
   * finalized clip's refresh is never observed as an outside change. */
  beginNow(){
   if(this.token)return true;if(!this.controller)return false;
-  try{this.token=this.history()?.beginAudioImport?.(this.controller)??null;if(!this.token)this.reason='Edit history is unavailable.';}catch(error){this.reason=error?.message||'Edit history is busy.';this.token=null;}
+  try{this.controller.rebase?.(this.getProject());const history=this.history();this.token=(history?.beginRecording?history.beginRecording(this.controller):history?.beginAudioImport?.(this.controller))??null;if(!this.token)this.reason='Edit history is unavailable.';}catch(error){this.reason=error?.message||'Edit history is busy.';this.token=null;}
   return !!this.token;
  }
  /** finalizeRecording stayed uncertain: adopt the take only if exactly one new clip
@@ -221,8 +221,21 @@ export class RecordingTakeHistory{
   try{const history=this.history();this.token=(typeof history?.beginRecording==='function'?history.beginRecording(this.controller):history?.beginAudioImport?.(this.controller,{source:'recording'}))??null;if(!this.token)this.reason='Edit history is unavailable.';}catch(error){this.reason=error?.message||'Edit history is busy.';this.token=null;}
   return !!this.token;
  }
- async commit(clipId){
-  if(!this.token)return{undoable:false,reason:this.reason};const token=this.token;this.token=null;
+ /** The take needs longer: the Undo list is free for other edits, the take's step follows with commit(). */
+ release(){if(!this.token||this.late)return false;this.late=this.history()?.releaseExternalCreation?.(this.token)===true;return this.late;}
+ /** After release(): reads nothing itself, other edits can be on their way. `undone()`: the take was taken back meanwhile and goes
+  * away again; `redoable()`: nothing new was done since. */
+ async commitLate(clipId,{undone=()=>false,redoable=()=>true,limitMs=120000,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
+  const token=this.token,until=Date.now()+limitMs;let back=false;this.token=null;
+  try{
+   const history=this.history(),there=()=>(this.getProject()?.cloud?.rawProject?.clips||[]).some(clip=>clip?.id===clipId);
+   while(history.busy||history.externalPending||history.reserved?.length||!there()){if(!history.belongsHere(token))return{undoable:false,elsewhere:true,reason:'Another project was opened.'};if(Date.now()>until){back=undone()===true;throw new Error('The saved take could not enter the Undo list.');}await sleep(50);}
+   this.controller.adopt({after:this.getProject(),clipId});back=undone()===true;
+   if(back)await history.withdrawReleasedCreation(token,{redoable});else history.finishReleasedCreation(token);return{undoable:true,late:true,undone:back};
+  }catch(error){return{undoable:false,undone:back,reason:error?.message||'The recorded region is saved, but its undo step could not be confirmed.'};}
+ }
+ async commit(clipId,options){
+  if(!this.token)return{undoable:false,reason:this.reason};if(this.late)return this.commitLate(clipId,options);const token=this.token;this.token=null;
   try{await this.controller.fresh();this.controller.adopt({after:this.getProject(),clipId});this.history().finishAudioImport(token);return{undoable:true};}
   catch(error){try{this.controller.failImport({attempted:true,committed:true,uncertain:false,error});this.history().failAudioImport(token,error);}catch{}return{undoable:false,reason:error?.message||'The recorded region is saved, but its undo step could not be confirmed.'};}
  }

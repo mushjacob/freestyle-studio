@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {CloudMonitor} from './cloud-monitor.js';
 import {ChannelSettingsView} from './channel-settings-view.js';
 import {CloudLiveControl,liveControlKey,livePatternChannelMessage} from './cloud-live-control.js';
-import {ENGINE_CONTROLS,VOLUME,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,lfoPath,liveFields,playableOptions,playbackModeItems,knobArc,knobPoint,rangeFromTurns,rangeTurns,sampleFile,samplerField,tensionLevel,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,wavePaths,withFields,stretchTimeSteps} from './channel-settings.js';
+import {ENGINE_CONTROLS,VOLUME,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,lfoPath,liveFields,playableOptions,playbackModeItems,knobArc,knobPoint,rangeFromTurns,rangeTurns,sampleFile,samplerField,tensionLevel,samplerFieldsOf,samplerValue,settingsModel,turnOf,valueAt,withFields,stretchTimeSteps} from './channel-settings.js';
 import {ARP_CHORDS,ARP_SCALES} from './arp-chords.js';
 
 test('volume: 100% sits where the window draws it, and every knob value survives a turn there and back',()=>{
@@ -32,9 +32,8 @@ test('settings the sampler cannot play stay off until the host names them, whate
  assert.deepEqual(withFields({volume:1,sampler:{pan:.5,loop:{start:.1}}},{sampler:{loop:{end:.9}}}),{volume:1,sampler:{pan:.5,loop:{start:.1,end:.9}}});
  assert.deepEqual(withFields({sampleRange:{offsetSec:1,durationSec:1}},{sampleRange:null}),{sampleRange:null});
 });
-test('drawing: knobs start at the bottom, the wave keeps its loudest peak, the grid stays readable',()=>{
+test('drawing: knobs start at the bottom, the grid stays readable',()=>{
  assert.deepEqual(knobPoint(0,10).map(Math.round).map(Math.abs),[0,10]);assert.ok(knobPoint(.25,10)[0]<-9.9,'a quarter turn points left');assert.equal(knobArc(.5,.5,14),'');assert.match(knobArc(0,1,14),/Z$/);
- const peaks=Array(100).fill(.1);peaks[50]=1;const paths=wavePaths(peaks,{width:20,height:10,columns:10});assert.match(paths.peak,/ 0L/,'the loud peak reaches the top');assert.equal(wavePaths([],{}),null);
  for(const span of [.02,.66,1.2,30])assert.ok(span/gridStep(span)<=4);
  assert.deepEqual(sampleFile({mimeType:'audio/wav'},'808 Clap'),{name:'808 Clap',ext:'.wav'});assert.deepEqual(sampleFile({filename:'a.b.mp3'},'x'),{name:'a.b',ext:'.mp3'});
 });
@@ -101,4 +100,20 @@ test('the Time knob counts beats: straight to 48 bars, its menu follows tempo an
 });
 test('every playback mode can be chosen, and the present one is ticked however it is spelled',()=>{
  let chosen=null;const items=playbackModeItems('one_shot',mode=>chosen=mode);assert.deepEqual(items.map(item=>item.checked),[true,false,false,false,false]);items[2].run();assert.equal(chosen,'gate');
+});
+
+test('the picture follows every setting at once, from the sound itself when it is there',()=>{
+ const flat=Float32Array.from({length:4410},(_,i)=>i%2?-.5:.5),channel={id:'c',type:'sample',name:'Kick',audioFileId:'a',cloudSource:{durationSec:.1,sampler:{}}};
+ const view=new ChannelSettingsView({getChannel:()=>channel,editable:()=>true,capability:()=>({fields:['fadeIn','crossfade','stretch.pitchCents','stretch.mode'],options:{'stretch.mode':['resample','auto']}}),tempo:()=>({bpm:120})});
+ view.channelId='c';view.waveform={durationSec:.1,peaks:new Array(64).fill(.5)};const loud=(made,part)=>Math.abs(made.sides[0][Math.floor(part*(made.sides[0].length-1))]);
+ const stored=view.shaped();assert.equal(view.shaped(),stored,'the same settings are not worked out twice');assert.ok(loud(stored,0)>.4);
+ view.sound={sides:[flat],rate:44100};const real=view.shaped();assert.equal(real.sides[0].length,4410);
+ view.gesture={channelId:'c',fields:{sampler:{fadeIn:1}}};const turning=view.shaped();assert.notEqual(turning,real);assert.ok(loud(turning,0)<.01&&loud(turning,1)>.45,'while the knob is still held');
+ view.gesture={channelId:'c',fields:{sampler:{crossfade:.5}}};assert.ok(Math.abs(view.shaped().loop.start-.25)<.001);
+});
+test('turning the stretch pitch leaves Resample when the engine can, and only then',()=>{
+ const channel={id:'c',type:'sample',name:'Kick',audioFileId:'a',cloudSource:{durationSec:1,sampler:{}}},options={'stretch.mode':['resample','auto']},view=new ChannelSettingsView({getChannel:()=>channel,editable:()=>true,capability:()=>({fields:['stretch.pitchCents','stretch.mode'],options}),tempo:()=>({bpm:120})});view.channelId='c';
+ assert.deepEqual(view.knob('stretch.pitchCents').change(1),[['stretch.pitchCents',1200],['stretch.mode','auto']]);
+ channel.cloudSource.sampler={stretch:{mode:'auto'}};assert.deepEqual(view.knob('stretch.pitchCents').change(1),[['stretch.pitchCents',1200]]);
+ channel.cloudSource.sampler={};options['stretch.mode']=['resample'];assert.deepEqual(view.knob('stretch.pitchCents').change(1),[['stretch.pitchCents',1200]]);
 });

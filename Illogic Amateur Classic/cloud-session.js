@@ -96,7 +96,7 @@ function unpack(result) {
   return data;
 }
 const DEFAULT_CONTEXT_CALLS=new Set(['execute_pro_action','get_pro_state','transport_control','apply_clip_batch']);
-const LANE_CONTEXT_CALLS=new Set(['list_lane_plugin_parameters','list_plugins','get_plugin_state','set_plugin_parameter','set_plugin_bypassed']);
+const LANE_CONTEXT_CALLS=new Set(['list_lane_plugin_parameters','list_plugins','get_plugin_state','set_plugin_parameter','set_plugin_bypassed','set_plugin_mix']);
 const BUS_CONTEXT_CALLS=new Set(['list_bus_plugin_parameters']);
 const CLIP_CONTEXT_CALLS=new Set(['get_clip_waveform']);
 function omitVerifiedDefaultContext(session,name,args){

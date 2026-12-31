@@ -5,7 +5,7 @@
 .automation-tracks .automation-track .track-label{display:flex;align-items:flex-start;gap:4px;color:#b8c99c;overflow:hidden;text-overflow:ellipsis}.automation-track-icon{color:#c4dc8f;font-size:15px;line-height:12px}
 .automation-lane-grid{flex:1;position:relative;background-color:#2b3d47;background-image:linear-gradient(90deg,#192e3b 1px,transparent 1px),linear-gradient(90deg,#243946 1px,transparent 1px);background-size:var(--grid-major,var(--bar)) 100%,var(--grid-mid,calc(var(--bar)/4)) 100%}
 .automation-clip{position:absolute;top:1px;height:calc(var(--lane) - 3px);background:#3f5b55;border:1px solid #6f9a7f;border-radius:2px;box-shadow:1px 1px 2px #142a37;overflow:hidden;cursor:pointer;user-select:none;min-width:12px;color:#d4e7c4}
-.automation-clip.selected{border-color:#e9f3c5;box-shadow:0 0 0 1px #e9f3c580}.automation-clip.saving{opacity:.8}.automation-clip.save-error{border-color:#e2876f}
+.automation-clip.selected{border-color:#e9f3c5;box-shadow:0 0 0 1px #e9f3c580}.automation-clip.save-error{border-color:#e2876f}
 .automation-clip-title{height:16px;padding:1px 4px;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:#58786d;color:#e2efd5}
 .automation-clip-curve{display:block;width:100%;height:calc(100% - 16px)}.automation-clip-fill{fill:#a9cf8b26}.automation-clip-line{fill:none;stroke:#cfeaa0;stroke-width:1.4}.automation-clip-nodes circle{fill:#e7f4c9;vector-effect:non-scaling-stroke}
 

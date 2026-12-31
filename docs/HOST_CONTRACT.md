@@ -270,8 +270,8 @@ whatever the copies' `rackId`, sound or range; a channel without a key is joined
 | `stretch.timeBeats` | 0…192 (0, off): the length of the trimmed sample in beats, following the tempo; `multiplier` comes on top. `resample` reaches the length by speed, so the pitch changes with it |
 | `removeDc`, `normalize`, `reverse`, `reversePolarity`, `fadeStereo`, `swapStereo` | true / false (false) |
 | `fadeIn`, `fadeOut` | 0…4 (0), depth `d` of a straight fade over the whole sample: gain `max(0, 1 − d × (1 − t))` with `t` 0…1 from the start (in) or from the end (out), so 1 is a fade from silence and 2 is silent for the first half |
-| `crossfade` | 0…1 (0): the last `value / 2` of the sample is mixed into its first `value / 2` |
-| `trim` | 0…1 (0): the end is cut after the last sample above `value / 128` |
+| `crossfade` | 0…1 (0): the first `value / 2` of the sample is mixed in a straight line into its last `value / 2`; the beginning stays as it is |
+| `trim` | 0…1 (0): the silence before the first and after the last sample above `value / 128` is cut |
 | `fx.boost`, `.ringMix`, `.ringFreq`, `.res`, `.reverb` | 0…1 (0); `fx.cut` 0…1 (1). Boost is a gain of `1 + 16 × value`, ring frequency 61…2021 Hz in a straight line |
 | `fx.eq`, `.stereoDelay`, `.pogo` | −1…1 (0). Full EQ: `y[n] = x[n] + 0.75 × value × y[n−1]`. Full stereo delay: 46.4 ms, above 0 the left side comes later |
 | `fx.clip`, `fx.reverbType` | true / false (false); `a` (default) or `b` |

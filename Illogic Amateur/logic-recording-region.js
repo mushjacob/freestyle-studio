@@ -59,9 +59,9 @@ export function paintRecordingLevels(context,levels,{width,height,seconds,color=
  * the Tracks area re-renders (call mount()).
  */
 export class RecordingRegionView{
- constructor({host,pixelsPerBeat,document:doc=globalThis.document,name='Recording'}={}){
+ constructor({host,pixelsPerBeat,document:doc=globalThis.document,name='Recording',painted=null}={}){
   if(typeof host!=='function'||typeof pixelsPerBeat!=='function')throw new TypeError('RecordingRegionView needs host and pixelsPerBeat.');
-  Object.assign(this,{host,pixelsPerBeat,doc,name});this.levels=new RecordingLevels();this.state='idle';this.element=null;this.take=null;
+  Object.assign(this,{host,pixelsPerBeat,doc,name,painted});this.levels=new RecordingLevels();this.state='idle';this.element=null;this.take=null;
  }
  get active(){return this.state!=='idle';}
  /** `painter(context,{width,height,seconds})` replaces the level envelope (a MIDI take draws its notes). */
@@ -92,7 +92,7 @@ export class RecordingRegionView{
  draw(){
   const element=this.mount();if(!element)return;
   const {start,length}=recordingRegionBeats(this.take),scale=this.pixelsPerBeat(),width=Math.max(2,length*scale);
-  element.style.left=`${start*scale}px`;element.style.width=`${width}px`;element.dataset.recordingState=this.state;
+  element.style.left=`${start*scale}px`;element.style.width=`${width}px`;element.dataset.recordingState=this.state;this.painted?.(element);
   const title=element.querySelector('.clip-title'),text=this.state==='saving'?`${this.take.name} · saving…`:this.take.name;if(title.textContent!==text)title.textContent=text;
   const canvas=element.querySelector('canvas'),context=canvas.getContext?.('2d');if(!context)return;
   const cssWidth=Math.min(8192,Math.ceil(width)),cssHeight=Math.max(8,(element.clientHeight||60)-15);

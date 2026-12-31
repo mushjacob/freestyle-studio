@@ -5,7 +5,8 @@
  * at a time, the newest value of a control replacing an unsent older one. Until it is saved a change is laid over the saved
  * channel (`pending`). A cancelled or refused change sends the saved value back to the engine. `sync()` repaints from the
  * project, so edits made elsewhere (rack, menu, undo, another editor) show up here. */
-import {stretchTimeSteps,BEAT_STEPS,ENGINE_CONTROLS,NEEDS_ENGINE,MAX_RELEASE_SEC,STEP_LABELS,VOLUME,beatSeconds,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,knobArc,knobPoint,lfoPath,pitchText,playableOptions,playbackModeItems,rangeFromTurns,rangeTurns,releaseApplies,rootNoteName,sampleFile,samplerFieldsOf,samplerValue,secondsText,settingsModel,turnOf,valueAt,wavePaths,withFields} from './channel-settings.js';
+import {stretchTimeSteps,BEAT_STEPS,ENGINE_CONTROLS,NEEDS_ENGINE,MAX_RELEASE_SEC,STEP_LABELS,VOLUME,beatSeconds,completeSampler,envelopePath,fieldsFor,gridStep,heardFields,knobArc,knobPoint,lfoPath,pitchText,playableOptions,playbackModeItems,rangeFromTurns,rangeTurns,releaseApplies,rootNoteName,sampleFile,samplerFieldsOf,samplerValue,secondsText,settingsModel,turnOf,valueAt,withFields} from './channel-settings.js';
+import {PlayCursor,outlinePath,outlines,sameSides,shapeOf,shapedSound,soundFromColumns} from './sample-shape.js';
 import {GRAPH,KEYS,WAVE,esc,icon,keyAt,keyLeft,keyboardSvg,keyboardWidth,windowHtml} from './channel-settings-pages.js';
 
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
@@ -19,8 +20,9 @@ export class ChannelSettingsView{
   *  mixerNumber(channel)->string, freeCutGroup(channel)->number|null, menu(event,items), channelMenu(event,id), audition(channel),
   *  playKey(channel,velocity)->{play(pitch),stop()}, samples(channel)->[{name,...}], useSample(channel,sample),
   *  uploadSample(channel,file)->Promise, capability()->{fields,options,live}, presets{load(kind),save(kind,list)}, askName(title,callback),
-  *  raise(dialog), hint(text) */
- constructor(deps){this.deps=deps;this.dialog=null;this.channelId=null;this.waveform=null;this.gesture=null;this.token=0;this.pending=new Map();this.sending=null;this.ranges=new Map();this.modes=new Map();this.zoom={from:0,to:1};this.frame=null;this.tabs={page:'smp',target:'volume',tracking:'key',fxTab:'tools'};this.whiteKey=KEYS.small;this.keysLeft=0;}
+  *  raise(dialog), hint(text), sound(channel)->Promise<{sides,rate}|null> (the sample itself, for the picture),
+ *  prime(channel) (get it ready to play), heardLag()->seconds between sending and hearing */
+ constructor(deps){this.deps=deps;this.dialog=null;this.channelId=null;this.waveform=null;this.gesture=null;this.token=0;this.pending=new Map();this.sending=null;this.ranges=new Map();this.modes=new Map();this.zoom={from:0,to:1};this.frame=null;this.tabs={page:'smp',target:'volume',tracking:'key',fxTab:'tools'};this.whiteKey=KEYS.small;this.keysLeft=0;this.sound=null;this.cursor=new PlayCursor();this.plays=0;}
  get isOpen(){return!!this.dialog?.isConnected&&this.dialog.open;}
  open(channelId){
   const channel=this.deps.getChannel(channelId);if(!channel||channel.type!=='sample')return false;
@@ -35,10 +37,10 @@ export class ChannelSettingsView{
   close.innerHTML=icon('cross',14);close.insertAdjacentHTML('beforebegin','<button type="button" class="sw-arrow" aria-label="Channel menu" title="Channel menu"></button><strong></strong><small></small><button type="button" class="sw-fold" aria-label="Collapse" title="Collapse">–</button>');
   dialog.addEventListener('close',()=>{if(this.dialog===dialog)this.teardown();});
   const channelPeaks=this.deps.roughWaveform?.(this.deps.getProjectId(),channel.audioFileId);this.waveform=channelPeaks&&!channelPeaks.unavailable?channelPeaks:null;this.waveFile=channel.audioFileId;
-  this.bind();this.drawKeys();this.load();this.paint();return true;
+  this.sound=null;this.bind();this.drawKeys();this.load();this.paint();return true;
  }
  close(){const dialog=this.dialog;this.teardown();if(dialog?.open)dialog.close();}
- teardown(){if(this.dialog)this.place={left:this.dialog.style.left,top:this.dialog.style.top};const gesture=this.gesture;this.gesture=null;if(gesture?.fields)this.takeBack(gesture,[this.sending,...this.pending.values()]);this.stopKey();this.dialog=null;this.channelId=null;this.token++;}
+ teardown(){if(this.dialog)this.place={left:this.dialog.style.left,top:this.dialog.style.top};const gesture=this.gesture;this.gesture=null;if(gesture?.fields)this.takeBack(gesture,[this.sending,...this.pending.values()]);this.stopKey();this.cursor.stop();this.plays++;this.dialog=null;this.channelId=null;this.token++;}
  $(selector){return this.dialog?.querySelector(selector)??null;}
  $$(selector){return[...this.dialog?.querySelectorAll(selector)??[]];}
 
@@ -82,8 +84,10 @@ export class ChannelSettingsView{
   // Presets of the "Set" menu; choosing one of an envelope or LFO switches its Tempo on.
   const set=control.beats?BEAT_STEPS.filter(([beat])=>beat>=control.min&&beat<=control.max).map(([beat,label])=>({label,pairs:[[name,beat]]})):timed?BEAT_STEPS.map(([beat,label])=>({label,pairs:[[name,beatSeconds(beat)],[`${branch}.tempoSync`,true]]})):null;
   return{turn:turnOf(control,value),origin:control.min<0||control.centered?.5:name==='loop.end'&&value===1&&!this.value('loop.enabled')?1:0,rest:turnOf(control,control.rest),label:control.owner?`${control.owner}: ${control.label.toLowerCase()}`:control.label,text:timed?secondsText(value,this.value(`${branch}.tempoSync`)):control.text(value),
-   ready:editable&&engine.has(name)&&!idle,why:!engine.has(name)?NEEDS_ENGINE:idle?'Switch Porta or Mono on to use the slide time':'',set,own:name==='stretch.timeBeats'?stretchTimeSteps({...this.deps.tempo?.(),partSec:model.range?model.range.endSec-model.range.startSec:null}).map(step=>step&&{label:step[0],disabled:step[1]===null,title:step[1]===null?'The sample is still being read.':'',pairs:[[name,step[1]]]}):null,change:(turn,both)=>this.loopSafe(name,valueAt(control,turn),both),reset:()=>[[name,control.rest]],step:control.integer?1/(control.max-control.min):.01};
+   ready:editable&&engine.has(name)&&!idle,why:!engine.has(name)?NEEDS_ENGINE:idle?'Switch Porta or Mono on to use the slide time':'',set,own:name==='stretch.timeBeats'?stretchTimeSteps({...this.deps.tempo?.(),partSec:model.range?model.range.endSec-model.range.startSec:null}).map(step=>step&&{label:step[0],disabled:step[1]===null,title:step[1]===null?'The sample is still being read.':'',pairs:[[name,step[1]]]}):null,change:(turn,both)=>this.withMode(name,this.loopSafe(name,valueAt(control,turn),both)),reset:()=>[[name,control.rest]],step:control.integer?1/(control.max-control.min):.01};
  }
+ /** Resample cannot change the pitch without the length: the first turn of that knob goes to the automatic mode. */
+ withMode(name,pairs){return name==='stretch.pitchCents'&&this.value('stretch.mode')==='resample'&&this.engine().has('stretch.mode')&&playableOptions(this.deps.capability?.(),'stretch.mode').has('auto')?[...pairs,['stretch.mode','auto']]:pairs;}
  /** The loop's end stays behind its start; Shift moves both. */
  loopSafe(name,value,both){
   if(name!=='loop.start'&&name!=='loop.end')return[[name,value]];const start=this.value('loop.start'),end=this.value('loop.end'),first=name==='loop.start';
@@ -154,9 +158,28 @@ export class ChannelSettingsView{
  load(){
   const channel=this.deps.getChannel(this.channelId),audioFileId=channel?.audioFileId,token=++this.token;if(!audioFileId)return;
   const done=waveform=>{if(token!==this.token||!this.isOpen)return;this.waveform=waveform;this.paint();};
+  // Ready to play before the first click, and drawn from the sound itself as soon as it is there.
+  try{this.deps.prime?.(channel);}catch{}
+  Promise.resolve(this.deps.sound?.(channel)).then(sound=>{if(token!==this.token||!this.isOpen||!sound?.sides?.length)return;this.sound=sound;this.paint();},()=>{});
   Promise.resolve(this.deps.waveforms.get(this.deps.getProjectId(),audioFileId)).then(done,()=>done({unavailable:true}));
  }
- play(){const channel=this.channel();if(channel)this.deps.audition(channel);}
+ /** Plays the sample; the cursor starts when it is heard. */
+ play(){
+  const channel=this.channel(),range=this.model()?.range,run=++this.plays;if(!channel)return;const seconds=range?range.endSec-range.startSec:this.waveform?.durationSec;
+  Promise.resolve(this.deps.audition(channel)).then(heard=>{if(run!==this.plays||heard===false||!this.isOpen||!this.cursor.start({seconds,delaySec:this.deps.heardLag?.()??0}))return;this.followCursor();},()=>{});
+ }
+ followCursor(){
+  if(this.cursorFrame)return;const view=this.dialog?.ownerDocument?.defaultView,next=view?.requestAnimationFrame?.bind(view);if(!next)return;
+  const draw=()=>{this.cursorFrame=null;const line=this.$('.sw-cursor');if(!line)return;const at=this.cursor.part(),x=at===null?null:(at-this.zoom.from)/(this.zoom.to-this.zoom.from);line.hidden=x===null||x<0||x>1;if(!line.hidden)line.style.transform=`translateX(${(x*WAVE.width).toFixed(1)}px)`;if(this.cursor.active)this.cursorFrame=next(draw);};
+  this.cursorFrame=next(draw);
+ }
+ /** The sample as its settings leave it. Worked out once per change, however often the window is painted. */
+ shaped(model=this.model()){
+  const range=model?.range,sound=this.sound??soundFromColumns(this.waveform?.peaks,range?.fullSec??this.waveform?.durationSec);if(!sound)return null;
+  const start=range?range.startSec/range.fullSec:0,end=range?range.endSec/range.fullSec:1,shape=shapeOf(name=>this.value(name)),beatSec=60/(this.deps.tempo?.().bpm||120),key=JSON.stringify([start,end,shape,beatSec]);
+  if(this.shape?.sound!==(this.sound??this.waveform?.peaks)||this.shape.key!==key)this.shape={sound:this.sound??this.waveform?.peaks,key,made:shapedSound(sound,{start,end,shape,beatSec}),same:null};
+  return this.shape.made;
+ }
  async loadFile(file){
   const channel=this.deps.getChannel(this.channelId);if(!file||!channel)return;if(!this.editable()){this.status('Save this pattern in Freestyle before changing its channels.');return;}
   this.status(`Loading ${file.name}…`);try{await this.deps.uploadSample(channel,file);this.status('');}catch(error){this.status(error?.message||'The sample was not loaded.');}
@@ -321,26 +344,28 @@ export class ChannelSettingsView{
  }
  /** Start offset and loop over the wave; their flags can be dragged. */
  paintMarks(){
-  const marks=this.$('.sw-marks'),{from,to}=this.zoom,at=value=>(value-from)/(to-from)*WAVE.width,start=this.value('startOffset'),loop=this.value('loop.enabled')&&!this.value('loop.pingPong'),first=this.value('loop.start'),end=this.value('loop.end'),key=[start,loop,first,end,from,to].join();if(marks.swKey===key)return;marks.swKey=key;
+  const marks=this.$('.sw-marks'),{from,to}=this.zoom,at=value=>(value-from)/(to-from)*WAVE.width,start=this.value('startOffset'),loop=this.value('loop.enabled')&&!this.value('loop.pingPong'),first=this.value('loop.start'),end=this.value('loop.end'),inner=this.shaped()?.loop?.start??0,key=[start,loop,first,end,from,to,inner].join();if(marks.swKey===key)return;marks.swKey=key;
   // Kept as elements, so a dragged flag stays under the pointer.
-  if(!marks.childElementCount)marks.innerHTML='<i class="before"></i><u data-mark="startOffset"><span>Start</span></u><i class="loop"></i><u data-mark="loop.start"><span>Loop</span></u><u data-mark="loop.end"></u>';
-  const [before,startFlag,region,loopFlag,endFlag]=marks.children,place=(node,x,shown,width)=>{node.hidden=!shown;node.style.left=`${x.toFixed(1)}px`;if(width!==undefined)node.style.width=`${Math.max(0,width).toFixed(1)}px`;};
-  place(before,at(0),start>0,at(start)-at(0));place(startFlag,at(start),start>0);place(region,at(first),loop,at(end)-at(first));place(loopFlag,at(first),loop);place(endFlag,at(end),loop);
+  if(!marks.childElementCount)marks.innerHTML='<i class="before"></i><u data-mark="startOffset"><span>Start</span></u><i class="loop"></i><u data-mark="loop.start"><span>Loop</span></u><u data-mark="loop.end"></u><i class="inner"></i><u class="inner"><span>Loop</span></u>';
+  const [before,startFlag,region,loopFlag,endFlag,innerRegion,innerFlag]=marks.children,place=(node,x,shown,width)=>{node.hidden=!shown;node.style.left=`${x.toFixed(1)}px`;if(width!==undefined)node.style.width=`${Math.max(0,width).toFixed(1)}px`;};
+  place(before,at(0),start>0,at(start)-at(0));place(startFlag,at(start),start>0);place(region,at(first),loop,at(end)-at(first));place(loopFlag,at(first),loop);place(endFlag,at(end),loop);place(innerRegion,at(inner),inner>0,at(1)-at(inner));place(innerFlag,at(inner),inner>0);
  }
  paintWave(model=this.model()){
-  const wave=this.$('.sw-wave');if(!wave||!model)return;const range=model.range,peaks=this.waveform?.peaks,note=wave.querySelector('em'),{width,height}=WAVE;
-  note.textContent=this.waveform?.unavailable?'Freestyle could not draw this sample':'';
-  const start=range?range.startSec/range.fullSec:0,length=range?(range.endSec-range.startSec)/range.fullSec:1,key=JSON.stringify([start,length,this.zoom,peaks?.length??0,this.waveFile,range?.fullSec]);if(this.drawn?.wave===wave&&this.drawn.key===key)return;this.drawn={wave,key};
-  const paths=wavePaths(peaks,{from:start+length*this.zoom.from,to:start+length*this.zoom.to,width,height});wave.querySelector('.sw-peak').setAttribute('d',paths?.peak??'');wave.querySelector('.sw-mean').setAttribute('d',paths?.body??'');
+  const wave=this.$('.sw-wave');if(!wave||!model)return;const note=wave.querySelector('em'),{width,height}=WAVE,made=this.shaped(model);
+  note.textContent=this.waveform?.unavailable&&!this.sound?'Freestyle could not draw this sample':'';
+  if(this.drawn?.wave===wave&&this.drawn.made===made&&this.drawn.from===this.zoom.from&&this.drawn.to===this.zoom.to)return;this.drawn={wave,made,...this.zoom};
+  // Two sides that differ lie on top of each other, each half see-through.
+  const sides=made?this.shape.same??=sameSides(made.sides)?made.sides.slice(0,1):made.sides:[],lines=(part,box)=>{const all=outlines(sides,part);return[0,1].map(index=>all[index]?outlinePath(all[index],width,box):'');};
+  const [left,right]=lines(this.zoom,height);wave.querySelector('.sw-peak').setAttribute('d',left);wave.querySelector('.sw-mean').setAttribute('d',right);wave.classList.toggle('two-sides',!!right);
   let grid=`<path d="M0 ${height*.245}H${width}M0 ${height*.75}H${width}"/>`;
-  if(range){const seconds=range.endSec-range.startSec,from=seconds*this.zoom.from,span=seconds*(this.zoom.to-this.zoom.from),step=gridStep(span);for(let at=Math.ceil(from/step+1e-6)*step;at<from+span;at+=step)grid+=`<path d="M${((at-from)/span*width).toFixed(1)} 0V${height}"/>`;}
+  if(made&&model.range){const from=made.seconds*this.zoom.from,span=made.seconds*(this.zoom.to-this.zoom.from),step=gridStep(span);for(let at=Math.ceil(from/step+1e-6)*step;at<from+span;at+=step)grid+=`<path d="M${((at-from)/span*width).toFixed(1)} 0V${height}"/>`;}
   wave.querySelector('.sw-grid').innerHTML=grid;
-  const strip=this.$('.sw-strip'),whole=wavePaths(peaks,{from:start,to:start+length,width,height:16,columns:544});strip.querySelector('path').setAttribute('d',whole?.peak??'');const view=strip.querySelector('i');view.style.left=`${this.zoom.from*100}%`;view.style.width=`${(this.zoom.to-this.zoom.from)*100}%`;strip.classList.toggle('zoomed',this.zoom.to-this.zoom.from<.999);
+  const strip=this.$('.sw-strip'),view=strip.querySelector('i');strip.querySelector('path').setAttribute('d',lines({columns:544},16).join(''));view.style.left=`${this.zoom.from*100}%`;view.style.width=`${(this.zoom.to-this.zoom.from)*100}%`;strip.classList.toggle('zoomed',this.zoom.to-this.zoom.from<.999);
  }
  /** Called after any project repaint. */
  sync(){
   if(!this.isOpen){if(this.dialog)this.teardown();return;}const saved=this.deps.getChannel(this.channelId);if(!saved){this.close();return;}
-  if(saved.audioFileId!==this.waveFile){this.waveFile=saved.audioFileId;this.waveform=null;this.zoom={from:0,to:1};this.load();}
+  if(saved.audioFileId!==this.waveFile){this.waveFile=saved.audioFileId;this.waveform=null;this.sound=null;this.cursor.stop();this.zoom={from:0,to:1};this.load();}
   this.paint();
  }
 }

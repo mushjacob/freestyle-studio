@@ -13,13 +13,14 @@ import {CloudMetronomeController} from './cloud-metronome.js';
 import {CloudRecordingPersistence} from './cloud-recording-persistence.js';
 import {CloudInteractiveSession,releaseSessionOnLeave} from './cloud-interactive-session.js';
 import {CloudPatternHistory} from './cloud-pattern-history.js';
-import {rebaseLocalEdits,editTargetsUnchanged} from './cloud-edit-rebase.js';
+import {rebaseLocalEdits,rebaseQueuedEdits,editTargetsUnchanged} from './cloud-edit-rebase.js';
 import {CloudInstrumentAudition} from './cloud-instrument-audition.js';
 import {assertStudioApiFeature} from './studio-api-features.js';
 import {studioCompatibleRequest} from './studio-api-bridge.js';
 import {StudioApiClient} from './studio-api-client.js';
 import {resyncEngineSession,reloadScopeTrack} from './cloud-engine-reload.js';
 import {clientLog} from './client-diagnostics.js';
+import {MOVED_ON_WAITS_MS} from './moving-revision.js';
 import {CloudLiveControl,liveLaneGainMessage,liveLaneToggleMessage} from './cloud-live-control.js';
 import {hostFetch,freestyleOrigin,freestyleHost} from './freestyle-host-transport.js';
 const clone=v=>JSON.parse(JSON.stringify(v));
@@ -149,7 +150,15 @@ export class CloudEngine{
   }
   return read.promise.then(()=>{try{return confirmed();}catch(error){if(error.code==='transport_state_unconfirmed'){read.record.status='failed';read.record.error={code:error.code,message:error.message};}throw error;}});
  }
- accept(p){this._patternArm?.schedule('project-accepted');this._sampleAudition?.prewarmSoon();this.localBase=null;this.rebaseIds=null;this.patternHistory.observe(p);if(this.selectedPattern&&p.patterns.some(x=>x.id===this.selectedPattern))p.selectedPattern=this.selectedPattern;this.snapshot=clone(p);this.project=p;this.sampleRate=p.cloud?.rawState?.transport?.sample_rate||48000;this.metronome?.syncActual?.();this.onProject(clone(p));}
+ /** An edit that still waits to be sent was made on the project from before this one. It goes onto the new one: compared with it as it
+  * is, it would take back everything that changed meanwhile. (One behind an edit that is being sent stays on that edit.) */
+ carryPending(p){
+  const {pending,snapshot}=this,id=project=>project?.cloud?.projectId||project?.id,base=this.localBase,ids=this.rebaseIds;this.localBase=null;this.rebaseIds=null;
+  if(!pending||!snapshot||id(p)!==id(snapshot))return p;
+  try{const onto=rebaseQueuedEdits(pending,this.sending||base||snapshot,p,ids||{});if(!this.sending)this.pending=onto;return onto===this.pending?clone(onto):onto;}
+  catch{if(!this.sending){this.localBase=base||clone(snapshot);this.rebaseIds=ids;}return p;}
+ }
+ accept(p,shown=p){this._patternArm?.schedule('project-accepted');this._sampleAudition?.prewarmSoon();if(shown===p)shown=this.carryPending(p);else{this.localBase=null;this.rebaseIds=null;}this.patternHistory.observe(p);if(this.selectedPattern&&p.patterns.some(x=>x.id===this.selectedPattern))p.selectedPattern=this.selectedPattern;this.snapshot=clone(p);this.project=p;this.sampleRate=p.cloud?.rawState?.transport?.sample_rate||48000;this.metronome?.syncActual?.();if(shown!==p)shown.selectedPattern=p.selectedPattern;this.onProject(clone(shown));}
  applyPatternSplitReceipt(payload,{projectId=this.projectId,trackId=this.session.trackId,loadVersion=this.loadVersion||0,contextVersion=this.session.contextVersion||0,...scope}={}){
   if(!this.ready||this.loading||this.applying||this.pending||this.projectId!==projectId||this.session.trackId!==trackId||(this.loadVersion||0)!==loadVersion)throw new Error('The cloud project changed or has pending edits; reload its committed pattern receipt.');
   const project=this.session.applyPatternSplitReceipt(payload,{...scope,projectId,trackId,contextVersion});
@@ -165,7 +174,7 @@ export class CloudEngine{
    try{
     if(this.interacting)throw new Error('Finish the current edit before changing cloud projects.');
     // Keep the old project ready until every debounced write has settled.
-    await this.flush();await this.session.queue;
+    await this.held?.idle();await this.flush();await this.session.queue;
     if(version!==this.loadVersion)return null;
     return await load();
    }finally{if(version===this.loadVersion){this.loading=false;this.onEditSettled();try{this.onProjectLoaded?.();}catch{}if(this.ready){this.prewarmMonitor();this.patternArm.attach();this.patternArm.schedule('project-loaded');this.sampleAudition.attach();this.connectInteractive().catch(()=>{});const saved=this.session.rawProject;if(this.session.rawState?.studioApi===true&&saved?.id===this.projectId&&saved?._studioApi?.projectId===this.projectId&&!sessionTransportKnown(this,this.session.positionAt?.()))this.ensureTransportKnown().catch(()=>{});}}}
@@ -246,29 +255,34 @@ export class CloudEngine{
  }
  // The local model stays editable while a batch is in flight: newer edits
  // coalesce into one pending model that is rebased and sent next.
- update(p){if(this.historyPending||this.patternHistory.busy||this.patternHistory.optimisticPending)throw new Error('Wait for the current pattern history request before editing.');if(!this.ready)return;this.sendRealtimeChanges(this.pending||this.sending||this.localBase||this.snapshot,p);this.pending=clone(p);this.editSeq=(this.editSeq||0)+1;clearTimeout(this.timer);this.timer=null;if(!this.interacting&&!this.inFlight)this.scheduleIdleFlush();}
+ update(p,{held=false,waited=false}={}){if(!held&&!waited&&this.held?.take(p))return;if(held&&this.held)p=this.held.own(p);if(this.historyPending||this.patternHistory.busy||this.patternHistory.optimisticPending)throw new Error('Wait for the current pattern history request before editing.');if(!this.ready)return;this.sendRealtimeChanges(this.pending||this.sending||this.localBase||this.snapshot,p);this.pending=clone(p);this.pendingBatch||={};this.held?.sent(this.pending);this.editSeq=(this.editSeq||0)+1;clearTimeout(this.timer);this.timer=null;if(!this.interacting&&!this.inFlight)this.scheduleIdleFlush();}
  /** Resolves true once the edits made so far are saved, false once a save of them was refused (the model is then rolled back). Never forces a flush. */
  whenSaved(seq=this.editSeq||0){if((this.savedSeq||0)>=seq)return Promise.resolve(true);if((this.failedSeq||0)>=seq)return Promise.resolve(false);return new Promise(resolve=>{(this.saveWaiters||=[]).push({seq,resolve});});}
  settleSaveWaiters(){const waiters=this.saveWaiters||[];this.saveWaiters=waiters.filter(waiter=>{const done=(this.savedSeq||0)>=waiter.seq?true:(this.failedSeq||0)>=waiter.seq?false:null;if(done===null)return true;waiter.resolve(done);return false;});}
  // Explicit callers always drain. Background (idle) flushes never split an
  // active pointer gesture: its edits stay pending and are sent as one batch,
  // so one gesture is one history entry.
- flush({idle=false}={}){clearTimeout(this.timer);this.timer=null;const next=()=>this.pending&&!(idle&&this.interacting)?this.flush({idle}):this.settleLocalModel();if(this.inFlight)return this.inFlight.then(next);if(!this.pending||!this.ready||idle&&this.interacting)return Promise.resolve(this.settleLocalModel());const seq=this.editSeq||0;this.inFlight=this.flushBatch().finally(()=>{this.inFlight=null;
+ flush({idle=false}={}){clearTimeout(this.timer);this.timer=null;const next=()=>this.inFlight?this.inFlight.then(next):this.pending&&!(idle&&this.interacting)?this.flush({idle}):this.settleLocalModel();if(this.inFlight)return this.inFlight.then(next);if(!this.pending||!this.ready||idle&&this.interacting)return Promise.resolve(this.settleLocalModel());const seq=this.editSeq||0,batch=this.sendingBatch=this.pendingBatch||{};this.pendingBatch=null;this.inFlight=this.flushBatch().finally(()=>{this.inFlight=null;this.sendingBatch=null;batch.refused=(this.savedSeq||0)<seq;if(this.pending&&!this.interacting&&this.ready)this.scheduleIdleFlush();
   // Whatever ended this batch (including a refusal before any write), its edits are settled for whenSaved().
   if((this.savedSeq||0)<seq)this.failedSeq=Math.max(this.failedSeq||0,seq);this.settleSaveWaiters();});return this.inFlight.then(next);}
  scheduleIdleFlush(){clearTimeout(this.timer);this.timer=setTimeout(()=>{this.timer=null;this.flush({idle:true}).catch(e=>{if(!e?.editRejectionReported)this.onError(e);});},EDIT_COALESCE_MS);}
  get interacting(){return this._interacting;}
  // Ending a gesture always schedules its held edits, even if the gesture's own
  // completion path does not call update().
- set interacting(value){const was=!!this._interacting;this._interacting=value;if(was&&!value&&this.pending&&!this.inFlight&&this.ready)this.scheduleIdleFlush();}
+ set interacting(value){const was=!!this._interacting;this._interacting=value;if(!was&&value)this.gestures=(this.gestures||0)+1;if(was&&!value)this.onInteractionEnd?.();if(was&&!value&&this.pending&&!this.inFlight&&this.ready)this.scheduleIdleFlush();}
  /** Adopt the confirmed project once nothing is queued and no gesture holds the local model. */
  /** Exclusive cloud writes (not the queued edit flush) still block score edits. */
  get editBlocked(){return !!this.applying&&!this.flushing;}
  settleLocalModel(){if(this.localBase&&!this.pending&&!this.inFlight&&!this.interacting&&this.ready&&this.session.project)this.accept(this.session.project);}
- async flushBatch(){const seq=this.editSeq||0,local=this.pending,previousAudioBatch=this.session.lastAudioTimingBatch,previousPlaylistMove=this.session.lastPlaylistMove,requests=[];this.pending=null;let next=local;if(this.localBase){try{next=rebaseLocalEdits(local,this.localBase,this.snapshot,this.rebaseIds||{});}catch(error){/* Nothing was sent; retained history still matches the saved project. */if(this.session.project)this.accept(this.session.project);this.onEditSettled();throw error;}}let historyPlan;try{historyPlan=this.patternHistory.captureEdit(this.snapshot,next);}catch{historyPlan={kind:'unsupported',scope:this.patternHistory.context()};this.patternHistory.invalidate('The complete existing pattern could not be retained for history.');}const capture=e=>requests.push(clone(e.detail));this.session.addEventListener('action',capture);this.applying=true;this.flushing=true;this.sending=local;this.onStatus('Sending edits to Freestyle…');document.body.classList.add('cloud-pending');try{const selectionChanged=next.selectedPattern!==this.snapshot.selectedPattern;let applyBase=this.snapshot;try{await this.session.applyProject(applyBase,next,{deferRefresh:()=>!!this.pending});}catch(conflict){const retry=await this.retryAfterTimelineConflict(conflict,{base:applyBase,next,requests});if(!retry)throw conflict;applyBase=retry.base;next=retry.next;historyPlan=retry.historyPlan;await this.session.applyProject(applyBase,next,{deferRefresh:()=>!!this.pending});}this.patternHistory.record(historyPlan,this.session.project,requests);this.savedSeq=Math.max(this.savedSeq||0,seq);this.settleSaveWaiters();if(selectionChanged)this.selectedPattern=this.session.project.selectedPattern;this.snapshot=clone(this.session.project);if(!this.pending&&!this.interacting)this.accept(this.session.project);else{const ids=this.session.lastApplyIdMap||{};this.localBase=clone(local);this.rebaseIds={patterns:{...this.rebaseIds?.patterns,...ids.patterns},placements:{...this.rebaseIds?.placements,...ids.placements}};}const batch=this.session.lastAudioTimingBatch,moved=this.session.lastPlaylistMove,needsReload=batch!==previousAudioBatch&&batch?.status==='committed'&&batch.projectId===this.projectId&&batch.receipt?.engine_reload_required===true||moved!==previousPlaylistMove&&moved?.status==='confirmed'&&moved.scope?.projectId===this.projectId&&moved.engineReloadRequired===true;this.onStatus(this.session.lastLaneMixPersistence?.status==='live_only'?'Mixer changed live; Freestyle cannot save this legacy lane’s mix settings yet.':needsReload?'Saved in Freestyle; the live engine needs to reload this audio edit.':'Saved in Freestyle');document.body.classList.remove('cloud-error');}catch(e){const queued=!!this.pending;// An edit refused before any write changed nothing: history stays usable.
+ async flushBatch(){const seq=this.editSeq||0,local=this.pending,previousAudioBatch=this.session.lastAudioTimingBatch,previousPlaylistMove=this.session.lastPlaylistMove,requests=[];this.pending=null;let next=local;if(this.localBase){try{next=rebaseQueuedEdits(local,this.localBase,this.snapshot,this.rebaseIds||{});}catch(error){/* Nothing was sent; retained history still matches the saved project. */if(this.session.project)this.accept(this.session.project);this.onEditSettled();throw error;}}let historyPlan;try{historyPlan=this.patternHistory.captureEdit(this.snapshot,next);}catch{historyPlan={kind:'unsupported',scope:this.patternHistory.context()};this.patternHistory.invalidate('The complete existing pattern could not be retained for history.');}const capture=e=>requests.push(clone(e.detail));this.session.addEventListener('action',capture);this.applying=true;this.flushing=true;this.sending=local;this.onStatus('Sending edits to Freestyle…');document.body.classList.add('cloud-pending');try{const selectionChanged=next.selectedPattern!==this.snapshot.selectedPattern;let applyBase=this.snapshot;try{await this.session.applyProject(applyBase,next,{deferRefresh:()=>!!this.pending});}catch(conflict){let refusal=conflict;for(let attempt=0;;attempt++){const retry=await this.retryAfterTimelineConflict(refusal,{base:applyBase,next,requests,wait:MOVED_ON_WAITS_MS[attempt]});if(!retry)throw refusal;applyBase=retry.base;next=retry.next;historyPlan=retry.historyPlan;try{await this.session.applyProject(applyBase,next,{deferRefresh:()=>!!this.pending});break;}catch(again){if(attempt>=MOVED_ON_WAITS_MS.length-1)throw again;refusal=again;}}}this.patternHistory.record(historyPlan,this.session.project,requests);this.savedSeq=Math.max(this.savedSeq||0,seq);this.settleSaveWaiters();if(selectionChanged)this.selectedPattern=this.session.project.selectedPattern;this.snapshot=clone(this.session.project);if(!this.pending&&!this.interacting)this.accept(this.session.project);else{const ids=this.session.lastApplyIdMap||{};this.localBase=clone(local);this.rebaseIds={patterns:{...this.rebaseIds?.patterns,...ids.patterns},placements:{...this.rebaseIds?.placements,...ids.placements}};}const batch=this.session.lastAudioTimingBatch,moved=this.session.lastPlaylistMove,needsReload=batch!==previousAudioBatch&&batch?.status==='committed'&&batch.projectId===this.projectId&&batch.receipt?.engine_reload_required===true||moved!==previousPlaylistMove&&moved?.status==='confirmed'&&moved.scope?.projectId===this.projectId&&moved.engineReloadRequired===true;this.onStatus(this.session.lastLaneMixPersistence?.status==='live_only'?'Mixer changed live; Freestyle cannot save this legacy lane’s mix settings yet.':needsReload?'Saved in Freestyle; the live engine needs to reload this audio edit.':'Saved in Freestyle');document.body.classList.remove('cloud-error');}catch(e){// An edit refused before any write changed nothing: history stays usable.
     // QA round 18: a refused save rolls the optimistic model back to the
     // re-read saved project and is reported once (below).
-    const maybeWritten=requests.length>0||e.operationUncertain===true||e.operationCommitted===true,blockedBefore=this.patternHistory.blocked;this.pending=null;document.body.classList.add('cloud-error');let refreshed=true;await this.session.refresh().catch(()=>{refreshed=false;});if(this.session.project)this.accept(this.session.project);
+    const maybeWritten=requests.length>0||e.operationUncertain===true||e.operationCommitted===true,blockedBefore=this.patternHistory.blocked;document.body.classList.add('cloud-error');let refreshed=true;await this.session.refresh().catch(()=>{refreshed=false;});
+    // Edits made after the refused one stay: they go onto the re-read project and are sent next.
+    let kept=null;if(this.pending&&refreshed&&this.session.project)try{const ids=this.session.lastApplyIdMap||{};kept=rebaseQueuedEdits(this.pending,local,this.session.project,{patterns:{...this.rebaseIds?.patterns,...ids.patterns},placements:{...this.rebaseIds?.placements,...ids.placements}});}catch{kept=null;}
+    const queued=!!this.pending&&!kept,droppedSeq=queued?this.editSeq||0:seq;if(queued&&this.pendingBatch){this.pendingBatch.refused=true;this.pendingBatch=null;}
+    // They are what is on the screen from now on: an edit made while it is drawn builds on them.
+    this.pending=kept;if(this.session.project)this.accept(this.session.project,kept||this.session.project);
     // QA round 19: a 412 is a definite refusal of that write. It never wipes the
     // whole journal: the re-read saved project becomes the baseline (each older
     // step still checks its own target before it is applied).
@@ -278,19 +292,21 @@ export class CloudEngine{
     // acknowledgement, transport failure) may still land, so it blocks older
     // history even when this read shows nothing yet; it is never resent.
     if(maybeWritten)this.patternHistory.invalidate(refreshed?'The last project edit did not confirm. Inspect or reopen the project before using older pattern history.':'The last project edit did not confirm and the project could not be re-read. Reopen it before using older pattern history.',{force:true,code:'edit_unconfirmed'});
-    this.failedSeq=Math.max(this.failedSeq||0,seq);this.settleSaveWaiters();if(e.status===412&&!/reloaded/.test(e.message||''))e.message=`Freestyle changed this project elsewhere; the edit was not applied and the saved project was reloaded. ${e.message||''}`.trim();if(queued)e.message=`${e.message} Later queued edits were not sent; repeat them on the reloaded project.`;
+    this.failedSeq=Math.max(this.failedSeq||0,droppedSeq);this.settleSaveWaiters();if(e.status===412&&!/reloaded/.test(e.message||''))e.message=`Freestyle changed this project elsewhere; the edit was not applied and the saved project was reloaded. ${e.message||''}`.trim();if(queued)e.message=`${e.message} Later queued edits were not sent; repeat them on the reloaded project.`;
     // Reported once here, so a caller that only awaits the flush cannot hide it.
     if(!e.editRejectionReported&&e.name!=='AbortError'){e.editRejectionReported=true;try{(this.onEditRejected||this.onError)?.(e);}catch{}}
     throw e;}finally{this.session.removeEventListener('action',capture);this.applying=false;this.flushing=false;this.sending=null;document.body.classList.remove('cloud-pending');this.onEditSettled();}}
  /** QA round 19: an edit refused with 412 before anything was written (the
-  * timeline moved since this client's tag) is re-sent once on one fresh read,
-  * only when every target it touches is unchanged there; otherwise null and
+  * timeline moved since this client's tag) is re-sent on a fresh read, a little
+  * later each time, only when every target it touches is unchanged there (edits
+  * made meanwhile go onto its result, like any edit behind a save); otherwise null and
   * the refusal names what changed. */
- async retryAfterTimelineConflict(error,{base,next,requests}){
-  if(Number(error?.status)!==412||error?.operationUncertain===true||requests.length>0||this.pending)return null;
+ async retryAfterTimelineConflict(error,{base,next,requests,wait=0}){
+  if(Number(error?.status)!==412||error?.operationUncertain===true||error?.operationCommitted===true||requests.length>0)return null;
+  const {projectId}=this;if(wait)await new Promise(resolve=>setTimeout(resolve,wait));if(this.projectId!==projectId)return null;
   const blockedBefore=this.patternHistory.blocked;
   try{await this.session.refresh();}catch{return null;}
-  const fresh=this.session.project;if(!fresh)return null;
+  const fresh=this.session.project;if(!fresh||requests.length||this.projectId!==projectId)return null;
   // The read is not an edit: a baseline that moved only by it does not block history.
   if(!blockedBefore&&this.patternHistory.blocked)this.patternHistory.adoptAfterRefusal?.(fresh);
   const targets=editTargetsUnchanged(base,next,fresh);
@@ -644,7 +660,8 @@ export class CloudEngine{
    // project open, attaches it to the live session (engine_attached).
    const uploadArgs={project_id:scope.projectId,filename:file.name,base64:encoded,kind:'audio',title:Array.from(file.name).slice(0,120).join(''),...(laneId!==undefined?{track_id:laneId}:{})},placeInUpload=restMode&&desired!==null&&Number.isSafeInteger(desired)&&desired<=86400000;
    try{
-    try{saved=await invoke('upload_audio',placeInUpload?{...uploadArgs,start_ms:desired}:uploadArgs,'uploadAcknowledgement');state.uploadStartRequested=placeInUpload;}
+    // An error of Freestyle's own (HTTP 5xx) is tried again with the same key: an upload that was saved after all is not saved twice.
+    try{for(let attempt=0;;attempt++)try{saved=await invoke('upload_audio',placeInUpload?{...uploadArgs,start_ms:desired}:uploadArgs,'uploadAcknowledgement');break;}catch(error){if(attempt>=3||!(Number(error?.status)>=500))throw error;clientLog('audio-upload-again',{status:error.status,attempt});await new Promise(done=>setTimeout(done,[2000,5000,15000][attempt]));check();}state.uploadStartRequested=placeInUpload;}
     catch(error){
      // A loopback proxy still holding the previous spec refuses start_ms locally
      // (HTTP 400 validation) before anything is sent; upload once without it and

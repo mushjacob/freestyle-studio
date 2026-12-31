@@ -153,6 +153,14 @@ dialog.channel-settings-window .sw-graph circle{fill:#2f6b51;stroke:#4ae794;stro
 dialog.channel-settings-window .sw-graph circle:hover{fill:#4ae794}
 dialog.channel-settings-window .sw-graph.off{opacity:.55}
 
+dialog.channel-settings-window .sw-wave.two-sides .sw-peak{fill:#f2d9d6;opacity:.62}
+dialog.channel-settings-window .sw-wave.two-sides .sw-mean{fill:#dfe9ee;opacity:.62}
+dialog.channel-settings-window .sw-wave > .sw-cursor{position:absolute;left:0;top:0;bottom:0;width:1.5px;background:#e2501c;box-shadow:0 0 3px #e2501c66;pointer-events:none;will-change:transform}
+dialog.channel-settings-window .sw-wave > .sw-cursor::before{content:"";position:absolute;right:1px;top:0;bottom:0;width:9px;background:linear-gradient(90deg,#e2501c00,#e2501c59)}
+dialog.channel-settings-window .sw-wave > .sw-cursor[hidden]{display:none}
+dialog.channel-settings-window .sw-marks i.inner{background:#cdb39a1c}
+dialog.channel-settings-window .sw-marks u.inner{--flag:#cdb39a !important;pointer-events:none}
+dialog.channel-settings-window .sw-marks u.inner::after,dialog.channel-settings-window .sw-marks u.inner span{top:0 !important;bottom:auto !important}
 dialog.channel-settings-window .sw-marks > *{position:absolute;top:0;bottom:0;box-sizing:border-box}
 dialog.channel-settings-window .sw-marks .before{background:#14181b99}
 dialog.channel-settings-window .sw-marks .loop{background:#a01a2d5e}
