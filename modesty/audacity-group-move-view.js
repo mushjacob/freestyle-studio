@@ -1,6 +1,5 @@
 import {sameLength} from './cloud-waveform-recovery.js';
-import {finishedClips} from './finished-clips.js';
-import {asNow} from './history-state.js';
+import {sameStart} from './finished-clips.js';
 import {movingTimeline} from './audacity-edit-queue.js';
 import {isIdempotencyInProgress,definiteCloudRejection,retainInProgress,captureWriteRequest,replayKnownBusyWrite} from './cloud-errors.js';
 import {completeCanonicalPlacements} from './audacity-canonical-placements.js';
@@ -17,16 +16,22 @@ const abort = () => Object.assign(new Error('The cloud project, source or group-
 const ignored = new Set(['updatedAt','updated_at','createdAt','created_at']);
 const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).filter(key => !ignored.has(key)).sort().map(key => [key,stable(value[key])])) : value;
 const key = value => JSON.stringify(stable(value));
-const checkpointKey=value=>key({...value,project:{...value.project,timelineRevision:undefined}});
 /** The same checkpoint, apart from takes that Freestyle has finished meanwhile (they get their source, and with it a source revision). */
-function sameCheckpoint(expected,actual){
- if(checkpointKey(expected)===checkpointKey(actual))return true;const done=finishedClips(expected.project,actual.project),kept=asNow(expected,actual);
- for(const id of done.keys())if(kept.sources?.[id]&&actual.sources?.[id])kept.sources[id]=clone(actual.sources[id]);
- return checkpointKey(kept)===checkpointKey(actual);
-}
 const sorted = rows => rows.slice().sort((a,b) => String(a.id ?? `${a.clipId}:${a.targetKey}`).localeCompare(String(b.id ?? `${b.clipId}:${b.targetKey}`)));
 const canonical = result => unwrapRangeEditResult(result);
 const localBinding = w => key({bpm:w.getProject().bpm,clips:w.getProject().audioClips,patterns:w.getProject().clips,lanes:w.getProject().cloud?.timelineLaneIds,channels:w.getProject().channels});
+/** A move is about the track, start, length and offset of its clips. Freestyle completes a take, and a copy of one, some seconds later (its
+ * source, its exact length) and keeps lengths rounded: up to one millisecond that is the same clip. What else changes in the project does
+ * not concern the move; every clip is checked by Freestyle once more when the move is saved. */
+const sameTiming=(a,b)=>sameStart(a.start_ms,b.start_ms)&&['duration_sec','audio_offset_sec'].every(field=>a[field]==null||b[field]==null||sameLength(a[field],b[field]));
+const clipIn=(state,id)=>state.project.clips.find(clip=>clip.id===id);
+export function sameClips(expected,actual,ids){return ids.every(id=>{const a=clipIn(expected,id),b=clipIn(actual,id);return !!a&&!!b&&a.laneId===b.laneId&&sameTiming(rawTiming(a),rawTiming(b));});}
+/** The steps for the clips as they are saved now: the exact values in place of the rounded ones. */
+export function fitOps(ops,state){
+ return ops.map(op=>{const clip=clipIn(state,op.id),now=clip&&rawTiming(clip);if(!now||!op.expected||!sameTiming({...now,...op.expected},now))return op;
+  const fitted={...op,expected:{...op.expected}};for(const field of Object.keys(fitted.expected))if(now[field]!==undefined)fitted.expected[field]=now[field];
+  for(const field of ['duration_sec','audio_offset_sec'])if(finite(op[field])&&finite(now[field])&&sameLength(op[field],now[field]))fitted[field]=now[field];return fitted;});
+}
 const rawTiming = clip => ({start_ms:clip.startMs,duration_sec:clip.durationSec,audio_offset_sec:clip.audioOffsetSec ?? clip.effects?.timing?.audioOffsetSec});
 const sameNumber = (a,b) => finite(a) && finite(b) && Math.abs(a-b) <= 8*Number.EPSILON*Math.max(1,Math.abs(a),Math.abs(b));
 function sourceSignature(tile) { return {clipId:tile.clipId,revision:tile.revision,sampleRate:tile.sampleRate,channelCount:tile.channelCount,frameCount:tile.frameCount,startMs:tile.startMs,clipOffsetFrames:tile.clipOffsetFrames,clipFrameCount:tile.clipFrameCount,gain:tile.gain}; }
@@ -152,14 +157,14 @@ export class AudacityGroupMoves {
   const actual=new Map(before.project.clips.map(clip=>[clip.id,clip]));
   const expected=captured.native.tracks.flatMap(track=>track.clips.filter(clip=>clip.canonical));
   if(actual.size!==expected.length)throw new Error('Canonical audio membership changed while the group was captured.');
-  for(const clip of expected)if(key(actual.get(clip.id))!==key(clip.canonical))throw new Error('Canonical timing, source, routing or revision changed before the group move.');
-  for(const moving of captured.native.moving)if(key(before.sources[moving.clipId])!==key(captured.sources[moving.clipId]))throw new Error('A group source revision changed before the move.');
+  if(!sameClips({project:{clips:expected.map(clip=>clip.canonical)}},before,expected.map(clip=>clip.id)))throw new Error('A clip was moved or trimmed elsewhere before the group move.');
+  for(const {clipId}of captured.native.moving){const now=before.sources[clipId],then=captured.sources[clipId];if(now?.sampleRate!==then?.sampleRate||now?.channelCount!==then?.channelCount)throw new Error('A group source changed before the move.');}
  }
  verifyResult(before,after,ops) {
-  const expected=clone(before),byId=new Map(expected.project.clips.map(clip=>[clip.id,clip]));
-  for(const op of ops){const clip=byId.get(op.id);if(!clip)throw new Error('The moved clip disappeared from its canonical checkpoint.');for(const [field,value]of Object.entries(op.expected??{}))if(!Object.is(rawTiming(clip)[field],value))throw new Error('The retained batch precondition differs from its canonical checkpoint.');clip.startMs=op.start_ms;if(expected.sources[op.id])expected.sources[op.id].startMs=op.start_ms;}
-  if(!sameCheckpoint(expected,after))throw new Error('The atomic group readback changed timing, source, routing, revisions, automation or other canonical data. The requested numeric precision is not verified.');
+  const expected=clone(before);for(const op of ops){const clip=clipIn(expected,op.id);if(!clip)throw new Error('The moved clip disappeared from its canonical checkpoint.');clip.startMs=op.start_ms;}
+  if(!sameClips(expected,after,ops.map(op=>op.id)))throw new Error('The moved clips are not where they were put.');
  }
+
  /** Undo, Redo and Verify run inside the turn that called them. */
  async lock(action) { this.available();return takeTurn(this.w,'Move audio group',action,{within:true}); }
  async flush(context) { await this.w.envelopeView?.controller.saveQueue;await this.w.engine.flush();this.assertContext(context); }
@@ -174,7 +179,7 @@ export class AudacityGroupMoves {
    this.assertContext(entry.context);await this.w.engine.refresh();this.assertContext(entry.context);await this.w.envelopeView?.reload();
    const after=await this.checkpoint(entry.context,entry.clipIds);entry.readback=clone(after);this.verifyResult(before,after,attempt.request.operations);
    if(attempt.receipt.payload.engine_reload_required===true)throw new Error('The persisted group move needs a live engine reload before its source placements are verified.');
-   entry.checkpoint=after;entry.checkpointKey=checkpointKey(after);entry.status=entry.applied==='undone'?'undone':'applied';entry.error=null;
+   entry.checkpoint=after;entry.status=entry.applied==='undone'?'undone':'applied';entry.error=null;
    return true;
   }catch(error){entry.status='applied-unverified';entry.error=error.message;return false;}
  }
@@ -188,7 +193,7 @@ export class AudacityGroupMoves {
    this.stack(this.receipts,id).push(entry);this.pending.set(id,entry);
    try{
     const before=await this.checkpoint(captured.context,entry.clipIds);entry.before=clone(before);this.assertContext(captured.context);if(localBinding(this.w)!==captured.binding)throw abort();this.verifyCapture(captured,before);
-    const attempt=await this.dispatch(entry,entry.forwardOps,'move');entry.applied='move';this.stack(this.past,id).push(entry);this.clearFuture(id);
+    const attempt=await this.dispatch(entry,fitOps(entry.forwardOps,before),'move');entry.applied='move';this.stack(this.past,id).push(entry);this.clearFuture(id);
     const verified=await this.verifyAfter(entry,attempt,before);
     if(verified&&idOf(this.w)===id)settleSelection(this.w,entry.afterSelection);
     this.w.engine.onStatus?.(verified?'Audio group moved in Freestyle (1 ms placement grid).':'Audio group saved; exact canonical history is unverified: '+entry.error);
@@ -203,8 +208,8 @@ export class AudacityGroupMoves {
   const id=idOf(this.w),from=this.stack(direction==='undo'?this.past:this.future,id),to=this.stack(direction==='undo'?this.future:this.past,id),entry=from.at(-1);if(!entry)return false;
   if(!this.can(direction))throw new Error('This group move has no verified matching canonical history checkpoint.');
   return this.lock(async()=>{
-   await this.flush(entry.context);const before=await this.checkpoint(entry.context,entry.clipIds);if(checkpointKey(before)!==entry.checkpointKey&&!sameCheckpoint(entry.checkpoint,before))throw new Error('Other cloud edits changed the group checkpoint. Its inverse will not be mixed with separate history.');
-   entry.verifyBefore=clone(before);const operations=direction==='undo'?entry.inverseOps:entry.forwardOps,attempt=await this.dispatch(entry,operations,direction);entry.applied=direction==='undo'?'undone':'move';from.pop();to.push(entry);
+   await this.flush(entry.context);const before=await this.checkpoint(entry.context,entry.clipIds);if(!sameClips(entry.checkpoint,before,entry.clipIds))throw new Error('Other cloud edits changed the group checkpoint. Its inverse will not be mixed with separate history.');
+   entry.verifyBefore=clone(before);const operations=fitOps(direction==='undo'?entry.inverseOps:entry.forwardOps,before),attempt=await this.dispatch(entry,operations,direction);entry.applied=direction==='undo'?'undone':'move';from.pop();to.push(entry);
    const verified=await this.verifyAfter(entry,attempt,before);
    if(verified)settleSelection(this.w,direction==='undo'?entry.beforeSelection:entry.afterSelection);
    this.w.engine.onStatus?.(verified?`Audio group ${direction==='undo'?'undone':'redone'} in Freestyle.`:'Group history saved but its canonical result remains unverified: '+entry.error);return true;

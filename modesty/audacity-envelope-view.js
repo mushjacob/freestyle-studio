@@ -107,7 +107,8 @@ export class AudacityEnvelopeView {
   }
   this.hydrateVisible();
  }
- async load(clip,options={}){try{await this.controller.load(clip,options);this.paint(clip);}catch(error){if(error.name!=='AbortError')this.workspace.onError(error);}}
+ /** A copy that is still being saved has no curve to read yet. */
+ async load(clip,options={}){if(String(clip?.cloudId||clip?.id||'').startsWith('pending-'))return;try{await this.controller.load(clip,options);this.paint(clip);}catch(error){if(error.name!=='AbortError')this.workspace.onError(error);}}
  async reload(){await this.controller.saveQueue;if(this.metadataScope())this.controller.scope();if(this.active&&!this.controller.gesture)this.cancel();this.controller.invalidate();this.readQueue.clear();this.readFallbacks.clear();this.sync();const selected=this.clips().find(clip=>clip.id===this.workspace.selectedClip);if(selected&&this.workspace.tool==='envelope')await this.load(selected);}
  handleFocusKey(node){return node?.matches?.('[data-envelope-point]')?{index:node.dataset.envelopePoint,channel:node.closest('[data-envelope-channel]')?.dataset.envelopeChannel??'0',side:node.dataset.envelopeSide,contour:node.dataset.envelopeContour}:null;}
  focusHandle(graph,key){
