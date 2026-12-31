@@ -41,5 +41,5 @@ test('Stop after picking a pattern leaves silence and hands Play back to the arr
  assert.deepEqual(t.played,['pattern:1']);assert.equal(t.state().panelPattern,false);assert.equal(t.state().mode,'song');
 });
 test('a finished MIDI take waits for another save instead of being refused',()=>{
- const finish=cut('async function finishMidiRecording(','async function toggleRecord('),loop=finish.slice(finish.indexOf('for(let wait='),finish.indexOf('createPatternRegionAt('));assert.match(loop,/regionCreatePending/);assert.match(loop,/externalPending/);
+ const finish=cut('async function saveMidiTake(','async function toggleRecord('),loop=finish.slice(finish.indexOf('for(let wait='),finish.indexOf('createPatternRegionAt('));assert.match(loop,/regionCreatePending/);assert.match(loop,/externalPending/);
 });

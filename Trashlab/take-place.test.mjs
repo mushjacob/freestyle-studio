@@ -12,8 +12,8 @@ function recorder({onWait}={}){
  const run=new Function('engine','project','take','made','failed',`let midiTake=take,regionCreatePending=false,pianoClipId,selectedClip;const instrumentPanel=null,musicalTypingAudition={},recordingRegion={saving(){}},playlistSelection={select(){}};
   const paintRecordingButton=()=>{},takeBeat=()=>4,workspaceBusy=()=>false,pianoLaneInstrument=()=>take.channel,takeToRegionNotes=notes=>notes,regionStartAt=beat=>beat,uid=()=>'u',takeLengthBeats=()=>4,selectPattern=()=>{},paintPlaylistSelection=()=>{},clientLog=()=>{},toast=()=>{},endRecordingRegion=()=>{},fail=error=>failed.push(error.message);
   const createPatternRegionAt=async(row,beat,kind,options)=>{made.push([row,options.channel.id,options.notes.length]);return{patternId:'x',clipId:'y'};};
-  ${cut('async function finishMidiRecording(','async function toggleRecord(')}
-  return finishMidiRecording({stopTransport:false});`);
+  ${cut('async function saveMidiTake(','async function toggleRecord(')}
+  return saveMidiTake({stopTransport:false});`);
  const done=run(engine,project,take,made,failed);setTimeout(()=>{onWait?.({engine,project});engine.interacting=false;},20);return{done,made,failed};
 }
 test('a take waits for another save and is then stored on its track',async()=>{const t=recorder();assert.equal(await t.done,true);assert.deepEqual(t.made,[[1,'keys',1]]);assert.deepEqual(t.failed,[]);});

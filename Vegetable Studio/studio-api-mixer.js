@@ -173,13 +173,15 @@ export class StudioApiMixer{
  recoveryNeeded(scope){return this.records.some(entry=>same(entry.scope,scope)&&!entry.inspected&&entry.route!=='saved_lane'&&['uncertain','saved_unconfirmed','saved_read_failed','conflict'].includes(entry.status));}
  /** `expected` (history inverse guard): write only if the fresh saved value still
   * equals it; otherwise refuse before dispatch with studio_mixer_history_conflict. */
- /** `setAt`: when the person set the value; it can have waited for its turn since. */
- setControl(target,control,value,{expected,setAt=Date.now()}={}){
+ /** `setAt`: when the person set the value; it can have waited for its turn since. `from`: the value it was set on. After a long wait it
+  * is only saved onto that one: what somebody else has set since is newer. */
+ setControl(target,control,value,{expected,setAt=Date.now(),from}={}){
   let scope,definition,intent;try{definition=targetControl(target,control,value);scope=this.capture();intent={scope,target:definition.target,control,value,...expected!==undefined?{expected}:{}};if(this.operation){if(this.operation.kind==='write'&&same(this.operation.intent,intent))return this.operation.promise;throw error('Wait for the current Studio API mixer request.','studio_mixer_busy');}if(this.engine.applying||this.engine.interacting)throw error('Finish the current edit before changing the mixer.','studio_mixer_busy');if(this.recoveryNeeded(scope))throw error('Inspect the previous mixer result before another edit. It will not be replayed.','studio_mixer_recovery_required');if(!this.savedRoute(definition,value,this.mixGuarded(scope))&&this.records.some(entry=>same(entry.intent,intent)&&entry.attempted&&!entry.savedConfirmed&&entry.status!=='not_sent'&&entry.status!=='rejected'&&entry.status!=='conflict'&&entry.status!=='confirmed_live'))throw error('This mixer apply already has an unresolved receipt. It will not be repeated.','studio_mixer_recovery_required');}catch(failure){return Promise.reject(failure);}
   const generation=this.generation,entry={sequence:++this.sequence,scope:clone(scope),intent:clone(intent),target:clone(definition.target),control,requested:value,status:'preparing',attempted:false,liveApplyAcknowledged:false,savedConfirmed:false,audioVerified:false,before:null,after:null,request:null,receipt:null,error:null,detached:false},operation={kind:'write',startedAt:setAt,intent,scope,phase:'preparing',promise:null};this.replaced([{target:definition.target,control}]);this.operation=operation;this.records.push(entry);
   operation.promise=(async()=>{try{
    await this.engine.flush?.();this.assert(scope,generation);
-   const guarded=this.mixGuarded(scope),fast=guarded&&expected===undefined,changes=[{target:definition.target,control,value}];let expectedRevision;
+   const waited=expected===undefined&&from!==undefined&&from!==null&&Date.now()-setAt>HAND_VALUE_MS;
+   const guarded=this.mixGuarded(scope),fast=guarded&&expected===undefined&&!waited,changes=[{target:definition.target,control,value}];let expectedRevision;
    if(definition.live){await this.liveOnlyWrite(entry,definition,scope,generation,operation,{guarded,expected,changes});await this.applied(entry,scope,generation);return;}
    if(fast){
     // FL / Studio Pro feel: no pre-read. The held revision is kept current by
@@ -197,6 +199,7 @@ export class StudioApiMixer{
     // else moved this control.
     [entry.before,expectedRevision]=await Promise.all([this.readSaved(definition,scope,generation),guarded?this.mixRevision.guard(changes,{projectId:scope.projectId}):null]);this.assert(scope,generation);
    }
+   if(waited&&entry.before.savedValue!==undefined&&!matchesValue(entry.before.savedValue,from)&&!matchesValue(entry.before.savedValue,value))throw this.mixConflict(Object.assign(error(MIX_CONFLICT_NOTICE,'studio_mixer_history_conflict'),{dispatched:false}));
    if(expected!==undefined&&!matchesValue(entry.before.savedValue,expected))throw Object.assign(error('This mixer control changed after that edit. Undo will not overwrite the newer value.','studio_mixer_history_conflict'),{dispatched:false,explicitRejection:true,savedValue:entry.before.savedValue,expected});
    if(expectedRevision!=null)entry.expectedMixRevision=expectedRevision;
    if(this.savedRoute(definition,value,expectedRevision!=null)){await this.saveLaneDirect(entry,definition,scope,generation,operation);void this.tellEngine(definition,scope,value).then(told=>{entry.engineTold=told;});await this.applied(entry,scope,generation);return;}
@@ -297,21 +300,29 @@ export class StudioApiMixer{
  /** A save without the engine's mix revision (the first seconds of a project) does not reach a running engine: it goes on with what it
   * heard last, a value from the middle of a drag, or with what was saved when it began to load, and reports that as the newest. So it is
   * told the saved value too, and again while it is still loading the track; until then `untold` has the value to show. An engine that
-  * does not run starts from what is saved: then this ends by itself. */
+  * does not run starts from what is saved: then this ends by itself.
+  * Before each repeat the saved value is read. When somebody else has set another one meanwhile, theirs counts: nothing is sent any more,
+  * and an engine that took this one after theirs is told theirs. */
  tellEngine(definition,scope,value,{waits=TELL_ENGINE_WAITS_MS,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
   const key=tellKey(definition.target,definition.control),generation=this.generation,note={value},newest=()=>this.telling.get(key)===note&&this.current(scope,generation);this.telling.set(key,note);
-  const send=async()=>{
+  const saved=async()=>(await this.readSaved(definition,scope,generation)).savedValue,stillSaved=async()=>matchesValue(await saved(),value);
+  const send=async tries=>{
    // As soon as the engine reports its mix, one guarded save sets the track in the engine and in the project (saveLaneGuarded).
    if(!this.mixGuarded(scope)&&this.mixRevision?.supported!==false)this.mixRevision?.start?.(scope.projectId);// it may be resting after an engine that was not there yet
+   // The revision first, then the saved value: a change made after this read moves the mix on, and the save is refused.
    const revision=this.mixGuarded(scope)&&this.laneMixRoute(definition,value)?this.mixRevision.revision:null;let request;
+   if((tries||revision!==null)&&!await stillSaved())return'theirs';
    if(revision!==null)request={operationId:'updateLane',path:{project_id:scope.projectId,lane_id:definition.target.id},body:{[laneFields[definition.control]]:value},idempotencyKey:this.key(),ifMatch:mixEtag(revision)};
    else{request=this.request(definition,scope,value,{etag:null});delete request.body.persist;if(definition.control==='gain')request.body.persist=false;}
    const changes=[{target:definition.target,control:definition.control,value}],expected=revision??this.mixRevision?.revision??null;this.mixRevision?.noteOwn?.(definition.target,definition.control,value);
    try{const result=await this.send(request);this.mixRevision?.noteWrite?.(result,changes,{expected});}
    catch(error){if(isMixRevisionConflict(error))await this.mixRevision?.resolveConflict?.(error).catch(()=>{});throw error;}
+   // Without a revision nothing refuses a value that has become old on the way: the engine then gets what is saved.
+   if(revision===null){const now=await saved().catch(()=>value);if(now!==undefined&&!matchesValue(now,value)&&newest()){value=note.value=now;throw Object.assign(new Error('Another value was saved meanwhile.'),{status:412});}}
+   return'told';
   };
   return(async()=>{
-   try{for(let tries=0;newest();tries++)try{await send();return true;}catch(error){if(tries>=waits.length||!stillLoading(error))return false;await pause(waits[tries]);}return false;}
+   try{for(let tries=0;newest();tries++)try{return await send(tries)==='told';}catch(error){if(tries>=waits.length||!stillLoading(error))return false;await pause(waits[tries]);}return false;}
    finally{if(this.telling.get(key)===note){this.telling.delete(key);this.notify();}}
   })();
  }
@@ -327,7 +338,7 @@ export class StudioApiMixer{
    this.assert(scope,generation);entry.status='pending';operation.phase='saving';this.notify();entry.attempted=true;
    try{result=await this.send(entry.request);break;}
    // The project moved on (a new one does so several times in its first seconds): nothing was written, so the value goes onto a fresh read.
-   catch(failure){tag=await this.movedOnTag(failure,attempt,definition,scope,generation,operation);}
+   catch(failure){tag=await this.movedOnTag(failure,attempt,definition,scope,generation,operation,{before:entry.before?.savedValue});}
   }
   entry.receipt=clone(result.data);const data=resultData(result,scope.projectId);entry.savedAcknowledged=true;this.assert(scope,generation);
   // The PATCH reply carries the saved lane; confirm from it, else read back once.
@@ -350,10 +361,14 @@ export class StudioApiMixer{
  }
  /** The tag for sending a saved value once more, a little later each time; throws the refusal when that is not allowed: somebody else
   * changed the value a step of Undo or Redo is for, or it was tried often enough. */
- async movedOnTag(failure,attempt,definition,scope,generation,operation,{stale=movedOn(failure)}={}){
+ async movedOnTag(failure,attempt,definition,scope,generation,operation,{stale=movedOn(failure),before}={}){
   if(!stale||attempt>=MOVED_ON_WAITS_MS.length||!this.current(scope,generation))throw failure;
   if(MOVED_ON_WAITS_MS[attempt])await new Promise(resolve=>setTimeout(resolve,MOVED_ON_WAITS_MS[attempt]));this.assert(scope,generation);
-  const read=await this.readSaved(definition,scope,generation),{intent}=operation||{};if(intent&&own(intent,'expected')&&!matchesValue(read.savedValue,intent.expected))throw failure;return read.etag;
+  const read=await this.readSaved(definition,scope,generation),{intent}=operation||{};if(intent&&own(intent,'expected')&&!matchesValue(read.savedValue,intent.expected))throw failure;
+  // On its way for long (an outage): only onto the value it was set on. What somebody else has set since is the newer one.
+  const old=Date.now()-(operation?.startedAt??Date.now())>HAND_VALUE_MS,known=before!==undefined&&before!==null;
+  if(old&&!matchesValue(read.savedValue,operation.intent?.value??NaN)&&!(known&&matchesValue(read.savedValue,before)))throw this.mixConflict(failure);
+  return read.etag;
  }
  async patchSavedLane(entry,definition,scope,generation,operation){
   const field={gain:'volume',pan:'pan',mute:'muted',solo:'soloed'}[entry.control];let tag=entry.before?.etag??null;
@@ -367,7 +382,7 @@ export class StudioApiMixer{
    catch(failure){
     const status=failure?.status??failure?.statusCode;
     // Sent again even when the project already shows the value: that can be the live message, which is not saved for good.
-    if((attempt===0?[409,412].includes(status):movedOn(failure))&&this.current(scope,generation)){entry.heldStale=true;stage.status='conflict';tag=await this.movedOnTag(failure,attempt,definition,scope,generation,operation,{stale:attempt===0});continue;}
+    if((attempt===0?[409,412].includes(status):movedOn(failure))&&this.current(scope,generation)){entry.heldStale=true;stage.status='conflict';tag=await this.movedOnTag(failure,attempt,definition,scope,generation,operation,{stale:attempt===0,before:entry.before?.savedValue});continue;}
     stage.error=failure.message;stage.status=explicitRejection(failure)?isConflict(failure)?'conflict':'rejected':'uncertain';throw failure;
    }
    stage.receipt=clone(result.data);const data=resultData(result,scope.projectId);stage.acknowledged=true;entry.savedAcknowledged=true;this.noteSavedTag(scope,result.etag,record(data.lane)&&data.lane.id===entry.target.id?data.lane:null);this.assert(scope,generation);

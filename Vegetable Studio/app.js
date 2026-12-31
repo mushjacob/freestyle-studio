@@ -3,7 +3,7 @@ import {HeldEdits,editKind} from './held-edits.js';import {unlinkedInstruments} 
 import {drawIncomingAudio,MAX_AUDIO_BYTES} from './incoming-audio.js';
 import {createMixerGestures} from './mixer-gestures.js';
 import {isConfirmation} from './quiet-messages.js';
-import {askBeforeLeaving} from './leave-guard.js';
+import {askBeforeLeaving,createSaving} from './leave-guard.js';
 import {createSlowTakes,undoneTakeNotice} from './slow-takes.js';
 import {writesRepeating} from './repeat-writes.js';
 import {rebaseQueuedEdits} from './cloud-edit-rebase.js';
@@ -250,7 +250,9 @@ automationStore.addEventListener('change',()=>paintAutomationClips());
 // A saved (or deleted) plug-in parameter envelope changes what that plug-in shows: an open GUI window redraws from a fresh frame.
 automationStore.addEventListener('change',event=>{const detail=event.detail||{},target=detail.saved?.target??(detail.deleted?automationStore.confirmed?.get?.(detail.key)?.target:null);if((detail.saved||detail.deleted)&&target?.kind==='plugin_parameter'&&target.pluginInstanceId)refreshPluginWindows({projectId:engine.projectId,instanceId:target.pluginInstanceId});});
 const libraryDragDiagnostics=new LibraryDragDiagnostics({document});
-askBeforeLeaving(()=>engine.held?.any||engine.pending||engine.sending||mixerQueue?.busy||effectEdits?.busy||rackEditsQueued.length||slowTakes.any||writesRepeating());
+// Also a take that is being recorded or saved, and files that are being added or wait for that.
+const saving=createSaving();
+askBeforeLeaving(()=>saving.any||engine.recorder?.recording||noteRec||fileDrop?.busy||audioImportBusy||engine.held?.any||engine.pending||engine.sending||mixerQueue?.busy||effectEdits?.busy||rackEditsQueued.length||slowTakes.any||writesRepeating());
 window.addEventListener('beforeunload',()=>libraryDragDiagnostics.destroy(),{once:true});
 const monitorVolumeControl=mountMonitorVolumeControl($('#monitor-volume'),{monitor:engine.monitor,onStatus:message=>{$('#hint').textContent=message;}});
 let sampleEditor=null,timingMap=null,timingDialog=null,regionEffects=null,tempoLane=null,timingGridFetch=null;
@@ -2548,7 +2550,7 @@ const mixerSendRoutes=createSendRoutes({getRows:()=>currentMixerModel().rows,get
 function paintMixerSends(){try{mixerSendRoutes.paint();}catch{}}
 
 restMixer.mixRevision=mixRevision;engine.session.mixRevision=mixRevision;
-mixerQueue=new MixerControlQueue({onIdle:()=>{if(mixerQueue.holding)scheduleMixerRefresh();},persist:async(target,control,value,scope,setAt)=>{if(target?.kind==='flInsert')return saveFlInsert(target,control,value);/* a live sweep still in flight settles first, so the saved value is the last one the engine hears */const sweeping=liveMixSweep.finish(liveMixSweepKey(target,control));if(sweeping)await sweeping;await mixerTurn();const started=performance.now();try{const result=await restMixer.setControl(target,control,value,{setAt});clientLog('mixer-save',{control,laneId:target.id,value,status:result.receipt?.status,route:result.receipt?.route??null,savedConfirmed:result.savedConfirmed,ms:Math.round(performance.now()-started)});return result;}catch(error){clientLog('mixer-save',{control,laneId:target.id,value,status:error?.studioMixerReceipt?.status??null,code:error?.code??null,error:String(error?.message||error).slice(0,160),ms:Math.round(performance.now()-started)});throw error;}},isCurrent:scope=>JSON.stringify(scope)===JSON.stringify(mixerScope()),onChange:mixerValuesChanged,onError:(error,{target,control})=>{if(isMixRevisionConflict(error)){noteMixConflict(error);return;}const row=currentMixerModel().rows.find(item=>item.kind===target.kind&&item.id===target.id);if(row&&['rejected','not_sent','conflict'].includes(error?.studioMixerReceipt?.status??'not_sent')&&row.values?.[control]?.known)sendLiveMixerFinal(row,control,row.values[control].value);if(error?.code!=='studio_mixer_scope_changed')toast(error.message);}});
+mixerQueue=new MixerControlQueue({onIdle:()=>{if(mixerQueue.holding)scheduleMixerRefresh();},persist:async(target,control,value,scope,setAt,from)=>{if(target?.kind==='flInsert')return saveFlInsert(target,control,value);/* a live sweep still in flight settles first, so the saved value is the last one the engine hears */const sweeping=liveMixSweep.finish(liveMixSweepKey(target,control));if(sweeping)await sweeping;await mixerTurn();const started=performance.now();try{const result=await restMixer.setControl(target,control,value,{setAt,from});clientLog('mixer-save',{control,laneId:target.id,value,status:result.receipt?.status,route:result.receipt?.route??null,savedConfirmed:result.savedConfirmed,ms:Math.round(performance.now()-started)});return result;}catch(error){clientLog('mixer-save',{control,laneId:target.id,value,status:error?.studioMixerReceipt?.status??null,code:error?.code??null,error:String(error?.message||error).slice(0,160),ms:Math.round(performance.now()-started)});throw error;}},isCurrent:scope=>JSON.stringify(scope)===JSON.stringify(mixerScope()),onChange:mixerValuesChanged,onError:(error,{target,control})=>{if(isMixRevisionConflict(error)){noteMixConflict(error);return;}const row=currentMixerModel().rows.find(item=>item.kind===target.kind&&item.id===target.id);if(row&&['rejected','not_sent','conflict'].includes(error?.studioMixerReceipt?.status??'not_sent')&&row.values?.[control]?.known)sendLiveMixerFinal(row,control,row.values[control].value);if(error?.code!=='studio_mixer_scope_changed')toast(error.message);}});
 mixerState=new CloudMixerState({engine,onChange:mixerChanged});
 // Bind a read to the canonical snapshot present at request start. A newer
 // acceptance cannot inherit authorization from an older reply still in flight.
@@ -4729,7 +4731,7 @@ async function toggleRecord({transportStop=false,punchStop=null,go=false,ask=fal
    if(filter.automation&&startAutomationRecording()&&!filter.audio&&!wantNotes){toast('Recording automation: move knobs and faders during playback.'+(engine.positionAt?.().playing?'':' Press Play to start the take.'));if(go&&!engine.positionAt?.().playing)await togglePlay();}}
   else{const punching=activePunch;if(punching){clearInterval(punching.timer);activePunch=null;}taken=takeNoteRecording();finishAutomationRecording().catch(fail);liveRecordingClip.freeze();
    // The Undo step opens before the take is stopped: its new clip and track are this step, not a change from outside.
-   history=takeHistory;takeHistory=null;const opened=history?.beginNow()??false,shown=liveRecordingClip.take,stopping=engine.stopRecording(punchStop||{}),ready=opened?null:history?.begin();paintRecordingButton();
+   history=takeHistory;takeHistory=null;const opened=history?.beginNow()??false,shown=liveRecordingClip.take,stopping=saving.during(engine.stopRecording(punchStop||{})),ready=opened?null:history?.begin();paintRecordingButton();
    if(history)slow=slowTakes.watch(history,()=>{if(liveRecordingClip.take===shown)liveRecordingClip.remove();});
    // The saved clip takes over the live one's place and waveform in the same frame. A next take may be running by now.
    const swap=clipId=>{if(liveRecordingClip.take===shown){liveRecordingClip.handOver(clipId);renderPlaylist();}};

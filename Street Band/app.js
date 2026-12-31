@@ -3,7 +3,7 @@ import {HeldEdits,editKind} from './held-edits.js';import {unlinkedInstruments} 
 import {drawIncomingAudio,MAX_AUDIO_BYTES} from './incoming-audio.js';
 import {createMixerGestures} from './mixer-gestures.js';
 import {isConfirmation} from './quiet-messages.js';
-import {askBeforeLeaving} from './leave-guard.js';
+import {askBeforeLeaving,createSaving} from './leave-guard.js';
 import {createSlowTakes,undoneTakeNotice} from './slow-takes.js';
 import {writesRepeating} from './repeat-writes.js';
 import {rebaseQueuedEdits} from './cloud-edit-rebase.js';
@@ -196,7 +196,9 @@ automationStore.addEventListener('change',()=>paintAutomationClips());
 // A saved (or deleted) plug-in parameter envelope changes what that plug-in shows: an open GUI window redraws from a fresh frame.
 automationStore.addEventListener('change',event=>{const detail=event.detail||{},target=detail.saved?.target??(detail.deleted?automationStore.confirmed?.get?.(detail.key)?.target:null);if((detail.saved||detail.deleted)&&target?.kind==='plugin_parameter'&&target.pluginInstanceId)refreshPluginWindows({projectId:engine.projectId,instanceId:target.pluginInstanceId});});
 const libraryDragDiagnostics=new LibraryDragDiagnostics({document});
-askBeforeLeaving(()=>engine.held?.any||engine.pending||engine.sending||mixerQueue?.busy||effectEdits?.busy||rackEditsQueued.length||slowTakes.any||writesRepeating());
+// Also a take that is being recorded or saved, and files that are being added or wait for that.
+const saving=createSaving();
+askBeforeLeaving(()=>saving.any||engine.recorder?.recording||midiTake||fileDrop?.busy||audioImportBusy||engine.held?.any||engine.pending||engine.sending||mixerQueue?.busy||effectEdits?.busy||rackEditsQueued.length||slowTakes.any||writesRepeating());
 window.addEventListener('beforeunload',()=>libraryDragDiagnostics.destroy(),{once:true});
 const monitorVolumeControl=mountMonitorVolumeControl($('#monitor-volume'),{monitor:engine.monitor,onStatus:message=>{$('#hint').textContent=message;}});
 let sampleEditor=null,timingMap=null,timingDialog=null,regionEffects=null;
@@ -1873,7 +1875,7 @@ restMixer.mixRevision=mixRevision;engine.session.mixRevision=mixRevision;
 laneSends=new LaneSendsController({client:()=>restMixer?.isRestMode===true&&engine.ready&&!engine.loading&&laneSendsSupported()?restMixer.client:null,projectId:()=>engine.projectId||null,trackId:()=>engine.session.trackId??null,mixRevision:()=>mixRevision,history:()=>engine.patternHistory,
  buses:()=>currentMixerModel().rows.filter(row=>row.kind==='bus'&&row.id!=='master').map(row=>({id:row.id,name:row.name})),lanes:()=>currentMixerModel().rows.filter(row=>row.kind==='lane').map(row=>({id:row.id,name:row.name,saved:row.rawPersisted?.sends})),
  busy:()=>!directLevelEditable()||engine.interacting||!!mixerQueue?.busy||mixerRequestBusy(),onChange:()=>{try{renderEffects();}catch(error){clientLog('lane-sends-render-error',{message:String(error?.message||error).slice(0,160)});}},onBusesChanged:async()=>{await engine.refresh();renderMixer();},log:clientLog});
-mixerQueue=new MixerControlQueue({onIdle:()=>{if(mixerQueue.holding)scheduleMixerRefresh();},persist:async(target,control,value,scope,setAt)=>{/* a live sweep still in flight settles first, so the saved value is the last one the engine hears */const sweeping=liveMixSweep.finish(liveMixSweepKey(target,control));if(sweeping)await sweeping;await mixerTurn();const started=performance.now();try{const result=await restMixer.setControl(target,control,value,{setAt});clientLog('mixer-save',{control,laneId:target.id,value,status:result.receipt?.status,route:result.receipt?.route??null,savedConfirmed:result.savedConfirmed,ms:Math.round(performance.now()-started)});return result;}catch(error){clientLog('mixer-save',{control,laneId:target.id,value,status:error?.studioMixerReceipt?.status??null,code:error?.code??null,error:String(error?.message||error).slice(0,160),ms:Math.round(performance.now()-started)});throw error;}},isCurrent:scope=>JSON.stringify(scope)===JSON.stringify(mixerScope()),onChange:mixerValuesChanged,onError:(error,{target,control})=>{if(isMixRevisionConflict(error)){noteMixConflict(error);return;}const row=currentMixerModel().rows.find(item=>item.kind===target.kind&&item.id===target.id);if(row&&['rejected','not_sent','conflict'].includes(error?.studioMixerReceipt?.status??'not_sent')&&row.values?.[control]?.known)sendLiveMixerFinal(row,control,row.values[control].value);if(error?.code!=='studio_mixer_scope_changed')toast(error.message);}});
+mixerQueue=new MixerControlQueue({onIdle:()=>{if(mixerQueue.holding)scheduleMixerRefresh();},persist:async(target,control,value,scope,setAt,from)=>{/* a live sweep still in flight settles first, so the saved value is the last one the engine hears */const sweeping=liveMixSweep.finish(liveMixSweepKey(target,control));if(sweeping)await sweeping;await mixerTurn();const started=performance.now();try{const result=await restMixer.setControl(target,control,value,{setAt,from});clientLog('mixer-save',{control,laneId:target.id,value,status:result.receipt?.status,route:result.receipt?.route??null,savedConfirmed:result.savedConfirmed,ms:Math.round(performance.now()-started)});return result;}catch(error){clientLog('mixer-save',{control,laneId:target.id,value,status:error?.studioMixerReceipt?.status??null,code:error?.code??null,error:String(error?.message||error).slice(0,160),ms:Math.round(performance.now()-started)});throw error;}},isCurrent:scope=>JSON.stringify(scope)===JSON.stringify(mixerScope()),onChange:mixerValuesChanged,onError:(error,{target,control})=>{if(isMixRevisionConflict(error)){noteMixConflict(error);return;}const row=currentMixerModel().rows.find(item=>item.kind===target.kind&&item.id===target.id);if(row&&['rejected','not_sent','conflict'].includes(error?.studioMixerReceipt?.status??'not_sent')&&row.values?.[control]?.known)sendLiveMixerFinal(row,control,row.values[control].value);if(error?.code!=='studio_mixer_scope_changed')toast(error.message);}});
 mixerState=new CloudMixerState({engine,onChange:mixerChanged});
 // Bind a read to the canonical snapshot present at request start. A newer
 // acceptance cannot inherit authorization from an older reply still in flight.
@@ -3928,7 +3930,8 @@ async function countInPlay({beats,seekSeconds,bpm}){
 function countInErrorCode(error){return error?.code&&error.code!=='studio_http_error'?error.code:error?.data?.error?.code??null;}
 function adoptCountInTransport(){const adopt=()=>{if(!engine.positionAt?.()?.playing)return false;$('#play').classList.add('playing');$('#play').textContent='Ⅱ';$('#status-message').textContent='Recording';startTransportFrames();return true;};if(!adopt())for(const ms of [100,300,700,1500])setTimeout(()=>{if(midiTake&&!$('#play').classList.contains('playing'))adopt();},ms);}
 /** End the take: one new MIDI region on the track holding the played notes (create region + notes; ⌘Z removes them). */
-async function finishMidiRecording({stopTransport=true}={}){
+function finishMidiRecording(options){return saving.during(saveMidiTake(options));}
+async function saveMidiTake({stopTransport=true}={}){
  const take=midiTake;if(!take)return false;midiTake=null;paintRecordingButton();
  const endBeat=takeBeat()??Math.max(take.startBeat,Number(engine.positionAt?.()?.beat)||take.startBeat),played=take.take.finish(endBeat);recordingRegion.saving();
  try{musicalTypingAudition.releaseAll?.();}catch{}
@@ -3945,7 +3948,7 @@ async function finishMidiRecording({stopTransport=true}={}){
   const made=await createPatternRegionAt(row,take.startBeat,'midi',{notes,bars:length/4,channel:target,quiet:true,onFail:error=>{problem=error;}});if(!made)throw problem||new Error('The MIDI region for this take could not be created. The played notes were not saved.');
   selectPattern(made.patternId);selectedClip=made.clipId;playlistSelection.select([made.clipId]);paintPlaylistSelection();
   clientLog('midi-recording',{phase:'saved',notes:notes.length,lengthBeats:length,patternId:made.patternId});toast(`${notes.length} note${notes.length===1?'':'s'} recorded on ${take.name}.`);return true;
- }catch(error){fail(error);return false;}
+ }catch(error){fail(error?.name==='AbortError'?new Error(`Another project was opened before the take on ${take.name} was saved. The played notes were not saved.`):error);return false;}
  finally{if(!midiTake)endRecordingRegion();}
 }
 async function toggleRecord({transportStop=false}={}){
@@ -3977,7 +3980,7 @@ async function toggleRecord({transportStop=false}={}){
    toast(result.mode==='capture-upload'?'Recording microphone for upload to Freestyle.':result.countIn?'Recording into the Freestyle cloud engine (after count-in).':'Recording into the Freestyle cloud engine.');}
   else{const history=recordingHistory;recordingHistory=null;
    // The Record undo step opens BEFORE take_stop: the finalized clip's refresh is then this step, never an outside change.
-   const opened=history?.beginNow?.()??false,laneId=engine.recordingContext?.laneId;const stopping=engine.stopRecording();takeTrack.finish();recordingRegion.saving();{const shown=recordingRegion.take;Promise.resolve(stopping).catch(()=>{}).finally(()=>{setTimeout(syncRecordingPrewarm,600);const timer=setTimeout(()=>{if(recordingRegion.take===shown)endRecordingRegion();},400);timer?.unref?.();});}paintRecordingButton();const ready=opened?Promise.resolve(true):history?.begin(),region=recordingRegion.take,slow=history?slowTakes.watch(history,()=>{if(recordingRegion.take===region)endRecordingRegion();}):null;let result;
+   const opened=history?.beginNow?.()??false,laneId=engine.recordingContext?.laneId;const stopping=saving.during(engine.stopRecording());takeTrack.finish();recordingRegion.saving();{const shown=recordingRegion.take;Promise.resolve(stopping).catch(()=>{}).finally(()=>{setTimeout(syncRecordingPrewarm,600);const timer=setTimeout(()=>{if(recordingRegion.take===shown)endRecordingRegion();},400);timer?.unref?.();});}paintRecordingButton();const ready=opened?Promise.resolve(true):history?.begin(),region=recordingRegion.take,slow=history?slowTakes.watch(history,()=>{if(recordingRegion.take===region)endRecordingRegion();}):null;let result;
    try{result=await stopping;}catch(error){slowTakes.drop(slow);
     await ready?.catch?.(()=>{});
     // finalizeRecording stayed uncertain (still saving / lost reply): adopt the one new clip on the take's lane, if it is there.
@@ -4755,7 +4758,7 @@ const regionErrorCode=error=>[error?.code,error?.data?.error?.code,error?.detail
 async function onFreshRevision(write){for(let tries=0;;tries++)try{return await write();}catch(error){if(tries>=4||regionErrorCode(error)!=='timeline_revision_conflict')throw error;await savedRaw();}}
 /** Where a region starts that is made at `beat`: on the grid line before it. */
 function regionStartAt(beat){const snap=Number($('#snap').value)||0;return snap>0?Math.floor(beat/snap+1e-9)*snap:beat;}
-async function createPatternRegionAt(trackIndex,beat,kind='pattern',{notes=null,bars=1,channel:source=null,quiet=false,onFail=fail}={}){if(mustWait())return whenFree('create pattern region at',()=>createPatternRegionAt(...arguments));
+async function createPatternRegionAt(trackIndex,beat,kind='pattern',{notes=null,bars=1,channel:source=null,quiet=false,onFail=fail}={}){if(mustWait()){const lane=project.cloud?.timelineLaneIds?.[trackIndex],[,...rest]=arguments;return whenFree('create pattern region at',()=>{const row=lane?project.cloud.timelineLaneIds.indexOf(lane):trackIndex;if(row<0){onFail(new Error('The track is no longer there, so the region was not created.'));return null;}return createPatternRegionAt(row,...rest);});}
  if(!Number.isInteger(trackIndex)||trackIndex<0||!Number.isFinite(beat)||beat<0||!['pattern','midi'].includes(kind)){toast('Choose a place on a track to create the region.');return null;}
  if(regionCreatePending||!engine.ready||engine.loading||engine.applying||engine.interacting||activePlaylistCancel||activePianoCancel||activeRackCancel||workspaceBusy()||rangeBusy()||sliceBusy()||engine.patternHistory?.externalPending){toast('Finish the current edit before creating a region.');return null;}
  const laneId=project.cloud?.timelineLaneIds?.[trackIndex];if(!laneId){toast('Create a track there first, then add the region.');return null;}

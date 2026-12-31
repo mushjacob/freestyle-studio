@@ -3,7 +3,7 @@ import {HeldEdits,editKind} from './held-edits.js';import {unlinkedInstruments} 
 import {drawIncomingAudio,MAX_AUDIO_BYTES} from './incoming-audio.js';
 import {createMixerGestures} from './mixer-gestures.js';
 import {isConfirmation} from './quiet-messages.js';
-import {askBeforeLeaving} from './leave-guard.js';
+import {askBeforeLeaving,createSaving} from './leave-guard.js';
 import {writesRepeating} from './repeat-writes.js';
 import {rebaseQueuedEdits} from './cloud-edit-rebase.js';
 import {installHostRecording} from './host-recording.js';
@@ -203,7 +203,9 @@ automationStore.addEventListener('change',()=>paintAutomationClips());
 // A saved (or deleted) plug-in parameter envelope changes what that plug-in shows: an open GUI window redraws from a fresh frame.
 automationStore.addEventListener('change',event=>{const detail=event.detail||{},target=detail.saved?.target??(detail.deleted?automationStore.confirmed?.get?.(detail.key)?.target:null);if((detail.saved||detail.deleted)&&target?.kind==='plugin_parameter'&&target.pluginInstanceId)refreshPluginWindows({projectId:engine.projectId,instanceId:target.pluginInstanceId});});
 const libraryDragDiagnostics=new LibraryDragDiagnostics({document});
-askBeforeLeaving(()=>engine.held?.any||engine.pending||engine.sending||mixerQueue?.busy||effectEdits?.busy||rackEditsQueued.length||slowTakes.any||writesRepeating());
+// Also a take that is being recorded or saved, and files that are being added or wait for that.
+const saving=createSaving();
+askBeforeLeaving(()=>saving.any||engine.recorder?.recording||fileDrop?.busy||audioImportBusy||engine.held?.any||engine.pending||engine.sending||mixerQueue?.busy||effectEdits?.busy||rackEditsQueued.length||slowTakes.any||writesRepeating());
 window.addEventListener('beforeunload',()=>libraryDragDiagnostics.destroy(),{once:true});
 const monitorVolumeControl=mountMonitorVolumeControl($('#monitor-volume'),{monitor:engine.monitor,onStatus:message=>{$('#hint').textContent=message;}});
 let sampleEditor=null,timingMap=null,timingDialog=null,regionEffects=null;
@@ -1835,7 +1837,7 @@ restMixer=new StudioApiMixer({engine,persistLaneMix:true,savedLaneMix:true,onCha
 // Mixer, Channel Rack and Playlist headers in place; every mix write carries it.
 mixRevision=new MixRevisionTracker({client:{call:(...args)=>restMixer.client.call(...args)},onExternalChange:mixExternalChange,onMix:mix=>showLiveMix(mix)});
 restMixer.mixRevision=mixRevision;engine.session.mixRevision=mixRevision;
-mixerQueue=new MixerControlQueue({onIdle:()=>{if(mixerQueue.holding)scheduleMixerRefresh();},persist:async(target,control,value,scope,setAt)=>{/* a live sweep still in flight settles first, so the saved value is the last one the engine hears */const sweeping=liveMixSweep.finish(liveMixSweepKey(target,control));if(sweeping)await sweeping;await mixerTurn();const started=performance.now();try{const result=await restMixer.setControl(target,control,value,{setAt});clientLog('mixer-save',{control,laneId:target.id,value,status:result.receipt?.status,route:result.receipt?.route??null,savedConfirmed:result.savedConfirmed,ms:Math.round(performance.now()-started)});return result;}catch(error){clientLog('mixer-save',{control,laneId:target.id,value,status:error?.studioMixerReceipt?.status??null,code:error?.code??null,error:String(error?.message||error).slice(0,160),ms:Math.round(performance.now()-started)});throw error;}},isCurrent:scope=>JSON.stringify(scope)===JSON.stringify(mixerScope()),onChange:mixerValuesChanged,onError:(error,{target,control})=>{if(isMixRevisionConflict(error)){noteMixConflict(error);return;}const row=currentMixerModel().rows.find(item=>item.kind===target.kind&&item.id===target.id);if(row&&['rejected','not_sent','conflict'].includes(error?.studioMixerReceipt?.status??'not_sent')&&row.values?.[control]?.known)sendLiveMixerFinal(row,control,row.values[control].value);if(error?.code!=='studio_mixer_scope_changed')toast(error.message);}});
+mixerQueue=new MixerControlQueue({onIdle:()=>{if(mixerQueue.holding)scheduleMixerRefresh();},persist:async(target,control,value,scope,setAt,from)=>{/* a live sweep still in flight settles first, so the saved value is the last one the engine hears */const sweeping=liveMixSweep.finish(liveMixSweepKey(target,control));if(sweeping)await sweeping;await mixerTurn();const started=performance.now();try{const result=await restMixer.setControl(target,control,value,{setAt,from});clientLog('mixer-save',{control,laneId:target.id,value,status:result.receipt?.status,route:result.receipt?.route??null,savedConfirmed:result.savedConfirmed,ms:Math.round(performance.now()-started)});return result;}catch(error){clientLog('mixer-save',{control,laneId:target.id,value,status:error?.studioMixerReceipt?.status??null,code:error?.code??null,error:String(error?.message||error).slice(0,160),ms:Math.round(performance.now()-started)});throw error;}},isCurrent:scope=>JSON.stringify(scope)===JSON.stringify(mixerScope()),onChange:mixerValuesChanged,onError:(error,{target,control})=>{if(isMixRevisionConflict(error)){noteMixConflict(error);return;}const row=currentMixerModel().rows.find(item=>item.kind===target.kind&&item.id===target.id);if(row&&['rejected','not_sent','conflict'].includes(error?.studioMixerReceipt?.status??'not_sent')&&row.values?.[control]?.known)sendLiveMixerFinal(row,control,row.values[control].value);if(error?.code!=='studio_mixer_scope_changed')toast(error.message);}});
 mixerState=new CloudMixerState({engine,onChange:mixerChanged});
 // Bind a read to the canonical snapshot present at request start. A newer
 // acceptance cannot inherit authorization from an older reply still in flight.
@@ -3844,7 +3846,7 @@ function recordingTakeHistory(){
 /** The take Freestyle's recorder holds ends: one Undo step, also when Freestyle needs long to save it (slow-takes.js). */
 async function stopHostTake(){
  const history=recordingHistory,opened=history?.beginNow?.()??false,shown=ablLiveTakeClip.take,context=engine.recordingContext;recordingHistory=null;
- const stopping=engine.stopRecording();paintRecordingButton();const ready=opened?Promise.resolve(true):history?.begin(),slow=history?slowTakes.watch(history,()=>endLiveTakeClip(shown)):null;
+ const stopping=saving.during(engine.stopRecording());paintRecordingButton();const ready=opened?Promise.resolve(true):history?.begin(),slow=history?slowTakes.watch(history,()=>endLiveTakeClip(shown)):null;
  Promise.resolve(stopping).catch(()=>{}).finally(()=>{const timer=setTimeout(()=>endLiveTakeClip(shown),400);timer?.unref?.();});
  // Live arms the track it made for the take: the next Record goes there.
  const arm=()=>{const take=engine.recorder.last?.take,laneId=take?.laneId;if(laneId&&engine.projectId===context?.projectId&&!logicRegionTools?.recordTarget?.()?.laneId&&(engine.session.rawProject?.lanes||[]).some(lane=>lane.id===laneId)){logicRegionTools?.arm?.(laneId,'audio');logicRegionTools?.paintTrackRecord?.();}};
@@ -3924,7 +3926,7 @@ async function toggleRecord({transportStop=false}={}){
   const audioLanes=(engine.session.rawProject?.lanes||project.cloud?.rawProject?.lanes||[]).some(lane=>['audio','vocal'].includes(lane.kind));
   if(!engine.recorder.recording&&!engine.recordingContext&&!target.laneId&&audioLanes){clientLog('abl-record-unarmed',{playing:!!engine.playing});toast(NO_ARMED_TRACK_MESSAGE);if(!engine.playing&&mode==='song')await togglePlay();return;}
   if(!engine.recorder.recording){engine.recorder.studio=studioRecordingHooks({client:ablStudioClient(),projectId:engine.projectId,countInBeats:()=>target.countInBeats||0,bpm:()=>Number(project.bpm)||null});recordingHistory=engine.hostRecording===true&&engine.session.rawState?.studioApi===true?recordingTakeHistory():null;const starting=engine.startRecording({...target,startSec:recordStartSec()});paintRecordingButton();const result=await starting;recordingHistory?.prepare();paintRecordingButton();toast(result.mode==='capture-upload'?'Recording microphone for upload to Freestyle.':result.mode==='live-ingest'?`Recording into the Freestyle cloud engine${result.countIn?.beats?` (after a ${result.countIn.beats}-beat count-in)`:''}.`:'Recording into the Freestyle cloud engine.');}
-  else{const stopping=engine.stopRecording();paintRecordingButton();const result=await stopping;toast(result.currentProject===false?'Recording saved in its original Freestyle project.':result.placementPending||result.liveReloadPending?'Take saved in Freestyle. Its live timeline placement is waiting for engine sync.':'Recording saved in Freestyle.');}
+  else{const stopping=saving.during(engine.stopRecording());paintRecordingButton();const result=await stopping;toast(result.currentProject===false?'Recording saved in its original Freestyle project.':result.placementPending||result.liveReloadPending?'Take saved in Freestyle. Its live timeline placement is waiting for engine sync.':'Recording saved in Freestyle.');}
  }catch(error){
   if(error.name!=='AbortError'){
    fail(error);
@@ -4631,7 +4633,7 @@ const regionErrorCode=error=>[error?.code,error?.data?.error?.code,error?.detail
 // Another save can land between our read and our write (a project seconds old saves its first content, a beat import
 // finishes during the take). Freestyle then refuses with nothing applied, so read again and repeat the write.
 async function onFreshRevision(write){for(let tries=0;;tries++)try{return await write();}catch(error){if(tries>=4||regionErrorCode(error)!=='timeline_revision_conflict')throw error;await savedRaw();}}
-async function createPatternRegionAt(trackIndex,beat,kind='pattern'){if(mustWait())return whenFree('create pattern region at',()=>createPatternRegionAt(...arguments));
+async function createPatternRegionAt(trackIndex,beat,kind='pattern'){if(mustWait()){const lane=project.cloud?.timelineLaneIds?.[trackIndex],[,...rest]=arguments;return whenFree('create pattern region at',()=>{const row=lane?project.cloud.timelineLaneIds.indexOf(lane):trackIndex;if(row<0){fail(new Error('The track is no longer there, so the region was not created.'));return null;}return createPatternRegionAt(row,...rest);});}
  if(!Number.isInteger(trackIndex)||trackIndex<0||!Number.isFinite(beat)||beat<0||!['pattern','midi'].includes(kind)){toast('Choose a place on a track to create the region.');return null;}
  if(regionCreatePending||!engine.ready||engine.loading||engine.applying||engine.interacting||activePlaylistCancel||activePianoCancel||activeRackCancel||workspaceBusy()||rangeBusy()||sliceBusy()||engine.patternHistory?.externalPending){toast('Finish the current edit before creating a region.');return null;}
  const laneId=project.cloud?.timelineLaneIds?.[trackIndex];if(!laneId){toast('Create a track there first, then add the region.');return null;}

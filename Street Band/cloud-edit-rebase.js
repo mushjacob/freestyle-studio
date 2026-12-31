@@ -1,4 +1,4 @@
-import {isStepPianoNote} from './step-piano.js';
+import {isStepPianoNote,resolvedStepPianoPattern} from './step-piano.js';
 /** Rebase local edits made while an earlier batch was in flight.
  *
  * `base` is the local model that batch sent, `confirmed` the saved project it
@@ -9,7 +9,8 @@ import {isStepPianoNote} from './step-piano.js';
  *
  * Rows are merged by id. An unchanged local row adopts its confirmed row. A
  * locally changed pattern keeps its complete local score (pattern writes replace
- * the whole score); other rows keep only their locally changed fields. A local
+ * the whole score), unless the confirmed one also holds somebody else's change: then
+ * only what was changed here is put onto it. Other rows keep only their locally changed fields. A local
  * change to a row Freestyle no longer has (or renamed without a known mapping)
  * cannot be merged safely and throws `edit_rebase_conflict`: it is never
  * replayed as a new creation.
@@ -59,6 +60,33 @@ function newPatternScore(row,before,saved,{local={},base={},confirmed={}}){
  const merge=(now,was,stored)=>{const out=clone(stored||{});for(const key of new Set([...Object.keys(now),...Object.keys(was)]))if(!same(now[key],was[key]))out[key]=now[key]??[];return out;};
  return {steps:merge(steps,oldSteps,saved.steps),notes:merge(notes,oldNotes,saved.notes)};
 }
+/** A pattern changed here while somebody else changed it too: only the steps, notes and rows changed here are put onto the saved one, so
+ * theirs stay. Where both changed the same step or note, the one made here is the newer. */
+function mergePattern(row,before,saved){
+ const heard=pattern=>heardScore(pattern,ppqOf(pattern));
+ if(same(heard(resolvedStepPianoPattern(before)),heard(resolvedStepPianoPattern(saved)))&&['cloudSources','name','bars','swing'].every(key=>same(before[key],saved[key]))||!same(row.cloudRaw,before.cloudRaw))return clone(row);
+ const [mine,was,theirs]=[row,before,saved].map(resolvedStepPianoPattern),rest=({steps,notes,cloudRaw,cloudSources,cloudMappedEventIds,cloudStepPiano,...own})=>own;
+ const out={...fieldMerge(rest(mine),rest(was),theirs),id:saved.id},ppq=ppqOf(out),value=note=>noteValue(note,ppq);for(const name of['steps','notes','cloudSources'])out[name]??={};
+ // A row is found again by the sound it plays: somebody else may have added the same one meanwhile.
+ const sourceOf=key=>String(mine.cloudSources?.[key]??was.cloudSources?.[key]??key),place=key=>Object.keys(out.cloudSources).find(at=>String(out.cloudSources[at])===sourceOf(key))??key;
+ const rows=pattern=>new Set([pattern.steps,pattern.notes,pattern.cloudSources].flatMap(map=>Object.keys(map||{})));
+ for(const key of rows(was))if(!rows(mine).has(key)){const at=place(key);for(const map of[out.steps,out.notes,out.cloudSources])delete map[at];}
+ for(const key of rows(mine)){
+  const at=place(key),old=drawnNotes(was,key),now=drawnNotes(mine,key),oldById=new Map(old.map(note=>[String(note.id),note])),nowIds=new Set(now.map(note=>String(note.id))),oldSteps=was.steps?.[key]||[],steps=mine.steps?.[key]||[];
+  const known=[out.steps,out.notes,out.cloudSources].some(map=>Object.hasOwn(map,at)),cells=[];
+  for(let step=0;step<Math.max(oldSteps.length,steps.length);step++)if(!same(oldSteps[step]||false,steps[step]||false))cells.push(step);
+  const changed=now.filter(note=>!same(note,oldById.get(String(note.id)))),removed=old.filter(note=>!nowIds.has(String(note.id)));
+  if(!known){if(rows(was).has(key)&&!cells.length&&!changed.length&&!removed.length)continue;// they took this row away
+   if(Object.hasOwn(mine.cloudSources||{},key))out.cloudSources[at]=clone(mine.cloudSources[key]);out.steps[at]=clone(steps);out.notes[at]=clone(now);continue;}
+  if(Object.hasOwn(mine.cloudSources||{},key)&&!Object.hasOwn(out.cloudSources,at))out.cloudSources[at]=clone(mine.cloudSources[key]);
+  for(const step of cells)setStep(out,at,step,steps[step]||false,{before:was,channel:key,was:oldSteps[step]||false});
+  if(!changed.length&&!removed.length)continue;
+  const notes=out.notes[at]??=[],theirsOf=note=>notes.find(item=>String(item.id)===String(note.id))??notes.find(item=>!oldById.has(String(item.id))&&value(item)===value(note));
+  for(const note of removed){const hit=theirsOf(note);if(hit)notes.splice(notes.indexOf(hit),1);}
+  for(const note of changed){const from=oldById.get(String(note.id)),hit=from?theirsOf(from):notes.find(item=>String(item.id)===String(note.id)||value(item)===value(note));if(hit){if(from)Object.assign(hit,fieldMerge(note,from,hit),{id:hit.id});}else notes.push(clone(note));}
+ }
+ return out;
+}
 function mergeRows(kind,local=[],base=[],confirmed=[],map={},project={}){
  const baseById=new Map(base.map(row=>[row.id,row])),confirmedById=new Map(confirmed.map(row=>[row.id,row])),used=new Set(),out=[];
  for(const row of local){
@@ -70,7 +98,7 @@ function mergeRows(kind,local=[],base=[],confirmed=[],map={},project={}){
   used.add(saved.id);
   if(unchanged){out.push(clone(saved));continue;}
   if(kind==='patterns'){
-   if(saved.id===row.id){out.push(clone(row));continue;}
+   if(saved.id===row.id){out.push(mergePattern(row,before,saved));continue;}
    // A new pattern got its saved id meanwhile. Its own values (length, name) carry over, and so does the score entered
    // since. Any other change names what was replaced.
    const score=['steps','notes','cloudSources','cloudStepPiano'],changed=Object.keys({...before,...row}).filter(key=>key!=='id'&&!same(row[key],before[key])&&[row[key],before[key]].some(value=>value&&typeof value==='object'));

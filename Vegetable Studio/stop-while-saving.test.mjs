@@ -26,7 +26,7 @@ test('Disabelton ends a take like the other views: a slow one keeps nothing wait
   const {engine,save}=await host('Disabelton'),said=[],log=[],armed=[],clip={take:{id:'live'}};let hidden=0,timer=null,armedLane=null;
   const history={beginNow:()=>true,release:()=>true,commit:async(clipId,{undone})=>{log.push(['commit',clipId]);return{undoable:true,undone:undone()};},abort:()=>log.push(['abort'])};
   const slowTakes=createSlowTakes({top:()=>[null,0],later:run=>(timer=run),cancel(){}});
-  const names={engine,ablLiveTakeClip:clip,endLiveTakeClip:()=>{hidden++;clip.take=null;},paintRecordingButton(){},slowTakes,undoneTakeNotice,logicRegionTools:{recordTarget:()=>({laneId:armedLane}),arm:id=>{armedLane=id;armed.push(id);},paintTrackRecord(){}},clientLog(){},toast:message=>said.push(message)};
+  const names={saving:{during:work=>work},engine,ablLiveTakeClip:clip,endLiveTakeClip:()=>{hidden++;clip.take=null;},paintRecordingButton(){},slowTakes,undoneTakeNotice,logicRegionTools:{recordTarget:()=>({laneId:armedLane}),arm:id=>{armedLane=id;armed.push(id);},paintTrackRecord(){}},clientLog(){},toast:message=>said.push(message)};
   const stop=new Function(...Object.keys(names),'let recordingHistory=arguments[arguments.length-1],audioRangeRevision=0;'+stopText+'return stopHostTake;')(...Object.values(names),history);
   await engine.startRecording({laneId:'l'});if(!saves)engine.session.rawProject=null;const context=engine.recordingContext,going=stop();await context.ended;await pause(5);assert.equal(slowTakes.any,false);timer();assert.equal(slowTakes.any,true,'other edits go on');assert.deepEqual(armed,saves?['l']:[],'the next Record goes to the same track');
   if(undo){assert.equal(slowTakes.press('undo'),true);assert.equal(hidden,1);}
