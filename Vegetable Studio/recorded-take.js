@@ -48,6 +48,20 @@ export function channelInPattern(channelId,from,to){
  try{const key=JSON.parse(decodeURIComponent(parts[1]));if(!Array.isArray(key)||String(key[0])!==String(from))return channelId;key[0]=String(to);return `pattern-source:${encodeURIComponent(JSON.stringify(key))}${parts[2]||''}`;}catch{return channelId;}
 }
 
+/** The channel the take was played on. When its id is gone: the only instrument of the same name, one with a track first. */
+export function channelOfTake({channelId,channelName},channels=[]){
+ if(channels.some(channel=>channel.id===channelId))return channelId;if(!channelName)return null;
+ const same=channels.filter(channel=>channel.name===channelName&&(channel.type==='instrument'||channel.instrumentType||channel.cloudRaw?.kind==='plugin')),own=same.filter(channel=>channel.laneId);
+ return own.length===1?own[0].id:same.length===1?same[0].id:null;
+}
+/** A new project names its first instrument in the pattern before Freestyle has made its track and clip. `openMs`: how long this page
+ * has it open; `now` is compared with the project's own date, so a project from before is never waited for. */
+export const STARTER_WAIT_MS=20000;
+export function starterOnItsWay(raw,openMs,now=Date.now()){
+ if(!raw||!(openMs<STARTER_WAIT_MS)||raw.placements?.length||raw.clips?.length||!(Math.abs(now-Date.parse(raw.createdAt))<120000))return false;
+ return(raw.patterns||[]).some(pattern=>{const dto=pattern?.data?.pattern?pattern.data:pattern;return(dto?.pattern?.sources||[]).some(source=>source?.kind==='plugin');});
+}
+
 /** All notes of the take are in this saved pattern. An id counts in every channel; key and place (see `missingNotes`) only
  * in the channel that was recorded: `had` knows no other, and a hi-hat may well have the keys and beats of a kick. */
 export function takeIn(pattern,taken,had=null){

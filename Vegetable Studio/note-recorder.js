@@ -2,6 +2,7 @@
  * Beats are pattern-timeline beats that only move forward. With `loop`, a note
  * starts at `beat mod patternLengthBeats` while its duration is measured on the
  * unwrapped timeline, so a note held across the loop point keeps its length.
+ * A growing take (growing-take.js) names each note's place in the pattern itself (`at`); nothing goes past `maxBeat`.
  */
 import {MIN_NOTE_DURATION} from './piano-tools.js';
 export {MIN_NOTE_DURATION};
@@ -9,23 +10,27 @@ const finite=(value,fallback)=>{const n=Number(value);return Number.isFinite(n)?
 const clamp01=(value,fallback)=>Math.max(0,Math.min(1,finite(value,fallback)));
 export class NoteRecorder{
  constructor(){this.active=false;this.reset();}
- reset(){this.startBeat=0;this.patternLengthBeats=0;this.loop=false;this.open=new Map();this.notes=[];}
+ reset(){this.startBeat=0;this.patternLengthBeats=0;this.loop=false;this.maxBeat=Infinity;this.open=new Map();this.notes=[];}
  get recording(){return this.active;}
- start({startBeat=0,patternLengthBeats=0,loop=false}={}){
+ start({startBeat=0,patternLengthBeats=0,loop=false,maxBeat=Infinity}={}){
   this.reset();this.active=true;this.startBeat=Math.max(0,finite(startBeat,0));
-  const length=finite(patternLengthBeats,0);this.patternLengthBeats=length>0?length:0;this.loop=!!loop&&this.patternLengthBeats>0;
+  const length=finite(patternLengthBeats,0);this.patternLengthBeats=length>0?length:0;this.loop=!!loop&&this.patternLengthBeats>0;this.maxBeat=maxBeat;
  }
  clampBeat(beat){return Math.max(this.startBeat,finite(beat,this.startBeat));}
- noteOn(pitch,velocity,beat){
-  if(!this.active)return false;const p=Math.round(finite(pitch,NaN));if(!(p>=0&&p<=127))return false;
-  const queue=this.open.get(p)||[];queue.push({start:this.clampBeat(beat),velocity:clamp01(velocity,.8)});this.open.set(p,queue);return true;
+ /** False: not a note, or there is no room for it (`maxBeat`). */
+ noteOn(pitch,velocity,beat,at=null){
+  if(!this.active)return false;const p=Math.round(finite(pitch,NaN));if(!(p>=0&&p<=127)||at>this.maxBeat-MIN_NOTE_DURATION)return false;
+  const queue=this.open.get(p)||[];queue.push({start:this.clampBeat(beat),at,end:this.maxBeat,velocity:clamp01(velocity,.8)});this.open.set(p,queue);return true;
  }
  /** Releases pair first-in first-out, so overlapping presses of one pitch (two keys, one pitch) each get their own note. */
  noteOff(pitch,beat){
   if(!this.active)return false;const p=Math.round(finite(pitch,NaN)),queue=this.open.get(p);if(!queue?.length)return false;
   this.finish(p,queue.shift(),this.clampBeat(beat));if(!queue.length)this.open.delete(p);return true;
  }
+ /** The song's loop started again: what is held ends where the loop ended, at `end` in the pattern. */
+ cut(end){for(const queue of this.open.values())for(const held of queue)if(held.at!==null&&held.at<end)held.end=Math.min(held.end,end);}
  finish(pitch,held,end){
+  if(held.at!==null){this.notes.push({pitch,start:held.at,duration:Math.max(MIN_NOTE_DURATION,Math.min(end-held.start,held.end-held.at)),velocity:held.velocity});return;}
   const raw=Math.max(MIN_NOTE_DURATION,end-held.start),duration=this.loop?Math.min(raw,this.patternLengthBeats):raw;
   const start=this.loop?((held.start%this.patternLengthBeats)+this.patternLengthBeats)%this.patternLengthBeats:held.start;
   this.notes.push({pitch,start,duration,velocity:held.velocity});

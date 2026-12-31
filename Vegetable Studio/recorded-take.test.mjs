@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {RecordedTakes,addTakeWhenPossible,afterRefusal,channelInPattern,hasTake,missingNotes,noteKeys,takeIn} from './recorded-take.js';
+import {RecordedTakes,addTakeWhenPossible,afterRefusal,channelInPattern,channelOfTake,hasTake,missingNotes,noteKeys,starterOnItsWay,takeIn} from './recorded-take.js';
 
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0)),DAY=86_400_000;
 /** One browser: storage and locks shared by its pages. `close(page)` ends the locks a page holds, as the browser does. */
@@ -84,4 +84,14 @@ test('FL Studio linked, two channels with the same keys and places, the first sa
  assert.equal(takeIn(pattern({hat,kick:[...kick,...fl]}),taken),false,'without FL Studio by id only');
  // A new pattern got its saved id: its channel has it in its own.
  const own=id=>`pattern-source:${encodeURIComponent(JSON.stringify([id,'kick']))}`;assert.equal(takeIn({id:'saved',notes:{hat,[own('saved')]:fl}},{...taken,patternId:'new',channelId:own('new')},[]),true);
+});
+test('the instrument is listed under another id after the project was read again: the one of the same name, never a guess',()=>{
+ const taken={channelId:'plugin:labs',channelName:'LABS'},row=(id,name,extra={})=>({id,name,type:'instrument',...extra}),lane=row('lane-1','LABS',{laneId:'lane-1'});
+ assert.equal(channelOfTake(taken,[row('plugin:labs','LABS'),lane]),'plugin:labs','still there');assert.equal(channelOfTake(taken,[row('kick','Kick'),lane]),'lane-1');assert.equal(channelOfTake(taken,[row('new','LABS')]),'new');
+ assert.equal(channelOfTake(taken,[lane,row('lane-2','LABS',{laneId:'lane-2'})]),null,'two of them');assert.equal(channelOfTake(taken,[{id:'x',name:'LABS',type:'sample'}]),null);assert.equal(channelOfTake({channelId:'gone'},[lane]),null);
+});
+test('Record in the first seconds of a new project waits for its first track and clip, in any other project never',()=>{
+ const now=Date.parse('2026-12-31T12:00:00Z'),raw=(extra={})=>({createdAt:'2026-12-31T11:59:55Z',lanes:[],placements:[],clips:[],patterns:[{pattern:{sources:[{kind:'plugin',id:'plugin:labs'},{kind:'sample'}]}}],...extra}),waits=(project,openMs=3000)=>starterOnItsWay(project,openMs,now);
+ assert.equal(waits(raw()),true);assert.equal(waits(raw({lanes:[{}]})),true,'the track is there, its clip is not');assert.equal(waits(raw({placements:[{}]})),false);
+ assert.equal(waits(raw({createdAt:'2026-12-01T12:00:00Z'})),false);assert.equal(waits(raw({createdAt:undefined})),false);assert.equal(waits(raw(),25000),false);assert.equal(waits(raw({patterns:[{pattern:{sources:[]}}]})),false);assert.equal(waits(null),false);
 });
