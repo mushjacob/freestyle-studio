@@ -44,6 +44,8 @@ export const isNative=plugin=>{const has=plugin?.hasEditor??plugin?.has_editor;i
 /** The chain signature that decides a full re-render (values repaint in place). */
 export function chainSignature(chain){return JSON.stringify(chain?{l:chain.laneId,n:chain.name,c:chain.color,h:(chain.plugins||[]).map(item=>item.hostLaneId||'').join(),m:!!chain.midi,b:!!chain.busy,r:!!chain.reading,e:chain.error||'',a:!!chain.canAdd,p:(chain.plugins||[]).map(plugin=>[plugin.index,identity(plugin),plugin.name,!!plugin.bypassed,!!plugin.bypassKnown,!!plugin.instrument,!!plugin.savedChain]),rack:drumRackSignature(chain.rack)}:null);}
 
+/** The first EQ of a track edits the track's own EQ (null). Every further one, and each EQ on a Return or Main, edits its own instance. */
+export function eqInstance(chain,plugin){return chain?.laneKind!=='bus'&&(chain?.plugins||[]).find(isNativeEq)===plugin?null:identity(plugin)||null;}
 export class AblDeviceView{
  constructor(hooks={}){
   this.hooks=hooks;this.document=hooks.document||globalThis.document;this.host=null;this.signature=null;this.sessions=new Map();this.knobs=[];this.folded=new Set();this.rackState={bank:0};this.rackView=null;this.eqSections=[];this.readRequests=new Set();this.projectKey=null;this.laneId=null;this.destroyed=false;this.armed=new Set();this.pendingAdds=[];this.pendingSeq=0;
@@ -184,8 +186,13 @@ export class AblDeviceView{
   box.addEventListener('dragleave',()=>box.classList.remove('drop-before'));
   box.addEventListener('drop',event=>{box.classList.remove('drop-before');const raw=event.dataTransfer?.getData?.(DEVICE_MIME);if(!raw||plugin.instrument)return;event.preventDefault();event.stopPropagation();this.dropDevice(raw,chain,plugin.index);});
  }
+ async whenBypassKnown(laneId,id,{waitMs=4000,stepMs=60}={}){
+  const find=()=>{const chain=this.chainOf(laneId),plugin=(chain?.plugins||[]).find(item=>identity(item)===id);return plugin?.bypassKnown&&!chain.busy&&!chain.reading?{chain,plugin}:null;};
+  await this.call('requestChainRead',laneId);for(let waited=0;!find()&&waited<waitMs&&!this.destroyed;waited+=stepMs)await new Promise(done=>setTimeout(done,stepMs));return find();
+ }
  toggleBypass(chain,plugin,button){
-  if(!plugin.bypassKnown){this.call('requestChainRead',chain.laneId);this.call('toast',`Reading ${plugin.name||'the device'}’s on/off state; click its activator again in a moment.`);return;}
+  // Right after a project opens the on/off state is not read yet: this one click reads it, then switches the same device.
+  if(!plugin.bypassKnown){button.disabled=true;return this.whenBypassKnown(chain.laneId,identity(plugin)).then(found=>{if(!found)return this.call('toast',`${plugin.name||'The device'}’s on/off state could not be read. Try again in a moment.`);return this.call('toggleBypass',this.laneFor(found.chain,found.plugin),found.plugin);}).catch(()=>{}).finally(()=>{this.signature=null;this.sync();});}
   // Optimistic: the activator flips at the click; the chain read after the write (or a refusal) repaints it.
   button.classList.toggle('on',!!plugin.bypassed);button.setAttribute('aria-pressed',String(!!plugin.bypassed));button.closest('.abl-device')?.classList.toggle('off',!plugin.bypassed);button.disabled=true;
   Promise.resolve(this.call('toggleBypass',this.laneFor(chain,plugin),plugin)).catch(()=>{}).finally(()=>{this.signature=null;this.sync();});
@@ -326,7 +333,7 @@ export class AblDeviceView{
    if(!armed){body.dataset.waiting='';body.innerHTML='<p class="abl-device-note">Reading the EQ…</p>';return;}// QA r3: never a click-to-read prompt — the idle warm (or any work in the Device View) arms the lane and mountWaiting reads it.
    delete body.dataset.waiting;body.innerHTML='<p class="abl-device-note">Reading the EQ…</p>';body.dataset.eqProject=String(this.projectKey);body.dataset.eqMounting='1';
    // The EQ section reads/guards on mount, so it mounts in the background once the current cloud operation settles.
-   this.settled(()=>{if(!body.isConnected||this.destroyed)return null;delete body.dataset.eqMounting;const section=this.hooks.mountLaneEq?.(body,laneId);body.querySelector(':scope > .abl-device-note')?.remove();if(section){this.eqSections.push(section);section.element?.classList.add('abl-eq-section');}else body.insertAdjacentHTML('afterbegin','<p class="abl-device-note">EQ: this track’s EQ stage is not readable here.</p>');return section;})
+   this.settled(()=>{if(!body.isConnected||this.destroyed)return null;delete body.dataset.eqMounting;const section=this.hooks.mountLaneEq?.(body,laneId,eqInstance(chain,plugin));body.querySelector(':scope > .abl-device-note')?.remove();if(section){this.eqSections.push(section);section.element?.classList.add('abl-eq-section');}else body.insertAdjacentHTML('afterbegin','<p class="abl-device-note">EQ: this track’s EQ stage is not readable here.</p>');return section;})
     .catch(error=>{if(!body.isConnected)return;if(AblDeviceView.isGuardRefusal(error)){body.innerHTML='<p class="abl-device-note">Waiting for the project to settle…</p>';setTimeout(()=>{if(body.isConnected&&!this.destroyed)this.mountBody(box,chain,plugin);},2000);return;}body.innerHTML=`<p class="abl-device-note error">${esc(error?.message||error)}</p><button type="button" class="abl-device-retry">Retry</button>`;body.querySelector('.abl-device-retry').onclick=event=>{event.stopPropagation();this.mountBody(box,chain,plugin);};});
    return;
   }

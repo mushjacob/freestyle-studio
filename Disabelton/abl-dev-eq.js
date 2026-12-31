@@ -60,7 +60,7 @@ export function ablEqTypeInfo(type){const live=ABL_EQ_LIVE_TYPES.find(item=>item
 export const ABL_EQ_AXIS=Object.freeze([[100,'100'],[1000,'1k'],[10000,'10k']]);
 const glyphSvg=d=>`<svg class="abl-eq8-glyph" viewBox="0 0 16 12" aria-hidden="true"><path d="${d}"/></svg>`;
 
-export function mountAblEqEight({projectId,laneId,trackId=null,laneName='Track',fetch,historyFetch=fetch,history=null,historyScope=()=>undefined,log=()=>{},onError=()=>{},idle=null,document:doc=globalThis.document,raf}={}){
+export function mountAblEqEight({projectId,laneId:track=null,busId=null,instanceId=null,trackId=null,laneName='Track',fetch,historyFetch=fetch,history=null,historyScope=()=>undefined,log=()=>{},onError=()=>{},idle=null,document:doc=globalThis.document,raf}={}){
  const {width:W,height:H}=ABL_EQ_VIEW,geometry=eqGeometry(W,H),SVG='http://www.w3.org/2000/svg';
  const root=doc.createElement('section');root.className='abl-eq8';root.setAttribute('aria-label',`EQ Eight – ${laneName}`);
  const grid=[50,100,200,500,1000,2000,5000,10000].map(f=>`M${geometry.x(f).toFixed(1)} 0V${H}`).join('')+[-12,-6,6,12].map(db=>`M0 ${geometry.y(db).toFixed(1)}H${W}`).join('');
@@ -69,7 +69,7 @@ export function mountAblEqEight({projectId,laneId,trackId=null,laneName='Track',
   +'<div class="abl-eq8-row"><div class="abl-eq8-bands" role="radiogroup" aria-label="Band"></div><button type="button" class="abl-eq8-on" aria-pressed="false" title="Band on/off">On</button><span class="abl-eq8-type-box"><button type="button" class="abl-eq8-type" aria-haspopup="listbox" aria-expanded="false" aria-label="Filter type"></button></span><div class="abl-eq8-knob" data-knob="frequency"></div><div class="abl-eq8-knob" data-knob="gain"></div><div class="abl-eq8-knob" data-knob="q"></div></div><p class="abl-eq8-status" role="status"></p>';
  const svg=root.querySelector('svg'),curve=root.querySelector('.abl-eq8-curve'),fill=root.querySelector('.abl-eq8-fill'),dots=root.querySelector('.abl-eq8-dots'),bandsBox=root.querySelector('.abl-eq8-bands'),onButton=root.querySelector('.abl-eq8-on'),typeSelect=root.querySelector('.abl-eq8-type'),status=root.querySelector('.abl-eq8-status');
  let destroyed=false,inFlight=0,selected=0,typeMenu=null;
- const scope={projectId,laneId,trackId},make=(send,hooks={})=>new LaneEqController({send,...scope,...hooks,log});
+ const laneId=track||busId,scope={projectId,laneId:track,busId,instanceId,trackId},make=(send,hooks={})=>new LaneEqController({send,...scope,...hooks,log});
  // Undo/Redo: the same history contract as the mixer EQ section (one guarded write per step, optimistic repaint).
  const showLocal=value=>{const local=eq.band(value.band);if(!local||destroyed)return;Object.assign(local,value);eq.emit();};
  const apply=band=>async(from,to)=>{const writer=make(studioEqSender(historyFetch()));const open=!destroyed&&!eq.drag&&eq.target?.kind==='lane',known=open?eq.confirmedBand(band):null;

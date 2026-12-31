@@ -1,8 +1,12 @@
 /** Freestyle's own effects on a bus, Master included: the EQ in an effect slot, and real values for modes and switches. */
 import test from 'node:test';import assert from 'node:assert/strict';
 import {LaneEqController,eqSupported,BUS_EQ_OPERATIONS} from './eq-editor.js';
-import {MixerToolsController} from './mixer-tools.js';
+import {readFileSync} from 'node:fs';
+import {MixerToolsController,normalizeLoadedPlugins} from './mixer-tools.js';
+import {buildMixerModel} from './mixer-model.js';
+import {openLogicPluginMenu} from './logic-mixer.js';
 import {pluginParameterWriteBody} from './plugin-parameter-contract.js';
+import {eqInstance,AblDeviceView} from './abl-dev-view.js';
 const bands=()=>Array.from({length:8},(_,band)=>({band,enabled:false,type:'bell',frequency_hz:1000,gain_db:0,q:1}));
 const bus=(answer={})=>{
  const eq={bands:bands()},sent=[];
@@ -34,3 +38,32 @@ test('a mode of a native effect on a bus is written as its real value',()=>{
 });
 test('a hosted plug-in on a bus keeps values from 0 to 1',()=>{const shown=control('bus','VST3-Some Reverb');assert.equal(shown.form,'normalized');assert.equal(shown.value,.5);assert.equal(shown.bodyField,'value_norm');});
 test('effects of a track are written as before',()=>{assert.equal(control('lane','native-reverb').form,'physical');assert.equal(control('lane','VST3-Some Reverb').form,'physical');});
+test('each EQ in the Device View edits the right EQ: a track\u2019s first its own stage, every other one its instance',()=>{
+ const eq=id=>({type:'native-eq',type_id:'native-eq',instance_id:id,instanceId:id}),first=eq('eq-1'),second=eq('eq-2');
+ assert.equal(eqInstance({laneKind:'midi',plugins:[first,second]},first),null);assert.equal(eqInstance({laneKind:'midi',plugins:[first,second]},second),'eq-2');
+ assert.equal(eqInstance({laneKind:'bus',plugins:[first]},first),'eq-1');
+});
+test('the saved effects of a bus are shown after a reload, before anything was read live',()=>{
+ const source=readFileSync(new URL('./app.js',import.meta.url),'utf8'),take=name=>{const at=source.indexOf(`function ${name}(`);assert.ok(at>=0,name);return source.slice(at,source.indexOf('\n}\n',at)+2);};
+ const {rows}=buildMixerModel({project:{cloud:{rawState:{studioApi:true,_studioApi:{}},rawProject:{id:'p1',masterGain:1,lanes:[]}}},persistedBusProjectId:'p1',persistedBuses:['master','bus-1'].map(id=>({id,busId:id,name:id,gain:1,muted:false,soloed:false,pluginChain:[{position:0,pluginKey:'fx-'+id,type:'native-reverb',name:'Reverb',bypassed:true}]}))});
+ const read=new Function('normalizeLoadedPlugins','pluginDisplayName','mixerScope','mixerFxStates','mixerFxKey','project','mixerRowChannel',`${take('savedChainPlugins')}\n${take('logicRowPlugins')}\nreturn logicRowPlugins;`)(normalizeLoadedPlugins,item=>item.name,()=>({}),new Map(),row=>row.key,{},row=>({id:row.id,plugins:[]}));
+ for(const id of ['master','bus-1']){const row=rows.find(row=>row.kind==='bus'&&row.id===id);assert.ok(row,id);assert.deepEqual(read(row).plugins.map(({index,instance_id,type_id,bypassed})=>({index,instance_id,type_id,bypassed})),[{index:0,instance_id:'fx-'+id,type_id:'native-reverb',bypassed:true}]);}
+});
+test('one click switches a device whose on/off state was not read yet, and only that device',async()=>{
+ const plugins=known=>[{instance_id:'a',name:'EQ',index:0,bypassKnown:known},{instance_id:'b',name:'Reverb',index:1,bypassKnown:known}],calls=[];let chain={laneId:'master',laneKind:'bus',plugins:plugins(false)};
+ const view=Object.assign(Object.create(AblDeviceView.prototype),{hooks:{},chainOf:()=>chain,laneFor:()=>'master',sync(){},call(name,...args){calls.push([name,...args]);if(name==='requestChainRead'){chain={...chain,reading:true};setTimeout(()=>{chain={...chain,reading:false,plugins:plugins(true)};},20);}}});
+ const button={disabled:false};await view.toggleBypass(chain,chain.plugins[1],button);
+ assert.deepEqual(calls.map(call=>call[0]),['requestChainRead','toggleBypass']);assert.equal(calls[1][2].instance_id,'b');assert.equal(calls[1][2].bypassKnown,true);
+});
+test('the plug-in list has No Plug-in on top and is placed by its real height, so it never runs off the screen',()=>{
+ class Node{constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.style={};this.attributes={};this.className='';this.textContent='';this.value='';const names=new Set();this.classList={add:name=>names.add(name),toggle:(name,on)=>on?names.add(name):names.delete(name),contains:name=>names.has(name)};}
+  append(...nodes){this.children.push(...nodes);}replaceChildren(...nodes){this.children=nodes;}setAttribute(name,value){this.attributes[name]=value;}addEventListener(){}removeEventListener(){}remove(){}focus(){}querySelector(){return null;}querySelectorAll(){return[];}
+  getBoundingClientRect(){return{height:this.className==='logic-plugin-menu'?(this.children[1].children.length>1?520:60):0};}}
+ const body=new Node('body'),document={body,createElement:tag=>new Node(tag),querySelector:()=>null,addEventListener(){},removeEventListener(){},defaultView:{innerWidth:1728,innerHeight:913}},picked=[];
+ const popup=openLogicPluginMenu(document,{rect:{left:494,right:558,top:480,bottom:494,width:64,height:14},onPick:entry=>picked.push(entry.id)});
+ popup.setEntries([{id:'none',name:'No Plug-in',top:true},{id:'a',name:'Free Meter',category:'Analyzer'},{id:'r',name:'Reverb',category:'Native'}]);
+ const menu=body.children[0],list=menu.children[1],top=parseFloat(menu.style.top);
+ assert.equal(list.children[0].textContent,'No Plug-in');assert.deepEqual(list.children.slice(1).map(group=>group.children[0].textContent),['Analyzer','Native']);
+ assert.ok(top>=0&&top+520<=913,`top ${top}`);
+ list.children[0].onclick({stopPropagation(){}});assert.deepEqual(picked,['none']);
+});

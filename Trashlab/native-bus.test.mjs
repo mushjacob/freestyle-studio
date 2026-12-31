@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {nativeBusEffects,askNativeBusEffects} from './native-bus.js';
+import {nativeBusEffects,askNativeBusEffects,busWindowNote,slotsToRead} from './native-bus.js';
 import {MixerToolsController} from './mixer-tools.js';
 const row=(id,format,installed=null)=>({id,name:id,kind:'effect',format,category:'',availability:{checked:installed!==null,installed}});
 const ROWS=[row('native-compressor','native'),row('native-eq','native'),row('valhalla','vst3'),row('gone','vst3',false)];
@@ -38,4 +38,11 @@ test('the Add Effect list opens with the kept effects and has every one open aft
 test('effects that rewrite clips are offered on a track, not on a bus',async()=>{
  const rows=[...ROWS,row('native-reverse','native'),row('native-normalize','native'),row('native-reverse-delay','native')],ids=async(kind,id)=>{const c=controller('p-clips',{kind,id},{nativeEffectsSupported:true});c.paged=async()=>structuredClone(rows);return(await c.readCatalog()).map(entry=>entry.id);};
  assert.deepEqual(await ids('lane','l1'),rows.map(entry=>entry.id));assert.deepEqual(await ids('bus','master'),rows.map(entry=>entry.id).filter(id=>!['native-reverse','native-normalize'].includes(id)));
+});
+test('a plug-in window opens on tracks and on Master; any other bus says why it shows parameters',()=>{
+ assert.equal(busWindowNote({kind:'lane',id:'l1'}),null);assert.equal(busWindowNote({kind:'bus',id:'master'}),null);assert.match(busWindowNote({kind:'bus',id:'bus-1'}),/parameters/);assert.equal(busWindowNote(null),null);
+});
+test('after a reload the saved effects of a bus are read live, like those of a track',()=>{
+ for(const kind of ['lane','bus']){assert.equal(slotsToRead({kind},[{index:null}]),true);assert.equal(slotsToRead({kind},[{index:0}]),false);assert.equal(slotsToRead({kind},undefined),false);}
+ assert.equal(slotsToRead(null,[{index:null}]),false);
 });

@@ -163,6 +163,7 @@ import {mountStudioIcons} from './studio-icons.js';
 import {RemotePluginEditor} from './remote-plugin.js';
 import {CloudPluginEditorLifecycle} from './cloud-plugin-editor.js';
 import {PluginGuiView,pluginGuiSupported,createGuiParameterSync,BUS_PLUGIN_GUI_OPERATIONS} from './plugin-gui-view.js';
+import {busWindowNote,slotsToRead} from './native-bus.js';
 import {editorAvailability,editorNotAvailable,masterEditorBinding} from './plugin-editor-availability.js';
 import {StudioApiClient} from './studio-api-client.js';
 import {LaneInstrumentReplace} from './lane-instrument-replace.js';
@@ -2577,7 +2578,7 @@ function mountMixerSidePanel(row,c){
  host.append(mixerEqSection.element);
 }
 function renderEffects(){if(flLive?.renderEffects(currentMixerRow())){$('#mixer-selected-title').textContent='- '+(currentMixerRow()?.name||'Mixer');return;}const owner=project,row=currentMixerRow(),base=mixerRowChannel(row),scope=JSON.stringify(mixerScope()),state=mixerFxStates.get(mixerFxKey(row)),cached=!state?.reading&&state?.acceptedProject===owner&&state?.readScope===scope&&Array.isArray(state.plugins),c=cached?{...base,plugins:state.plugins}:base,name=c?.name||'Mixer',plugins=normalizeLoadedPlugins(c?.plugins),recovery=!!state?.controller?.pluginMutation?.requiresInspection;$('#mixer-selected-title').textContent='- '+name;
- if(restMixer?.isRestMode&&activeEditor()==='mixer'&&mixerFxReadRequests.has(mixerFxKey(row))&&row?.kind==='lane'&&base?.plugins.some(plugin=>plugin.index===null)&&!cached&&!state?.reading&&!state?.busy&&(state?.requestScope!==scope||state?.requestProject!==owner))queueMicrotask(()=>readMixerFxSlots(base,row,scope).catch(fail));
+ if(restMixer?.isRestMode&&activeEditor()==='mixer'&&mixerFxReadRequests.has(mixerFxKey(row))&&slotsToRead(row,base?.plugins)&&!cached&&!state?.reading&&!state?.busy&&(state?.requestScope!==scope||state?.requestProject!==owner))queueMicrotask(()=>readMixerFxSlots(base,row,scope).catch(fail));
  const indexed=new Map(plugins.filter(plugin=>Number.isInteger(plugin.index)&&plugin.index>=0).map(plugin=>[plugin.index,plugin])),pending=savedSlotPlugins(plugins,indexed),count=Math.max(10,...[...indexed.keys(),...pending.keys()].map(index=>index+1));
  const slots=Array.from({length:count},(_,index)=>{const plugin=indexed.get(index),saved=pending.get(index),shown=plugin?.pending?plugin:!plugin?saved:null;if(shown)return `<div class="effect-slot effect-slot-loaded effect-slot-pending" aria-busy="true"><button class="cloud-plugin-slot" disabled title="Slot ${index+1} · ${esc(shown.name)} (reading its live slot…)"><span class="effect-slot-arrow" aria-hidden="true">▸</span><span class="effect-slot-name">${esc(shown.name)}</span></button></div>`;if(!plugin)return `<button class="effect-slot empty-effect-slot" data-add-effect title="Add an effect to the next free slot" ${!engine.ready?'disabled':''}><span class="effect-slot-arrow" aria-hidden="true">▸</span><span class="effect-slot-name">Slot ${index+1}</span></button>`;
   const known=cached?state.knownBypass?.has(index):(c?.plugins||[]).some(raw=>(raw.index??raw.plugin_index)===index&&typeof raw.bypassed==='boolean'),label=recovery?'Inspect effect operation':`${plugin.name} enabled`,hint=recovery?'Inspect the previous plugin operation before changing bypass':known?`${plugin.bypassed?'Enable':'Bypass'} ${plugin.name}`:'Read this effect’s bypass state in FX options';
@@ -2686,6 +2687,7 @@ async function pluginDialog(c,plugin,{nativeFirst=false}={}){
   const noEditor=reason=>{remoteButton.disabled=true;remoteButton.textContent='No editor window';remoteButton.title=reason;const tab=content.querySelector('[data-plugin-tab="gui"]');if(tab){tab.disabled=true;tab.title=reason;}content.querySelector('.native-plugin-viewport')?.remove();if(d.dataset.pluginTab==='gui')showPluginTab('parameters');d.dataset.pluginNoEditor='true';};
   const typeId=plugin.type_id??plugin.typeId??null,catalogEntry=typeId?[...(pluginCatalogs.effects||[]),...(pluginCatalogs.instruments||[])].find(item=>item?.id===typeId)||null:null;
   const availability=editorAvailability(plugin,catalogEntry);if(!availability.gui)noEditor(availability.reason);
+  const busNote=busWindowNote(editorController.target);if(busNote)noEditor(busNote);
   remoteButton.onclick=async()=>{
    if(remoteButton.disabled)return;
    remoteButton.disabled=true;
@@ -2695,7 +2697,7 @@ async function pluginDialog(c,plugin,{nativeFirst=false}={}){
    const current=()=>d.isConnected&&d.open&&(!viewer||remoteEditor===viewer);
    const allowReopen=()=>{if(current()){remoteButton.disabled=false;remoteButton.textContent='Reopen original cloud plugin GUI';}};
    // Issue #3: Master slots have their own editor routes (same index as listBusPlugins); REST frames, no lane stream.
-   if(editorController.isRestMode&&editorController.target.kind==='bus'&&editorController.target.id==='master'&&pluginGuiSupported(BUS_PLUGIN_GUI_OPERATIONS.filter(id=>editorController.operations.has(id))))try{
+   if(editorController.isRestMode&&editorController.target.kind==='bus'&&editorController.target.id==='master'&&BUS_PLUGIN_GUI_OPERATIONS.every(id=>editorController.operations.has(id)))try{
     assertActive();await engine.flush();assertActive();
     const reply=(await new StudioApiClient().call('listBusPlugins',{path:{project_id:editorController.projectId,bus_id:'master'}})).data;assertActive();
     const resolved=masterEditorBinding(reply,plugin);if(resolved.noEditor){noEditor(resolved.error);toast(resolved.error);return;}if(resolved.error)throw new Error(resolved.error);

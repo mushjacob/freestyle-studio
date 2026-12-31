@@ -9,10 +9,12 @@ let inFlight=0;
 /** Persisted pane EQ writes in flight (history presses can wait for them). */
 export const streetBandEqInFlight=()=>inFlight>0;
 
-export function mountStreetBandEq({projectId,laneId,trackId=null,laneName='Track',fetch,historyFetch=()=>fetch,history=null,historyScope=()=>undefined,log=()=>{},onError=()=>{},document:doc=globalThis.document}={}){
+/** The EQ the Smart Controls show for the output: its first EQ plug-in, or null. The output has no EQ of its own. */
+export const outputEq=effects=>(effects||[]).find(plugin=>(plugin?.type_id??plugin?.typeId??plugin?.type)==='native-eq')||null;
+export function mountStreetBandEq({projectId,laneId:track=null,busId=null,instanceId=null,trackId=null,laneName='Track',fetch,historyFetch=()=>fetch,history=null,historyScope=()=>undefined,log=()=>{},onError=()=>{},document:doc=globalThis.document}={}){
  const element=doc.createElement('div');element.className='sb-eq-pane';element.setAttribute('aria-label',`EQ – ${laneName}`);
  const note=doc.createElement('p');note.className='sb-eq-note';note.setAttribute('role','status');note.textContent='Reading the EQ bands from Freestyle…';element.append(note);
- const scope={projectId,laneId,trackId};let destroyed=false,eq,view=null;
+ const laneId=track||busId,scope={projectId,laneId:track,busId,instanceId,trackId};let destroyed=false,eq,view=null;
  const make=(send,hooks={})=>new LaneEqController({send,...scope,...hooks,log});
  const apply=band=>async(from,to)=>{
   // A fresh, history-scoped writer: checks the band still holds `from`, writes `to`, reads it back.

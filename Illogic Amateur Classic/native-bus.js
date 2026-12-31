@@ -15,3 +15,7 @@ export function askNativeBusEffects(projectId,busId,read,now=Date.now){
 /** These two rewrite the clips of a track. A bus has none, so Freestyle refuses them there. */
 const CLIP_EFFECTS=new Set(['native-reverse','native-normalize']);
 export const clipOnlyEffect=id=>CLIP_EFFECTS.has(id);
+/** Freestyle opens a plug-in's own window on a track and on Master. For any other bus: why there is none, else null. */
+export const busWindowNote=target=>target?.kind==='bus'&&target.id!=='master'?'Freestyle opens plug-in windows on tracks and on Master. On this bus, its parameters are shown.':null;
+/** Slots known only from the saved chain (index null) are read live before use, on tracks and on buses alike. */
+export const slotsToRead=(row,plugins)=>['lane','bus'].includes(row?.kind)&&(plugins||[]).some(plugin=>plugin.index===null);

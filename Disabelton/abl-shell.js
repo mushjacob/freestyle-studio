@@ -321,7 +321,11 @@ export function installAblShell(api){
     track through the Logic shell's hook (shared state.selectedTrack) before ours ran, so our "changed?" check never
     repainted the chip. The chip now always paints from the one shared selection, after every selection, track
     render (rename/undo) and mixer render. */
- function paintTrackChip(){const status=$('#abl-status-track');if(!status)return;const row=state.selectedTrack;let name='';try{name=Number.isInteger(row)&&laneIdOf(row)?String(api.trackName(row)||''):'';}catch{}if(status.textContent!==name)status.textContent=name;}
+ /** The Return or Main whose devices the Device View shows, or null for a track. Browser effects go there. */
+ function shownBus(){try{const devices=view.ablDevices?.view,id=devices?.currentLane?.(),chain=id?devices.chainOf(id):null;return chain?.laneKind==='bus'?{id,name:chain.name}:null;}catch{return null;}}
+ function selectBus(id){try{view.ablDevices?.showLane?.(id);layout.showDetail?.('device');}catch(error){api.fail(error);}}
+ const busIdOf=row=>{try{return JSON.parse(row.dataset.mixerRow)[1]||null;}catch{return null;}};
+ function paintTrackChip(){const status=$('#abl-status-track');if(!status)return;const row=state.selectedTrack;let name='';try{name=shownBus()?.name||(Number.isInteger(row)&&laneIdOf(row)?String(api.trackName(row)||''):'');}catch{}if(status.textContent!==name)status.textContent=name;}
  function selectTrack(row,{showDevice=true}={}){
   if(!Number.isInteger(row))return;state.selectedTrack=row;try{logic?.selectTrack?.(row);}catch{}
   paintTrackChip();
@@ -546,9 +550,10 @@ export function installAblShell(api){
   if(!cell){label.textContent='';cell=doc.createElement('span');cell.className='abl-bus-name';const controls=doc.createElement('span');controls.className='abl-bus-controls';
    controls.innerHTML=`<button type="button" class="abl-bus-activator" data-label=""></button>${main?'':'<button type="button" class="abl-bus-solo" data-label="S" aria-label="Solo"></button>'}<span class="abl-bus-volume" data-label="" role="button" tabindex="-1"></span>`;
    label.append(cell,controls);
+   row.addEventListener('click',event=>{const id=event.target.closest?.('.abl-bus-controls')?null:busIdOf(row);if(id)selectBus(id);});
    controls.addEventListener('click',event=>{const target=event.target.closest?.('button');if(!target)return;event.stopPropagation();const live=busStrips().find(item=>item.dataset.mixerRow===row.dataset.mixerRow);const button=live?.querySelector(target.classList.contains('abl-bus-solo')?'.strip-controls .solo':main?'.abl-main-activator':'.strip-controls .abl-activator:not(.abl-main-activator)');if(button&&!button.disabled)button.click();else api.toast?.('Open the Mixer (⌥⌘M) to change this Return.');});
    controls.addEventListener('dblclick',event=>{if(!event.target.closest?.('.abl-bus-volume'))return;event.stopPropagation();const live=busStrips().find(item=>item.dataset.mixerRow===row.dataset.mixerRow);live?.querySelector('.strip-db')?.dispatchEvent(new (view.MouseEvent||MouseEvent)('dblclick',{bubbles:true}));});}
-  cell.textContent=name;label.title=`${name}: drag its fader in the Mixer (⌥⌘M); double-click the volume box to type a level.`;
+  cell.textContent=name;label.classList.toggle('abl-selected',!!row.dataset.mixerRow&&shownBus()?.id===busIdOf(row));label.title=`${name}: click to show its devices; drag its fader in the Mixer (⌥⌘M); double-click the volume box to type a level.`;
   if(strip){const color=strip.style.getPropertyValue('--abl-track-color');if(color&&!main)row.style.setProperty('--abl-track-color',color);}
   const activator=label.querySelector('.abl-bus-activator'),solo=label.querySelector('.abl-bus-solo'),volume=label.querySelector('.abl-bus-volume');
   const source=main?strip?.querySelector('.abl-main-activator'):strip?.querySelector('.strip-controls .abl-activator:not(.abl-main-activator)');
@@ -614,7 +619,7 @@ export function installAblShell(api){
    if(empty)first=false;}
   paintMainRow();paintTimeRuler();
   for(const button of $$('#track-lanes .abl-activator'))button.setAttribute('aria-pressed',String(!button.classList.contains('off')));
-  for(const label of $$('#track-lanes .track-label[data-track]'))label.classList.toggle('abl-selected',Number(label.dataset.track)===state.selectedTrack);
+  const bus=shownBus();$('#track-lanes')?.classList.toggle('abl-bus-selected',!!bus);for(const label of $$('#track-lanes .track-label[data-track]'))label.classList.toggle('abl-selected',!bus&&Number(label.dataset.track)===state.selectedTrack);
   measureArrangement();paintFold();
  }
 
@@ -627,7 +632,7 @@ export function installAblShell(api){
   launch:(slot,track)=>safe(()=>api.launchClip?api.launchClip(slot.patternId,Number(track)):api.launchPattern(slot.patternId))(),
   // Freestyle #14: scene ▶ starts the row's clips together; a track's ■ stops its slot; Stop All Clips stops all.
   launchScene:(scene,model)=>{const plan=scenePreviews(model,scene);if(plan.overflow)toast(`Freestyle launches at most ${MAX_SCENE_CLIPS} clips at once: ${plan.overflow} clip${plan.overflow===1?' was':'s were'} left out.`);if(plan.skippedAudio&&plan.previews.length)toast('Audio clips of this scene stay silent: Freestyle launches pattern (MIDI) clips only.');return safe(()=>api.launchScene?.({index:scene,previews:plan.previews}))();},
-  selectMain:()=>{try{view.ablDevices?.showLane?.('master');layout.showDetail?.('device');}catch(error){api.fail(error);}},
+  selectMain:()=>selectBus('master'),
   stopTrack:track=>safe(()=>api.stopSessionTrack?api.stopSessionTrack(track.track):api.stopTransport())(),
   stopAll:()=>Promise.resolve(safe(()=>api.stopTransport())()).finally(()=>renderSessionNow()),
   // Live: a double-clicked empty slot gets a new MIDI clip that opens in the Clip View.
@@ -973,7 +978,7 @@ export function installAblShell(api){
    const item={id:entry.id,type:entry.id,name:entry.name,kind:entry.kind,category:state.browserCategory};try{event.dataTransfer.setData(DEVICE_MIME,JSON.stringify(item));event.dataTransfer.setData('text/plain',entry.name);event.dataTransfer.effectAllowed='copy';}catch{}});
   // Live: double-click (or Enter) loads the device onto the selected track; ↑ / ↓ move the selection.
   const pickRow=row=>{for(const other of deviceList.querySelectorAll('.abl-device-row.selected'))other.classList.remove('selected');row?.classList.add('selected');row?.setAttribute('aria-selected','true');};
-  const loadRow=row=>{const entry=row&&boundCatalog?.find?.(row.dataset.catalogId);if(!entry)return;if(entry.hostGated)return toast(`${entry.name} is not installed on this Freestyle host.`);loadDeviceOnTrack(state.selectedTrack,{id:entry.id,type:entry.id,name:entry.name,kind:entry.kind,category:state.browserCategory});};
+  const loadRow=row=>{const entry=row&&boundCatalog?.find?.(row.dataset.catalogId);if(!entry)return;if(entry.hostGated)return toast(`${entry.name} is not installed on this Freestyle host.`);const item={id:entry.id,type:entry.id,name:entry.name,kind:entry.kind,category:state.browserCategory},bus=shownBus();if(bus)loadDeviceOnBus(bus.id,item);else loadDeviceOnTrack(state.selectedTrack,item);};
   on(deviceList,'click',event=>{const row=event.target?.closest?.('.abl-device-row');if(row){pickRow(row);try{row.focus({preventScroll:true});}catch{}}});
   on(deviceList,'dblclick',event=>{const row=event.target?.closest?.('.abl-device-row');if(row){event.preventDefault();pickRow(row);loadRow(row);}});
   on(deviceList,'keydown',event=>{const row=event.target?.closest?.('.abl-device-row');if(!row)return;if(event.key==='Enter'){event.preventDefault();event.stopPropagation();loadRow(row);}else if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();event.stopPropagation();let next=row;do{next=event.key==='ArrowDown'?next.nextElementSibling:next.previousElementSibling;}while(next&&!next.classList.contains('abl-device-row'));if(next){pickRow(next);next.focus();}}});
@@ -1001,12 +1006,15 @@ export function installAblShell(api){
  on($('#track-lanes'),'drop',event=>{
   const raw=event.dataTransfer?.getData?.('application/x-abl-device');if(!raw)return;event.preventDefault();event.stopPropagation();
   let item=null;try{item=JSON.parse(raw);}catch{return toast('That device could not be read.');}
+  const busRow=event.target?.closest?.('.abl-main-row,.abl-return-row'),busId=busRow&&busIdOf(busRow);if(busId){selectBus(busId);loadDeviceOnBus(busId,item);return;}
   const lane=event.target?.closest?.('.track-lane'),row=Number(lane?.querySelector('.track-label[data-track]')?.dataset.track),laneId=Number.isInteger(row)?laneIdOf(row):null;
   // QA r10: Live selects the track a device is dropped on (header or lane) and shows its Device View, so the
   // placeholder and the confirmed device appear on that track — not on the previously selected one.
   if(laneId)selectTrack(row);
   loadDeviceOnTrack(row,item,{select:false});
  });
+ /** Browser effect → a Return or Main: the same drop event with the bus as its place. */
+ function loadDeviceOnBus(laneId,item){if(doc.dispatchEvent(new (view.CustomEvent||CustomEvent)('abl:device-drop',{cancelable:true,detail:{track:null,laneId,item}})))toast('Devices are still loading: add the device again in a moment.');}
  /** Browser device → track (drop, double-click or Enter): the devices lane loads it; the Device View shows that track. */
  function loadDeviceOnTrack(row,item,{select=true}={}){
   const laneId=Number.isInteger(row)?laneIdOf(row):null;if(select&&laneId)selectTrack(row);

@@ -34,7 +34,8 @@
 .abl-device-chain .abl-device-title{background:var(--abl-track-color,var(--abl-dev-title));color:#111}
 .abl-device-chain .abl-device.off .abl-device-title{background:color-mix(in srgb,var(--abl-track-color,var(--abl-dev-title)) 45%,#bdbdbd)}
 .abl-device-title button{all:unset;box-sizing:border-box;cursor:default;font:10px/14px var(--abl-dev-font)}
-.abl-device-activator{width:12px;height:12px;border-radius:50%;border:1px solid #3a3a3a;background:#8e8e8e;flex:0 0 12px}
+/* Two classes: the title bar's button reset above would otherwise leave this button without a size. */
+.abl-device-title .abl-device-activator{width:12px;height:12px;box-sizing:border-box;border-radius:50%;border:1px solid #3a3a3a;background:#8e8e8e;flex:0 0 12px}
 .abl-device-activator.on{background:var(--abl-dev-orange)}
 .abl-device-activator.unknown{background:repeating-linear-gradient(45deg,#8e8e8e 0 2px,#b0b0b0 2px 4px)}
 .abl-device-activator:disabled{opacity:.6}

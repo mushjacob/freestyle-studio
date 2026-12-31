@@ -126,6 +126,7 @@ import {patternPlaybackAt} from './playback-view.js';
 import {CloudLibraryBrowser} from './library-browser.js';
 import {LibraryDragDiagnostics} from './library-drag-diagnostics.js';
 import {inspectLibraryPreviewError} from './library-preview-error.js';
+import {clipOnlyEffect,busWindowNote,slotsToRead} from './native-bus.js';
 import {openMixerTools,openPasteChannelStripSheet,MixerToolsController,normalizeLoadedPlugins,expectedPluginFields,NATIVE_PLUGIN_CATALOG} from './mixer-tools.js';
 import {pluginDisplayName} from './plugin-names.js';
 import {fxSlotMenuItems,savedSlotPlugins} from './mixer-fx-slot-menu.js';
@@ -1859,7 +1860,7 @@ function mountMixerSidePanel(row,c){
  host.append(mixerEqSection.element);
 }
 function renderEffects(){const owner=project,row=currentMixerRow(),base=mixerRowChannel(row),scope=JSON.stringify(mixerScope()),state=mixerFxStates.get(mixerFxKey(row)),cached=!state?.reading&&state?.acceptedProject===owner&&state?.readScope===scope&&Array.isArray(state.plugins),c=cached?{...base,plugins:state.plugins}:base,name=c?.name||'Mixer',plugins=normalizeLoadedPlugins(c?.plugins),recovery=!!state?.controller?.pluginMutation?.requiresInspection;$('#mixer-selected-title').textContent='- '+name;
- if(restMixer?.isRestMode&&activeEditor()==='mixer'&&mixerFxReadRequests.has(mixerFxKey(row))&&row?.kind==='lane'&&base?.plugins.some(plugin=>plugin.index===null)&&!cached&&!state?.reading&&!state?.busy&&(state?.requestScope!==scope||state?.requestProject!==owner))queueMicrotask(()=>readMixerFxSlots(base,row,scope).catch(fail));
+ if(restMixer?.isRestMode&&activeEditor()==='mixer'&&mixerFxReadRequests.has(mixerFxKey(row))&&slotsToRead(row,base?.plugins)&&!cached&&!state?.reading&&!state?.busy&&(state?.requestScope!==scope||state?.requestProject!==owner))queueMicrotask(()=>readMixerFxSlots(base,row,scope).catch(fail));
  const indexed=new Map(plugins.filter(plugin=>Number.isInteger(plugin.index)&&plugin.index>=0).map(plugin=>[plugin.index,plugin])),pending=savedSlotPlugins(plugins,indexed),count=Math.max(10,...[...indexed.keys(),...pending.keys()].map(index=>index+1));
  const slots=Array.from({length:count},(_,index)=>{const plugin=indexed.get(index),saved=pending.get(index),shown=plugin?.pending?plugin:!plugin?saved:null;if(shown)return `<div class="effect-slot effect-slot-loaded effect-slot-pending" aria-busy="true"><button class="cloud-plugin-slot" disabled title="Slot ${index+1} · ${esc(shown.name)} (reading its live slot…)"><span class="effect-slot-arrow" aria-hidden="true">▸</span><span class="effect-slot-name">${esc(shown.name)}</span></button></div>`;if(!plugin)return `<button class="effect-slot empty-effect-slot" data-add-effect title="Add an effect to the next free slot" ${!engine.ready?'disabled':''}><span class="effect-slot-arrow" aria-hidden="true">▸</span><span class="effect-slot-name">Slot ${index+1}</span></button>`;
   const known=cached?state.knownBypass?.has(index):(c?.plugins||[]).some(raw=>(raw.index??raw.plugin_index)===index&&typeof raw.bypassed==='boolean'),label=recovery?'Inspect effect operation':`${plugin.name} enabled`,hint=recovery?'Inspect the previous plugin operation before changing bypass':known?`${plugin.bypassed?'Enable':'Bypass'} ${plugin.name}`:'Read this effect’s bypass state in FX options';
@@ -1885,7 +1886,7 @@ function logicRowPlugins(row){
  const scope=JSON.stringify(mixerScope()),state=mixerFxStates.get(mixerFxKey(row)),cached=!state?.reading&&state?.acceptedProject===project&&state?.readScope===scope&&Array.isArray(state.plugins),base=mixerRowChannel(row),c=cached?{...base,plugins:state.plugins}:base;
  const known=index=>cached?!!state.knownBypass?.has(index):(base?.plugins||[]).some(raw=>(raw.index??raw.plugin_index)===index&&typeof raw.bypassed==='boolean');
  const live=normalizeLoadedPlugins(c?.plugins).filter(plugin=>Number.isInteger(plugin.index)&&plugin.index>=0).map(plugin=>({...plugin,bypassKnown:known(plugin.index)}));
- const saved=row.kind==='lane'&&!cached?savedChainPlugins(row.rawPersisted?.pluginChain).filter(plugin=>!live.some(item=>item.index===plugin.index)).map(plugin=>({...plugin,bypassKnown:false})):[];
+ const saved=!cached?savedChainPlugins(row.rawPersisted?.pluginChain).filter(plugin=>!live.some(item=>item.index===plugin.index)).map(plugin=>({...plugin,bypassKnown:false})):[];
  return{plugins:[...live,...saved].sort((a,b)=>a.index-b.index),c,state,cached};
 }
 function logicStripColor(row){if(row?.kind!=='lane')return row?.id==='master'?'#8a8d93':'#4f86c6';
@@ -1962,7 +1963,7 @@ async function insertLogicPlugin(row,c,controller,entry,{openWindow=true}={}){
  const body=controller.pluginMutation?.result?.structuredContent??controller.pluginMutation?.result,instance=body?.instanceId??body?.response?.instance_id??body?.response?.instanceId;
  const added=controller.plugins.find(plugin=>(plugin.instance_id??plugin.instanceId??plugin.id)===instance)||controller.plugins.find(plugin=>!before.has(plugin.instance_id??plugin.instanceId??plugin.id));
  const key=mixerFxKey(row);mixerFxStates.set(key,{plugins:controller.plugins,savedOnly:controller.savedOnlyPlugins(),knownBypass:controller.knownBypassIndexes,readScope:JSON.stringify(mixerScope()),acceptedProject:project,requestScope:JSON.stringify(mixerScope()),requestProject:project});renderEffects();
- toast(`${entry.name} added to ${row.name||'this track'}.`);
+ toast(`${entry.name} added to ${row.kind==='bus'&&row.id===ABL_MAIN_ID?'Main':row.name||'this track'}.`);
  // QA r9: Studio Pro adds every chain plug-in with openEditor:false and Live opens no window for a built-in device, so a
  // Disabelton Browser/Device drop (openWindow:false) shows the device in the Device View only; nothing auto-opens.
  if(openWindow&&added&&Number.isInteger(added.index))return pluginDialog({...c,plugins:controller.plugins},added,{nativeFirst:true});
@@ -2090,9 +2091,9 @@ export {toggleMixer,toggleAutomationView,mountInspectorStrips};
 /* ---------- Disabelton devices lane (abl-devices.js): Device View, Drum Rack, Live mixers, Automation Mode ----------
  * Presentation lives in abl-dev-*.js / abl-mixer.js / abl-auto.js; every action below reuses the guarded paths above. */
 var ablDevices=null;
-/** Freestyle #3: the Main track (the master bus) has a real effect chain, shown in the Device View as laneId 'master'. */
+/** Freestyle #3: a bus (Main = the master bus, and the Returns) has a real effect chain, shown in the Device View with its bus id as laneId. */
 const ABL_MAIN_ID='master';
-function ablLaneRow(laneId){return laneId?currentMixerModel().rows.find(row=>laneId===ABL_MAIN_ID?row.kind==='bus'&&row.id===ABL_MAIN_ID:row.kind==='lane'&&row.id===laneId)||null:null;}
+function ablLaneRow(laneId){if(!laneId)return null;const {rows}=currentMixerModel(),of=kind=>rows.find(row=>row.kind===kind&&row.id===laneId);return of('lane')||of('bus')||null;}
 function ablRequireRow(laneId){const row=ablLaneRow(laneId);if(!row)throw new Error('That track is no longer in the mixer. Select it again.');return row;}
 /** Live Mixer strips on another host: the same MixerStripView callbacks as the main Mixer, Live taper and decoration. */
 function mountAblMixerStrips(element,{stripClass='abl-mixer-strip',idAttribute='ablMixer',onRendered=null,levelScale=null,formatLevel=null}={}){
@@ -2196,6 +2197,7 @@ async function ablAddPlugin(laneId,ref){
  if(!engine.ready)return openCloudPanel();
  if((ref?.kind==='instrument'||ref?.category==='instruments')&&ablLaneRow(laneId)?.laneKind==='instrument'&&ablOwnInstrument(laneId))return ablReplaceInstrument(laneId,ref);
  const row=ablRequireRow(laneId),c=mixerRowChannel(row),controller=new MixerToolsController(scopedMixerOptions(c));
+ if(row.kind==='bus'){const place=laneId===ABL_MAIN_ID?'Main':row.name||'a Return';if(ref?.kind==='instrument')throw new Error(`Instruments go on a track. ${place} takes audio effects.`);if(clipOnlyEffect(ref?.id))throw new Error(`${ref.name||'This effect'} works on clips: add it to a track, not to ${place}.`);}
  // QA r9: a Browser drop waited ~0.9 s for a full catalog read before the add. The Browser already lists the paged
  // catalog of this project (window.ablDevices.catalog, read with project_id = host availability): a ref it resolves is
  // added from that cache at once; only a ref it cannot resolve reads the catalog.
@@ -2278,18 +2280,18 @@ function ablLoadAutomationDevice(laneId,instanceId){const row=ablRequireRow(lane
 function ablArmState(laneId){const tools=window.vegetableStudio?.regionTools,kind=ablLaneRow(laneId)?.laneKind,recordable=RECORD_LANE_KINDS.has(kind)||MIDI_RECORD_LANE_KINDS.has(kind),recording=!!(engine.recorder?.recording||engine.recordingContext||ablMidiTake.active);return{available:!!tools&&recordable&&!recording,armed:tools?.recordState?.armed===laneId,midi:MIDI_RECORD_LANE_KINDS.has(kind),reason:!recordable?'Arm Recording: this track cannot record':recording?'Arm Recording: wait until the current take is saved':''};}
 function ablToggleArm(laneId){const tools=window.vegetableStudio?.regionTools,state=ablArmState(laneId);if(!tools||!state.available)throw new Error(state.reason||'Arm Recording is unavailable.');const next=tools.recordState.armed===laneId?null:laneId;if(tools.arm)tools.arm(next,ablLaneRow(laneId)?.laneKind);else tools.recordState.armed=next;tools.paintTrackRecord?.();toast(tools.recordState.armed?`Armed: ${ablLaneRow(laneId)?.name||'track'}`:'Arm off');}
 queueMicrotask(()=>{try{ablDevices=installAblDevices({document,menu,toast,fail,log:clientLog,ready:()=>!!engine.ready&&!!mixerStripViewOptions,projectId:()=>engine.ready?`${engine.projectId}|${engine.loadVersion||0}`:null,
- selectedLaneId:()=>{const row=currentMixerRow();return row?.kind==='lane'?row.id:row?.kind==='bus'&&row.id===ABL_MAIN_ID&&selectedMixerKey===row.key?ABL_MAIN_ID:null;},selectLane:laneId=>{selectedMixerKey=laneId===ABL_MAIN_ID?mixerRowKey('bus',ABL_MAIN_ID):mixerRowKey('lane',laneId);mixerChannel=laneId;renderMixer();},
+ selectedLaneId:()=>{const row=currentMixerRow();return row?.kind==='lane'||row?.kind==='bus'&&selectedMixerKey===row.key?row.id:null;},selectLane:laneId=>{selectedMixerKey=mixerRowKey(ablLaneRow(laneId)?.kind==='bus'?'bus':'lane',laneId);mixerChannel=laneId;renderMixer();},
  deviceChain:ablDeviceChain,channelFor:laneId=>mixerRowChannel(ablRequireRow(laneId)),
  requestChainRead:laneId=>{const row=ablLaneRow(laneId);if(row&&!logicRowPlugins(row).cached)return readMixerFxSlots(mixerRowChannel(row),row,JSON.stringify(mixerScope()),{device:true});},
  toggleBypass:(laneId,plugin)=>{const row=ablRequireRow(laneId);return bypassEffectSlot(logicRowPlugins(row).c,plugin,row,JSON.stringify(mixerScope()),project);},
  openPluginWindow:(laneId,plugin,{configure=false}={})=>{const row=ablRequireRow(laneId);return pluginDialog(logicRowPlugins(row).c,plugin,{nativeFirst:true,configure});},
- removePlugin:(laneId,plugin)=>{const row=ablRequireRow(laneId);return editEffectSlot(logicRowPlugins(row).c,plugin,row,JSON.stringify(mixerScope()),project,async(controller,current)=>{await controller.remove(current);return `${logicPluginName(plugin)} deleted from ${row.name||'the track'}.`;});},
+ removePlugin:(laneId,plugin)=>{const row=ablRequireRow(laneId);return editEffectSlot(logicRowPlugins(row).c,plugin,row,JSON.stringify(mixerScope()),project,async(controller,current)=>{await controller.remove(current);return `${logicPluginName(plugin)} deleted from ${row.id==='master'?'Main':row.name||'the track'}.`;});},
  movePlugin:(laneId,plugin,to)=>{const row=ablRequireRow(laneId);return editEffectSlot(logicRowPlugins(row).c,plugin,row,JSON.stringify(mixerScope()),project,async(controller,current)=>{await controller.move(current,to);return `${logicPluginName(plugin)} moved.`;});},
  openAddMenu:(laneId,event,rect)=>addLogicPlugin(ablRequireRow(laneId),event,rect),addPlugin:ablAddPlugin,catalogScope:()=>engine.ready?engine.projectId:'',readCatalogPage:({cursor,limit})=>{const row=currentMixerModel().rows.find(item=>item.kind==='lane');if(!engine.ready||!row)throw new Error('Open a Freestyle cloud project first.');return new MixerToolsController(scopedMixerOptions(mixerRowChannel(row))).call('list_plugin_catalog',{project_id:engine.projectId,limit,include_presets:true,...cursor?{cursor}:{}});},
  loadParameters:ablLoadDeviceParameters,recordParameterStep:packet=>recordPluginParameterHistory(packet),historyScope:()=>engine.patternHistory?.context?.(),idle:pluginDialogIdle,quiet:()=>!workspaceBusy()&&!engine.patternHistory?.reserved?.length&&!engine.loading&&!engine.applying,gestureActive:()=>!!engine.interacting||!!document.querySelector('#piano-keys[data-audition-state="active"],#piano-keys[data-audition-state="connecting"],[data-audition-state="active"],[data-audition-state="connecting"]'),
  // Freestyle now pushes a fresh editor frame after every parameter write, so an open plug-in window repaints by itself.
  refreshGui:()=>{},parameterMenu:ablParameterMenu,
- mountLaneEq:(element,laneId)=>{const row=ablLaneRow(laneId);if(!row||row.kind!=='lane'||!restMixer?.isRestMode||!eqSupported(STUDIO_API_OPERATIONS))return null;const c=mixerRowChannel(row),options=scopedMixerOptions(c),section=mountAblEqEight({projectId:engine.projectId,laneId,trackId:engine.session.trackId??null,laneName:row.name||'Track',fetch:options.fetch,historyFetch:()=>scopedMixerOptions(c,{historyStep:true}).fetch,history:engine.patternHistory,historyScope:()=>engine.patternHistory?.context?.(),log:clientLog,onError:fail,idle:pluginDialogIdle});element.append(section.element);return section;},
+ mountLaneEq:(element,laneId,instanceId=null)=>{const row=ablLaneRow(laneId);if(!row||!restMixer?.isRestMode||!eqSupported(STUDIO_API_OPERATIONS,row.kind))return null;const c=mixerRowChannel(row),options=scopedMixerOptions(c),section=mountAblEqEight({projectId:engine.projectId,[row.kind==='bus'?'busId':'laneId']:laneId,instanceId,trackId:engine.session.trackId??null,laneName:row.name||'Track',fetch:options.fetch,historyFetch:()=>scopedMixerOptions(c,{historyStep:true}).fetch,history:engine.patternHistory,historyScope:()=>engine.patternHistory?.context?.(),log:clientLog,onError:fail,idle:pluginDialogIdle});element.append(section.element);return section;},
  selectPad:ablSelectPad,auditionPad:ablPadAudition,padMenu:(event,channelId)=>channelMenu(event,channelId),renamePad:(channelId,name)=>{const c=project.channels.find(item=>item.id===channelId);if(!c)return;return channelOpsReady(c)?updateRackChannel(c,{name},'Rename'):edit(()=>c.name=name);},removePad:channelId=>{const c=project.channels.find(item=>item.id===channelId);if(!c)return;if(project.channels.length===1)return toast('A project keeps at least one channel.');return channelOpsReady(c)?rackChannelEdit(c,ops=>ops.remove(c.patternId,c.sourceId,{label:`Delete ${c.name}`})):deleteChannelConfirm(c);},addPadInstrument:(ref,patternId,slot)=>ablAddPadInstrument(ref,patternId,slot),setPadVolume:(channelId,value)=>{const c=project.channels.find(item=>item.id===channelId);if(!c)return;return channelOpsReady(c)?updateRackChannel(c,{volume:value},'Volume'):edit(()=>c.volume=value);},setPadPan:(laneId,before,value)=>{const row=ablRequireRow(laneId);return mixerControl({row,before,value,scope:mixerScope()},'pan');},openPadPlugin:channelId=>togglePluginWindow(channelId),selectPattern:id=>selectPattern(id),
  togglePadMute:channelId=>{const c=project.channels.find(item=>item.id===channelId);if(c)edit(()=>c.mute=!c.mute);},togglePadSolo:channelId=>{const c=project.channels.find(item=>item.id===channelId);if(c)edit(()=>c.solo=!c.solo);},
  addPadSound:(raw,patternId)=>{const item=JSON.parse(raw);if(item?._libraryView==='rack-channel')return;if(!item?.id||!cloudLibrary)throw new Error('Choose a sound returned by the cloud library.');if(patternId&&project.selectedPattern!==patternId)selectPattern(patternId);return cloudLibrary.execute(()=>cloudLibrary.addSound(item));},
@@ -2450,7 +2452,8 @@ async function pluginDialog(c,plugin,{nativeFirst=false,configure=false}={}){
   // Single-click channel opening shows the native GUI at once, like FL; typed parameters keep loading behind it.
   // QA r9: a built-in (native) effect has no engine editor target (its GUI open answered 409 target_not_loaded twice), and
   // a slot the engine already reported as not loaded is not asked again: both open on the built-in parameter editor.
-  if(nativeFirst&&!eqTab){if(pluginGuiUnavailable(c,plugin))showPluginTab('parameters');else remoteButton.onclick();}
+  const busNote=busWindowNote(editorController.target);if(busNote){remoteButton.disabled=true;remoteButton.textContent='No plug-in window on a Return';remoteButton.title=busNote;if(!eqTab)showPluginTab('parameters');}
+  if(nativeFirst&&!eqTab&&!busNote){if(pluginGuiUnavailable(c,plugin))showPluginTab('parameters');else remoteButton.onclick();}
   // Freestyle #6: a device without an editor shows its parameter panel only (no GUI tab, no editor request).
   if(pluginIsBuiltIn(plugin)){const tab=content.querySelector('[data-plugin-tab="gui"]');if(tab)tab.hidden=true;remoteButton.disabled=true;remoteButton.title='This built-in device has no plug-in window; its parameters are shown.';if(d.dataset.pluginTab==='gui')showPluginTab('parameters');}
   // Disabelton Device View "+N" (Configure): the typed parameter list, the GUI still opens behind it.
