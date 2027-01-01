@@ -19,7 +19,7 @@ export function openSaveAsDialog({engine,getProject,dialog,openLibrary,onStatus=
    if(!d.isConnected)return;
    status.textContent=error.duplicateProjectId?`The copy was created. ${error.message}`:`${error.message} Check your cloud projects before submitting another copy.`;
    // Retrying the open uses the returned identity, never another duplicate call.
-   if(error.duplicateProjectId){const open=d.ownerDocument.createElement('button');open.type='button';open.textContent='Open saved copy';open.className='save-as-open-copy';open.onclick=async()=>{open.disabled=true;try{await engine.load(error.duplicateProjectId);d.close();}catch(failure){status.textContent=failure.message;open.disabled=false;}};recovery.append(open);}
+   if(error.duplicateProjectId){const open=d.ownerDocument.createElement('button');open.type='button';open.textContent='Open saved copy';open.className='save-as-open-copy';open.onclick=async()=>{open.disabled=true;try{await engine.openProject(error.duplicateProjectId);d.close();}catch(failure){status.textContent=failure.message;open.disabled=false;}};recovery.append(open);}
    const browse=d.ownerDocument.createElement('button');browse.type='button';browse.textContent='Open cloud projects';browse.className='save-as-library';browse.onclick=()=>{d.close();openLibrary();};recovery.append(browse);
   }
  };

@@ -9,11 +9,13 @@ const LIVE_EVERY_MS=160;
  * Freestyle has answered. One that was never open shows what a new one is set to. */
 const seen=new Map(),setTo=new Map();
 const remembered=(type,id)=>(seen.get(type)||settingsOf(type)).map(item=>{const value=setTo.get(id)?.get(item.index)??(Number.isFinite(item.reset)?item.reset:item.control.value);return{...item,control:{...item.control,value}};});
-export const faceItems=(controller,type)=>controller.parameters.map(parameter=>{const control=controller.parameterControl(parameter,{shown:true});return control&&{id:type==='tuun'?slug(parameter.name):parameter.id,index:parameter.index,name:parameter.name,control,choices:parameter.choices??null,reset:Number(control.form==='physical'?parameter.physicalDefault??NaN:parameter.default??NaN)};}).filter(Boolean);
+/** Freestyle has no names yet for the choices of some settings; ours stand in for them. */
+const named=(type,id)=>settingsOf(type).find(item=>item.id===id)?.choices??null;
+export const faceItems=(controller,type)=>controller.parameters.map(parameter=>{const control=controller.parameterControl(parameter,{shown:true});return control&&{id:type==='tuun'?slug(parameter.name):parameter.id,index:parameter.index,name:parameter.name,control,choices:parameter.choices??named(type,parameter.id),reset:Number(control.form==='physical'?parameter.physicalDefault??NaN:parameter.default??NaN)};}).filter(Boolean);
 /**
  * begin(index)         a control is taken: remember its value for Undo
- * write(index,value,early)   it was let go: save it, one Undo step. `early`: Freestyle has not sent the settings yet; `was` is the value
- *                      shown until now, only remembered, and now() the number of the setting once they are here
+ * write(changes)       [{index,value,early}] were let go: save them, one Undo step. `early`: Freestyle has not sent the settings yet;
+ *                      `was` is the value shown until now, only remembered, and now() the number of the setting once they are here
  * quiet()              an Undo is being carried out: nothing is sent while the control moves, only when it is let go
  * menu(event,index)    right click
  * area()               the part of the page windows may cover
@@ -31,7 +33,7 @@ export function mountPluginFaceTab({dialog,content,controller,plugin,begin,write
   if(!loaded())return;begin(item.index);if(quiet())return;if(controller.liveParameter(plugin,item.index,value)!=='unavailable')return;
   const waiting=timers.get(item.index);if(waiting){waiting.value=value;return;}const entry={value};timers.set(item.index,entry);entry.timer=setTimeout(()=>{timers.delete(item.index);Promise.resolve(controller.queueParameter(plugin,item.index,entry.value)).catch(()=>{});},LIVE_EVERY_MS);
  };
- const commit=(item,value)=>{clearTimeout(timers.get(item.index)?.timer);timers.delete(item.index);Promise.resolve(write(item.index,value,loaded()?undefined:{was:item.control.value,now:()=>faceItems(controller,type).find(other=>other.id===item.id)?.index})).catch(()=>{});};
+ const commit=changes=>{for(const {item}of changes){clearTimeout(timers.get(item.index)?.timer);timers.delete(item.index);}Promise.resolve(write(changes.map(({item,value})=>({index:item.index,value,...loaded()?{}:{early:{was:item.control.value,now:()=>faceItems(controller,type).find(other=>other.id===item.id)?.index}}})))).catch(()=>{});};
  const face=mount({host:panel,type,items,read,live,commit,menu:(event,item)=>{if(loaded())menu(event,item.index);}});
  // The whole window is in sight, wherever it opened: it moves, and on a very low screen its face gets a little smaller.
  let placed=false,at=null;const fit=()=>{const {defaultView:view}=doc,css=view?.getComputedStyle?.(dialog),left=parseFloat(css?.left),top=parseFloat(css?.top);if(!Number.isFinite(left)||!Number.isFinite(top)||at&&at!==dialog.style.left+dialog.style.top)return;

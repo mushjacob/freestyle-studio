@@ -26,6 +26,17 @@ const fade=(x,w,h,out)=>{
  const part=clamp(x.value('duration_sec',2)/30)**.6,mid=h/2,step=w/HITS.length,gain=at=>clamp((out?1-at:at)/Math.max(.004,part)),edge=(out?1-part:part)*w,row=(cls,level)=>`<path class="hits wide ${cls}" d="${HITS.map((_,i)=>{const size=(.55+.4*Math.abs(Math.sin(i*1.31)))*level((i+.5)/HITS.length)*mid*.9;return`M${n((i+.5)*step)} ${n(mid-size)}V${n(mid+size)}`;}).join('')}"/>`;
  return`${row('ghost',()=>1)}${row('',gain)}<path class="limit" d="${out?`M0 6H${n(edge)}L${w} ${n(mid)}`:`M0 ${n(mid)}L${n(edge)} 6H${w}`}"/>${dot(edge,6,6)}`;
 };
+/** One band of an equaliser in dB, `far` from its frequency (natural logarithm: 0.69 is an octave). `shape` counts as Freestyle does. */
+export function bandCurve({gain,q=.7,shape=0},far){
+ const rise=soft=>1/(1+Math.exp(-far*soft)),bump=Math.exp(-((far*1.6)**2))*gain*.25,pass=(ratio,width)=>-10*Math.log10(Math.max(1e-9,(1-ratio**2)**2+(ratio/width)**2));
+ switch(shape){
+  case 3:return gain/(1+(Math.abs(far)*Math.max(.25,q)*1.2)**6);
+  case 4:return gain*(1-rise(3.2));case 5:return gain*(1-rise(3.2))-bump;case 6:return gain*(1-rise(2));case 14:return gain*(1-rise(1.3));
+  case 7:return gain*rise(3.2);case 8:return gain*rise(3.2)-bump;case 9:return gain*rise(2);case 15:return gain*rise(1.3);
+  case 10:return pass(Math.exp(far),.707);case 11:return pass(Math.exp(far),Math.max(.3,q));case 12:return pass(Math.exp(-far),.707);case 13:return pass(Math.exp(-far),Math.max(.3,q));
+  default:return gain*Math.exp(-((Math.abs(far)*Math.max(.25,q)**.75)**2));
+ }
+}
 export const ARTS={
  /** Reverb: a room that grows; the walls get darker with damping, the tail longer with size. */
  room(x,{w,h,t}){
@@ -195,7 +206,7 @@ export const ARTS={
  },
  /** Equaliser: every band with its own handle, and their sum. */
  eq(x,{w,h}){
-  const bands=x.curve(),y=gain=>h/2-gain/30*(h/2-14),one=(band,part)=>band.gain*Math.exp(-((Math.abs(part-logHz(band.hz,w)/w)*6.9*Math.max(.25,band.q)**.75)**2)),points=curve(w,3,(px,part)=>clamp(y(bands.reduce((sum,band)=>sum+(band.on?one(band,part):0),0)),2,h-2));
+  const bands=x.curve(),y=gain=>h/2-gain/30*(h/2-14),one=(band,part)=>bandCurve(band,(part-logHz(band.hz,w)/w)*Math.log(1000)),points=curve(w,3,(px,part)=>clamp(y(bands.reduce((sum,band)=>sum+(band.on?one(band,part):0),0)),2,h-2));
   return`${hzMarks(w,h)}${mesh(w,h,1,6)}<path class="line thin" d="M0 ${h/2}H${w}"/>${bands.map((band,i)=>band.on?`<g class="b${i%8}">${area([[0,h/2],...curve(w,4,(px,part)=>clamp(y(one(band,part)),2,h-2)),[w,h/2]],'area soft')}</g>`:'').join('')}${line(points,'line strong')}${bands.map((band,i)=>`<g class="b${i%8} handle${band.on?'':' off'}">${dot(logHz(band.hz,w),clamp(y(band.gain),10,h-10),9)}${text(logHz(band.hz,w),clamp(y(band.gain),10,h-10)+3.5,i+1,'tag mid in')}</g>`).join('')}`;
  },
  /** One big level. */

@@ -8,6 +8,14 @@
 const differs=({before,value})=>Number.isFinite(before)&&Math.abs(before-value)>1e-9;
 /** What a turn, or an Undo of it, shows: before anything Freestyle says, and before a saved step unless that one was pressed later. */
 export const turnedValue=(controller,index)=>{const turn=controller?.turnedValues?.get(index);return turn&&!(controller.turnHolds?.get(index)?.at>turn.at)?turn.value:undefined;};
+/** Small steps of the wheel or an arrow key are one turn: `finish` is called once, when the hand has rested for `ms`. */
+const resting=new Set();
+export function restingTurn(finish,ms){
+ let timer=null;const stop=()=>{clearTimeout(timer);timer=null;resting.delete(end);},end=()=>{if(timer===null)return;stop();finish();};
+ return{get waiting(){return timer!==null;},step(){clearTimeout(timer);timer=setTimeout(end,ms);resting.add(end);},end,stop};
+}
+/** Undo and Redo come after what was turned before them, also when the hand has not rested yet. */
+export const finishTurns=()=>{for(const end of [...resting])end();};
 export function createKnobTurns({presses=()=>0,clock=()=>0,place=()=>Promise.resolve(null),free=()=>true,scope=()=>undefined,settled=()=>{}}={}){
  const turns=[],undone=[],groups=new Map(),keys=new WeakMap(),groupOf=controller=>groups.get(keys.get(controller));/* not saved yet · on the screen: not saved yet, or a key press on it is still being carried out */const line=[];let waiting=0,tail=Promise.resolve(),order=0;const single=new WeakMap();
  const shownBy=controller=>{const group=groupOf(controller);if(group)return group;let one=single.get(controller);if(!one)single.set(controller,one={preview:controller.historyPreviewValues||=new Map(),holds:controller.turnHolds=new Map()});return one;};

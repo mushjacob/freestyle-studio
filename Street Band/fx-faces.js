@@ -137,7 +137,7 @@ export function reader(items,read,{as={},faders=[],bands=[],crossovers=[]}={}){
   at:(id,fallback=0)=>{const item=find(id);return item?turnOf(item.control,read(item)):fallback;},
   value:(id,fallback=0)=>{const item=find(id),value=item?Number(read(item)):NaN;return Number.isFinite(value)?value:fallback;},
   notes:()=>{const key=find('key'),scale=find('scale');return scaleNotes(key?tunerIndex('key',read(key)):0,scale?TUNER.scale[tunerIndex('scale',read(scale))]:'Chromatic');},
-  curve:()=>bands.map(band=>{const get=(name,fallback)=>{const item=band.fields.get(name),value=item?Number(read(item)):NaN;return Number.isFinite(value)?value:fallback;};return{on:get('enabled',1)>=.5,hz:restingHz(band,bands.length,item=>Number(read(item)))??get('frequency_hz',1000),gain:get('gain_db',0),q:get('q',1)};}),
+  curve:()=>bands.map(band=>{const get=(name,fallback)=>{const item=band.fields.get(name),value=item?Number(read(item)):NaN;return Number.isFinite(value)?value:fallback;};return{on:get('enabled',1)>=.5,hz:restingHz(band,bands.length,item=>Number(read(item)))??get('frequency_hz',1000),gain:get('gain_db',0),q:get('q',1),shape:Math.round(get('shape',0))};}),
   bands:()=>faders.map(item=>({at:turnOf(item.control,read(item))})),
   ranges:()=>{const edges=[0,...crossovers.map(item=>clamp(Math.log(clamp(Number(read(item)),20,20000)/20)/Math.log(1000))),1],even=edges.length!==bands.length+1;return bands.map((band,i)=>{const field=name=>band.fields.get(name),threshold=field('threshold_db'),ratio=field('ratio');return{from:even?i/bands.length:edges[i],to:even?(i+1)/bands.length:edges[i+1],threshold:threshold?turnOf(threshold.control,read(threshold)):1,ratio:ratio?Number(read(ratio)):1,name:bandName(i,bands.length)};});}
  };

@@ -264,6 +264,11 @@ export class CloudEngine{
   }
   return this.project;
  }
+ /** Another project from a menu: the page goes there and this view with it. Loaded here alone, the page would stay on the old one. */
+ async openProject(projectId){
+  if(typeof freestyleHost()?.openProject!=='function')return this.load(projectId);
+  await this.flush();return this.openViaHost(projectId);
+ }
  async create(title='Vegetable Studio session'){
   if(typeof freestyleHost()?.openProject==='function'){await this.flush();const created=await this.session.create(title,{open:false});return this.openViaHost(created.projectId,created.trackId);}
   return this.transitionProject(()=>this.performLoad('','',{createTitle:title}));

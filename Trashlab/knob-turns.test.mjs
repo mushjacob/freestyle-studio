@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createKnobTurns,turnedValue} from './knob-turns.js';
+import {createKnobTurns,turnedValue,restingTurn,finishTurns} from './knob-turns.js';
 
 const tick=(ms=0)=>new Promise(resolve=>setTimeout(resolve,ms));
 function setup(){
@@ -68,4 +68,10 @@ test('a step that is pressed while the turn before it is still being undone is s
  const t=setup(),shown=()=>t.shown()??t.controller.historyPreviewValues?.get(3),one=t.save(70,78);await tick();const undo=t.press();await t.answer();await one;assert.equal(shown(),70);
  const older=t.turns.hold(t.controller,[[3,55]]);assert.equal(shown(),55);undo.again();assert.equal(shown(),55);
  const two=t.save(55,90);assert.equal(shown(),90);await tick();await t.answer();await two;assert.equal(shown(),90,'not the older step, which is still being read');older();assert.equal(shown(),undefined);
+});
+test('steps of the wheel are one turn when the hand rests; Undo and Redo end it before they look for the newest change',async({mock:{timers}})=>{
+ const done=[],wheel=restingTurn(()=>done.push('wheel'),40),keys=restingTurn(()=>done.push('keys'),40);
+ timers.enable({apis:['setTimeout']});wheel.step();timers.tick(25);wheel.step();timers.tick(25);assert.deepEqual(done,[]);assert.equal(wheel.waiting,true);timers.tick(20);assert.deepEqual(done,['wheel']);assert.equal(wheel.waiting,false);timers.reset();
+ const t=setup();t.state.clock=1;let saved;const turned=restingTurn(()=>{saved=t.save(20,35);},40);turned.step();finishTurns();assert.equal(t.shown(),35);assert.ok(t.press(),'the turn is what Undo takes back');assert.equal(t.shown(),20);
+ keys.step();wheel.step();keys.stop();finishTurns();finishTurns();assert.deepEqual(done,['wheel','wheel']);await tick(60);assert.deepEqual(done,['wheel','wheel'],'not a second time');await tick();await t.answer();await saved;
 });

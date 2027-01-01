@@ -65,7 +65,7 @@ export class DeviceParamSession extends EventTarget{
  async load({force=false}={}){
   if(this.closed)return null;if(this.loading&&!force)return this.loading;if(this.state==='ready'&&!force)return this.controller;
   this.state='loading';this.error=null;this.changed();const started=Date.now();
-  const run=(async()=>{try{const controller=await this.loadHook(this.channel,this.plugin);if(this.closed)return null;this.controller=controller;this.state='ready';this.external.clear();this.log('abl-device-params',{laneId:controller?.target?.id??null,pluginIndex:this.plugin?.index,loaded:controller?.parameters?.length??0,ms:Date.now()-started});return controller;}
+  const run=(async()=>{try{const controller=await this.loadHook(this.channel,this.plugin);if(this.closed){controller?.leaveViews?.();return null;}if(this.controller!==controller)this.controller?.leaveViews?.();this.controller=controller;this.state='ready';this.external.clear();this.log('abl-device-params',{laneId:controller?.target?.id??null,pluginIndex:this.plugin?.index,loaded:controller?.parameters?.length??0,ms:Date.now()-started});return controller;}
    catch(error){if(this.closed)return null;this.state='error';this.error=error?.message||String(error);this.log('abl-device-params-error',{pluginIndex:this.plugin?.index,message:String(this.error).slice(0,160)});return null;}
    finally{if(this.loading===run)this.loading=null;this.changed();}})();
   this.loading=run;return run;
@@ -91,7 +91,7 @@ export class DeviceParamSession extends EventTarget{
  /** A finished gesture: one queued typed write and ONE Undo step. */
  async commit(index,requested,{before:shownBefore}={}){
   const controller=this.controller;if(!controller||this.state!=='ready')throw new Error('Wait for the device parameters to load.');
-  const row=controller.parameters.find(item=>item.index===index),control=row?controller.parameterControl(row):null;if(!row||!control)throw new Error('This parameter is no longer on the device page. Reload the device.');
+  const row=controller.parameters.find(item=>item.index===index),control=row?controller.parameterControl(row,{shown:true}):null;if(!row||!control)throw new Error('This parameter is no longer on the device page. Reload the device.');
   const turned=this.gestureBefore.has(index),before=turned?this.gestureBefore.get(index):this.shown(index)??shownBefore;this.gestureBefore.delete(index);this.external.delete(index);
   if(!turned&&controller.parameterWriteValue(index)===requested)return null;
   const started=Date.now();
@@ -127,5 +127,5 @@ export class DeviceParamSession extends EventTarget{
   if(this.closed||!this.controller)return;clearTimeout(this.refreshTimer);
   this.refreshTimer=setTimeout(async()=>{this.refreshTimer=null;if(this.closed||!this.controller||this.gestureBefore.size||this.controller.parameterWriting)return;try{await this.controller.refreshParameters({whenIdle:this.idle});this.external.clear();}catch(error){this.log('abl-device-params-refresh-error',{message:String(error?.message||error).slice(0,160)});}this.changed();},ms);
  }
- close(){this.closed=true;clearTimeout(this.refreshTimer);clearTimeout(this.autoRetry);this.autoRetry=null;this.refreshTimer=null;}
+ close(){this.closed=true;this.controller?.leaveViews?.();clearTimeout(this.refreshTimer);clearTimeout(this.autoRetry);this.autoRetry=null;this.refreshTimer=null;}
 }

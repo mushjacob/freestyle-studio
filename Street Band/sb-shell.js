@@ -7,7 +7,7 @@
  * with the reason as their tooltip.
  */
 import {outputEq} from './sb-eq-pane.js';
-import {turnedValue} from './knob-turns.js';
+import {turnedValue,restingTurn} from './knob-turns.js';
 import {gainToDb,dbToGain,formatDb,VOLUME_FLOOR_DB,VOLUME_CEIL_DB,SB_TRACK_ICONS} from './logic-shell.js';
 import {PATCH_CATEGORIES,FAMILY_NAMES,samePatch,patchLoadMessage} from './logic-patch-library.js';
 
@@ -226,20 +226,20 @@ export function installStreetBandShell(api){
  function makeKnob({label,min=0,max=1,def=null,step=0,read,enabled=()=>true,reason=()=>'',format=value=>String(Math.round(value*100)/100),onInput=null,onLive=null,onCommit}){
   const cell=el('div','sb-knob-cell'),name=el('span','sb-knob-label'),knob=el('div','sb-knob','<span class="sb-knob-ticks"></span><span class="sb-knob-ring"></span><span class="sb-knob-cap"><i></i></span>');
   name.textContent=label;knob.setAttribute('role','slider');knob.setAttribute('aria-label',label);knob.setAttribute('aria-valuemin',String(min));knob.setAttribute('aria-valuemax',String(max));cell.append(name,knob);
-  let value=min,dragging=false,keyTimer=null,keyStart=null;
+  let value=min,dragging=false,keyStart=null;const keys=restingTurn(()=>commit(keyStart,value),350);
   const quant=next=>{let out=clamp(next,min,max);if(step>0)out=Math.round((out-min)/step)*step+min;return clamp(out,min,max);};
   const show=next=>{value=next;const ratio=max>min?(next-min)/(max-min):0;knob.style.setProperty('--sb-angle',`${-135+ratio*270}deg`);knob.setAttribute('aria-valuenow',String(Math.round(next*1000)/1000));knob.setAttribute('aria-valuetext',format(next));};
-  const paint=()=>{if(dragging||keyTimer!==null)return;const ok=!!enabled(),current=read();knob.classList.toggle('disabled',!ok||!Number.isFinite(current));knob.setAttribute('aria-disabled',String(!ok||!Number.isFinite(current)));knob.tabIndex=ok&&Number.isFinite(current)?0:-1;show(Number.isFinite(current)?clamp(current,min,max):(def??min));cell.title=ok&&Number.isFinite(current)?`${label}: ${format(value)}`:`${label}: ${reason()||'unavailable'}`;};
+  const paint=()=>{if(dragging||keys.waiting)return;const ok=!!enabled(),current=read();knob.classList.toggle('disabled',!ok||!Number.isFinite(current));knob.setAttribute('aria-disabled',String(!ok||!Number.isFinite(current)));knob.tabIndex=ok&&Number.isFinite(current)?0:-1;show(Number.isFinite(current)?clamp(current,min,max):(def??min));cell.title=ok&&Number.isFinite(current)?`${label}: ${format(value)}`:`${label}: ${reason()||'unavailable'}`;};
   const usable=()=>knob.getAttribute('aria-disabled')!=='true';
   const commit=(before,after)=>{if(Math.abs(after-before)<1e-9)return;try{const result=onCommit(before,after);if(result&&typeof result.then==='function')result.then(()=>paint(),error=>{api.fail(error);paint();});}catch(error){api.fail(error);paint();}};
-  knob.addEventListener('pointerdown',event=>{if(event.button!==0||!usable())return;event.preventDefault();knob.focus?.({preventScroll:true});const start=value;let originY=event.clientY,current=value,heard=false;dragging=true;knob.classList.add('dragging');try{knob.setPointerCapture?.(event.pointerId);}catch{}
+  knob.addEventListener('pointerdown',event=>{if(event.button!==0||!usable())return;event.preventDefault();keys.end();knob.focus?.({preventScroll:true});const start=value;let originY=event.clientY,current=value,heard=false;dragging=true;knob.classList.add('dragging');try{knob.setPointerCapture?.(event.pointerId);}catch{}
    // Mixer knobs (onLive): the value is heard while the pointer moves; the app holds its live-mix repaint for the gesture, and the release is the one saved write.
    if(onLive)liveGesture(true);
    const move=next=>{const span=(max-min)/(next.shiftKey?900:180);current=clamp(current+(originY-next.clientY)*span,min,max);originY=next.clientY;const shownValue=quant(current);show(shownValue);cell.title=`${label}: ${format(shownValue)}`;try{onInput?.(shownValue);}catch{}if(onLive)try{heard=onLive(shownValue)||heard;}catch{}};
    const up=()=>{knob.removeEventListener('pointermove',move);knob.removeEventListener('pointerup',up);knob.removeEventListener('pointercancel',up);dragging=false;knob.classList.remove('dragging');const end=quant(current);try{if(heard&&Math.abs(end-start)<1e-9)try{onLive(start);}catch{}commit(start,end);}finally{if(onLive)liveGesture(false);}};
    knob.addEventListener('pointermove',move);knob.addEventListener('pointerup',up);knob.addEventListener('pointercancel',up);});
   knob.addEventListener('dblclick',event=>{event.stopPropagation();if(!usable()||def===null)return;const before=value;show(def);commit(before,def);});
-  knob.addEventListener('keydown',event=>{const dir=event.key==='ArrowUp'||event.key==='ArrowRight'?1:event.key==='ArrowDown'||event.key==='ArrowLeft'?-1:0;if(!dir||!usable())return;event.preventDefault();event.stopPropagation();if(keyTimer===null)keyStart=value;else clearTimeout(keyTimer);const next=quant(value+dir*(step>0?step:(max-min)/(event.shiftKey?200:50)));show(next);try{onInput?.(next);}catch{}keyTimer=setTimeout(()=>{keyTimer=null;commit(keyStart,value);},350);});
+  knob.addEventListener('keydown',event=>{const dir=event.key==='ArrowUp'||event.key==='ArrowRight'?1:event.key==='ArrowDown'||event.key==='ArrowLeft'?-1:0;if(!dir||!usable())return;event.preventDefault();event.stopPropagation();if(!keys.waiting)keyStart=value;const next=quant(value+dir*(step>0?step:(max-min)/(event.shiftKey?200:50)));show(next);try{onInput?.(next);}catch{}keys.step();});
   paint();return{element:cell,paint};
  }
  const panel=(title,knobs,{note='',wide=false}={})=>{const node=el('section','sb-panel'+(wide?' sb-panel-wide':''));node.setAttribute('aria-label',title);const head=el('h4','sb-panel-title');head.textContent=title;const grid=el('div','sb-panel-knobs');for(const knob of knobs){grid.append(knob.element);state.knobs.push(knob);}node.append(head,grid);if(note){const text=el('p','sb-panel-note');text.textContent=note;node.append(text);}return node;};

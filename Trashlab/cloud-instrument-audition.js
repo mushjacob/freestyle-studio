@@ -147,7 +147,7 @@ export class CloudInstrumentAudition{
   if(!again.length)return;
   this.later(()=>{
    const event={on:false,note,again:again.slice(1)};if(this.heldNotes.has(note.key)||!this.belongs(event))return;
-   note.state='on';if(!this.usable(note.projectId)||!this.wireSend(event))this.httpSend(event);
+   note.state='on';this.put(event);// in its turn: a key that is struck meanwhile comes after it
   },again[0]);
  }
 

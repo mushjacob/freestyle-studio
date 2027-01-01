@@ -1,5 +1,5 @@
 import {createEffectEdits,effectIdentity} from './effect-edits.js';
-import {createKnobTurns,turnedValue} from './knob-turns.js';
+import {createKnobTurns,turnedValue,finishTurns} from './knob-turns.js';
 import {mountPluginFaceTab} from './fx-plugin-tab.js';
 import {HeldEdits,editKind} from './held-edits.js';import {unlinkedInstruments} from './linked-instruments.js';import {rowOfNewTrack,showNewTrack,showDeletedTrack,showTrackOrder,showMovedClip} from './action-previews.js';
 import {drawIncomingAudio,MAX_AUDIO_BYTES} from './incoming-audio.js';
@@ -682,8 +682,8 @@ function historyRouteOwner(direction){
 }
 function historyRouteApplied(direction,owner){if(!owner)return;const from=direction==='redo'?historyLine.undone:historyLine.done,to=direction==='redo'?historyLine.done:historyLine.undone;if(from.at(-1)===owner){from.pop();to.push(owner);}}
 // With no step to apply, ⌘Z / ⇧⌘Z (and the toolbar arrows) say so quietly: it is not an error.
-function undo(){if(!historyQueueDepth&&!historyAvailable('undo')){toast('There is nothing to undo.');return Promise.resolve();}return queueHistoryStep('undo');}
-function redo(){if(!historyQueueDepth&&!historyAvailable('redo')){toast('There is nothing to redo.');return Promise.resolve();}return queueHistoryStep('redo');}
+function undo(){finishTurns();if(!historyQueueDepth&&!historyAvailable('undo')){toast('There is nothing to undo.');return Promise.resolve();}return queueHistoryStep('undo');}
+function redo(){finishTurns();if(!historyQueueDepth&&!historyAvailable('redo')){toast('There is nothing to redo.');return Promise.resolve();}return queueHistoryStep('redo');}
 function undoStep(owner=null){const ordered=owner==='journal';if(clipboardUncertain())return Promise.resolve(toast('Reload Playlist clipboard state before using Undo.'));if(!ordered&&audioClipMutes.canUndo(audioClipMuteContext())){if(workspaceBusy())return Promise.resolve(toast('Wait for the current cloud operation to finish.'));return audioClipMuteHistoryStep('undo').catch(fail);}if(!ordered&&regionEffects?.canUndo()){if(workspaceBusy())return Promise.resolve(toast('Wait for the current region effect.'));return regionEffects.undoLast().catch(fail);}if(regionEffects?.historyEntry()?.controller.uncertain||regionEffects?.historyEntry()?.controller.state.jobId)return Promise.resolve(toast('Inspect the pending region effect before using other history.'));if(!ordered&&audioSliceHistoryEntry('undo')){if(workspaceBusy())return Promise.resolve(toast('Wait for the current audio slice.'));return undoAudioSlice().catch(fail);}if(!ordered&&!workspaceBusy()&&!rangeBusy()&&!sliceBusy()&&!engine.applying&&clipboardHistoryEntry()?.applied)return clipboardHistory();if(workspaceBusy()){toast('Wait for the current cloud operation to finish.');return Promise.resolve();}if(rangeBusy()||rangeEdits?.blocksHistory()){toast('Use Edit → Undo audio range for the retained audio range receipt.');return Promise.resolve();}if(sliceBusy()){toast('Wait for the cloud pattern slice to finish.');return Promise.resolve();}if(sliceOwnsHistory(false)){return sliceHistory().catch(fail);}try{requireUiFeature('native_undo',{localHistory:{undo:!!engine.pending||!!engine.applying||engine.patternHistory.snapshot().canUndo}});}catch(error){return Promise.resolve(fail(error));}return engineHistoryAction('history_undo');}
 function redoStep(owner=null){const ordered=owner==='journal';if(clipboardUncertain())return Promise.resolve(toast('Reload Playlist clipboard state before using Redo.'));if(!ordered&&audioClipMutes.canRedo(audioClipMuteContext())){if(workspaceBusy())return Promise.resolve(toast('Wait for the current cloud operation to finish.'));return audioClipMuteHistoryStep('redo').catch(fail);}if(!ordered&&audioSliceHistoryEntry('redo')){if(workspaceBusy())return Promise.resolve(toast('Wait for the current audio slice.'));return redoAudioSlice().catch(fail);}if(!ordered&&!workspaceBusy()&&!rangeBusy()&&!sliceBusy()&&!engine.applying&&clipboardHistoryEntry(true)&&!clipboardHistoryEntry(true).applied)return clipboardHistory(true);if(workspaceBusy()){toast('Wait for the current cloud operation to finish.');return Promise.resolve();}if(rangeBusy()||rangeEdits?.blocksHistory()){toast('Audio range history uses its explicit Undo audio range control.');return Promise.resolve();}if(sliceBusy()){toast('Wait for the cloud pattern slice to finish.');return Promise.resolve();}if(sliceOwnsHistory(true)){return sliceHistory(true).catch(fail);}try{requireUiFeature('native_redo',{localHistory:{redo:!!engine.pending||!!engine.applying||engine.patternHistory.snapshot().canRedo}});}catch(error){return Promise.resolve(fail(error));}return engineHistoryAction('history_redo');}
 function reportSliceResult(state){const warning=state.refreshError||state.checkpointError;toast(warning?`Pattern slice ${state.applied||state.status}. ${warning}`:state.applied==='undone'?'Pattern slice undone in Freestyle.':'Pattern sliced in Freestyle.');}
@@ -1170,7 +1170,7 @@ async function pluginDialogIdle(){for(let wait=0;wait<200&&(workspaceBusy()||eng
 function recordPluginGestureHistory({c,plugin,changes,scope,dialog}){
  if(!engine.patternHistory?.recordExternalStep||!changes?.length)return false;dialog=knobTurns.dialog(dialog);const holds=[];/* of the presses whose value is on the screen */
  // A fresh, history-scoped controller: its parameter page is read now; each write is instance-pinned and compare-and-set.
- const open=async()=>{const controller=new MixerToolsController(scopedMixerOptions(c,{historyStep:true}));if(!controller.adoptSavedSlot({...plugin,savedChain:true}))await controller.ensurePlugin(plugin,{cached:true});await controller.readPlugin(plugin.index);return{controller,plugin};};
+ let reader=null;const open=async()=>{const controller=reader=new MixerToolsController(scopedMixerOptions(c,{historyStep:true}));if(!controller.adoptSavedSlot({...plugin,savedChain:true}))await controller.ensurePlugin(plugin,{cached:true});await controller.readPlugin(plugin.index);return{controller,plugin};};
  // Round 39 speed: normalized-only gestures undo/redo with ONE guarded write per change
  // (instance-pinned, compare-and-set on expected_value_norm), confirmed by its reply; the
  // knob, list and GUI frame repaint at once and the page re-read runs in the background.
@@ -1180,8 +1180,8 @@ function recordPluginGestureHistory({c,plugin,changes,scope,dialog}){
  const apply=async direction=>{const started=performance.now(),shownNow=holds.shift();let result;
   if(fast){const writer=guardedWrite();result=await applyGestureChangesGuarded({write:(change,value,expected)=>writer(change)(value,expected),changes,direction,current:dialogValue,log:clientLog});
    // Show the confirmed values now (the background re-read below reconciles).
-   if(dialog.isOpen())for(const change of result.changes){const row=dialog.controller?.parameters?.find(item=>item.index===change.index);if(row)row.normalized=change.value;}}
-  else result=await applyGestureChanges({open,changes,direction,log:clientLog});
+   for(const controller of [dialog.isOpen()?dialog.controller:null,...knobTurns.others(dialog.controller).map(view=>view.controller)])for(const change of result.changes){const row=controller?.parameters?.find(item=>item.index===change.index);if(row)row.normalized=change.value;}}
+  else{result=await applyGestureChanges({open,changes,direction,log:clientLog});learnParameters(dialog,reader,changes.map(change=>change.index));}
   const settle=()=>{shownNow?.();dialog.repaint();dialog.refreshGui?.();};
   if(fast&&!knobTurns.others(dialog.controller).length)settle();
   // Coalesced re-read: rapid ⌘Z/⌘⇧Z end on the latest step's values.
@@ -1189,6 +1189,8 @@ function recordPluginGestureHistory({c,plugin,changes,scope,dialog}){
  const previewUi=direction=>{const controller=dialog.controller;if(!controller||!dialog.isOpen()&&!knobTurns.others(controller).length)return null;return showStep(holds,dialog,changes.map(change=>[change.index,direction==='undo'?change.before:change.after]));};
  return engine.patternHistory.recordExternalStep({kind:'plugin_parameter',label:gestureStepLabel(plugin.name,changes),scope,detail:{laneId:c?.laneId??null,pluginIndex:plugin.index,gesture:true,changes},undo:()=>apply('undo'),redo:()=>apply('redo'),previewUi});
 }
+/** Every window of a plug-in knows at once what Undo or Redo has written, so a knob turned meanwhile is saved too. */
+function learnParameters(dialog,reader,indexes){for(const controller of [dialog.controller,...knobTurns.others(dialog.controller).map(view=>view.controller)])controller?.learnParameters?.(reader,indexes);}
 /** A press of Undo or Redo on a saved step: its value is shown at once. The step lets go when it is done, the function returned when it was refused. */
 function showStep(holds,dialog,values){const out=knobTurns.hold(dialog.controller,values);holds.push(out);dialog.repaint();return()=>{const at=holds.indexOf(out);if(at>=0)holds.splice(at,1);out();dialog.repaint();};}
 const knobTurns=createKnobTurns({scope:()=>engine.patternHistory?.context?.(),presses:()=>historyPressCount,clock:()=>engine.held.clock,free:()=>!rackHistorySaving(),settled:historyEditSettled,
@@ -1206,7 +1208,7 @@ function recordPluginParameterHistory({c,plugin,index,paramId,name,form,before,a
   // Already at this step's target (e.g. the write landed but its reply was slow, or someone set the same value): a quiet no-op that advances history.
   if(near(control.value,to)){clientLog('plugin-param-history',{index,from,to,open,noop:true});shownNow?.();dialog.repaint();dialog.refreshGui?.();return{laneId:controller.target.id,pluginIndex:plugin.index,index,value:to,noop:true};}
   if(!near(control.value,from))throw refused(`${name} is now ${pluginValueText(row,control)}: it changed elsewhere, so this step was not applied.`);
-  await controller.parameter(plugin,index,to);if(controller.pluginMutation?.requiresInspection)throw Object.assign(new Error(`Freestyle did not confirm ${name} = ${to}. Inspect the plugin.`),{dispatched:true});
+  await controller.parameter(plugin,index,to);if(controller.pluginMutation?.requiresInspection)throw Object.assign(new Error(`Freestyle did not confirm ${name} = ${to}. Inspect the plugin.`),{dispatched:true});learnParameters(dialog,controller,[index]);
   // The instant preview value stays until the confirmed page read repaints (no flash back).
   // The GUI mirror captures a fresh frame (not a 304) once the window re-read has the new value.
   const settlePreview=()=>{shownNow?.();dialog.repaint();dialog.refreshGui?.();};
@@ -2456,7 +2458,7 @@ async function pluginDialog(c,plugin,{nativeFirst=false}={}){
   // Native EQ slot: FL Parametric EQ 2-style typed band editor (getLaneEq / setLaneEqBand).
   const eqTab=mountPluginEqTab({dialog:d,content,controller,plugin,channel:c,fetch:options.fetch,historyFetch:()=>scopedMixerOptions(c,{historyStep:true}).fetch,history:engine.patternHistory,historyScope:()=>engine.patternHistory?.context?.(),onError:fail,log:clientLog});if(eqTab)showPluginTab('eq');
   // Freestyle's own effects have a window of their own (fx-window.js); the list of settings is the second tab.
-  let faceTab=null;if(!eqTab){faceTab=mountPluginFaceTab({dialog:d,content,controller,plugin,begin:index=>{if(!gestureBefore.has(index))gestureBefore.set(index,valueBeforeTurn(index));},write:(index,value,early)=>writeParameter(index,value,{early}),quiet:rackHistorySaving,area:()=>windows.bounds?.getBoundingClientRect?.(),menu:(event,index)=>{const parameter=controller.parameters.find(item=>item.index===index);if(parameter)menu(event,parameterMenuItems(parameter));}});if(faceTab){showPluginTab('face');d.addEventListener('close',()=>faceTab.close(),{once:true});}}
+  let faceTab=null;if(!eqTab){faceTab=mountPluginFaceTab({dialog:d,content,controller,plugin,begin:index=>{if(!gestureBefore.has(index))gestureBefore.set(index,valueBeforeTurn(index));},write:changes=>writeParameters(changes),quiet:rackHistorySaving,area:()=>windows.bounds?.getBoundingClientRect?.(),menu:(event,index)=>{const parameter=controller.parameters.find(item=>item.index===index);if(parameter)menu(event,parameterMenuItems(parameter));}});if(faceTab){showPluginTab('face');d.addEventListener('close',()=>faceTab.close(),{once:true});}}
   // Logic plug-in window chrome (title = track, power/Setting/Compare/Copy/View, Controls|Editor); panels and input are unchanged.
   // ◀ ▶ / Setting list: the factory programs the plug-in reports (setLanePluginProgram; lanes only). Link: follow the selected track.
   const programs={state:()=>{const snapshot=controller.snapshot,count=controller.target.kind==='lane'?Number(snapshot?.program_count):NaN;return{count:Number.isInteger(count)?count:0,current:Number.isInteger(snapshot?.current_program_index)?snapshot.current_program_index:null,programs:Array.isArray(snapshot?.programs)?snapshot.programs:[],busy:!!controller.busy};},
@@ -2481,20 +2483,31 @@ async function pluginDialog(c,plugin,{nativeFirst=false}={}){
   // The window of an effect is complete before Freestyle has sent its settings. A knob turned that early counts like any other, also for
   // Undo, and is saved when they are here; when the window was closed meanwhile, they are read without it.
   let settingsRead,settingsReading=null;const settingsAnswered=new Promise(resolve=>{settingsRead=resolve;}),readSettings=()=>settingsReading??=(async()=>{await settingsAnswered;if(controller.parameters.length)return;if(!controller.adoptSavedSlot({...plugin,savedChain:true}))await controller.ensurePlugin(plugin,{cached:true});await controller.readPlugin(plugin.index);})().catch(error=>{settingsReading=null;throw error;});
-  const writeParameter=async(index,requested,{history=true,early=null}={})=>{
-   let row=controller.parameters.find(item=>item.index===index);const turned=gestureBefore.has(index),change={index,before:turned?gestureBefore.get(index):valueBeforeTurn(index)??early?.was,value:requested};gestureBefore.delete(index);
-   if(!turned&&shownParameterValue(index)===requested)return;try{options.assertScope();}catch(error){parameterMessage=error.message;fail(error);if(d.isConnected)paintParameters();return;}
-   const started=Date.now();let form=row?controller.parameterControl(row)?.form:null;
-   parameterMessage='';
+  /** What one gesture turned, `list` [{index,value,early}], is saved together and is one Undo step. */
+  const writeParameters=async(list,{history=true}={})=>{
+   const changes=[],learn=change=>{change.row=controller.parameters.find(item=>item.index===change.index);change.form=change.row?controller.parameterControl(change.row,{shown:true})?.form:null;/* also while another change is being confirmed */};
+   for(const {index,value,early=null}of list){const turned=gestureBefore.has(index),before=turned?gestureBefore.get(index):valueBeforeTurn(index)??early?.was;gestureBefore.delete(index);if(!turned&&shownParameterValue(index)===value)continue;const change={index,before,value,early};learn(change);changes.push(change);}
+   if(!changes.length)return;try{options.assertScope();}catch(error){parameterMessage=error.message;fail(error);if(d.isConnected)paintParameters();return;}
+   const started=Date.now(),unsure=new Map();parameterMessage='';
    // The knob keeps what the person set, or what their Undo brought back, until Freestyle has it (knob-turns.js).
-   try{await knobTurns.save({controller,changes:[change],repaint:()=>{if(d.isConnected&&d.open)paintParameters();},
-    ready:early&&(async()=>{await readSettings();if(early.now()!==index)throw new Error(`The settings of ${plugin.name||'this plug-in'} have changed. Turn the knob again.`);row=controller.parameters.find(item=>item.index===index);form=controller.parameterControl(row)?.form;if(change.before===early.was)change.before=confirmedParameterValue(index)??change.before;}),
-    send:async()=>{controller.liveParameter(plugin,index,requested,{flush:true});await controller.queueParameter(plugin,index,requested);options.assertScope();{const receipt=controller.pluginMutation;remoteEditor?.refresh?.({fresh:true,woken:receipt?.kind==='parameter'?editorFrameWokenFrom(receipt.result):null});}const mutation=controller.pluginMutation,unconfirmed=!!mutation?.requiresInspection&&!mutation.inFlight,after=unconfirmed?confirmedParameterValue(index):requested;
-     clientLog('plugin-param-write',{laneId:controller.target.id,pluginIndex:plugin.index,index,paramId:row?.id??null,form,before:change.before??null,requested,reported:after??null,unconfirmed,ms:Date.now()-started});
-     if(unconfirmed){parameterMessage=`Freestyle accepted ${row?.name||'the parameter'} but reports ${after??'an unknown value'} instead of ${requested}.`;toast(parameterMessage);}return !unconfirmed;},
-    record:({place,scope})=>history&&!!row&&change.before!==requested&&recordPluginParameterHistory({c,plugin,index,paramId:row.id,name:row.name,form,before:change.before,after:requested,scope,place,dialog:{controller,isOpen:()=>d.isConnected&&d.open,repaint:()=>{if(d.isConnected)paintParameters();},refreshGui:()=>remoteEditor?.refresh?.({fresh:true})}})});}
-   catch(error){parameterMessage=error.message;clientLog('plugin-param-write',{index,requested,outcome:'error',message:String(error.message||'').slice(0,200),code:error.code||null,status:error.status||null});if(error?.name!=='AbortError')fail(error);if(d.isConnected&&d.open)paintParameters();}
+   try{await knobTurns.save({controller,changes,repaint:()=>{if(d.isConnected&&d.open)paintParameters();},
+    ready:changes.some(change=>change.early)&&(async()=>{await readSettings();for(const change of changes){const {early,index}=change;if(!early)continue;if(early.now()!==index)throw new Error(`The settings of ${plugin.name||'this plug-in'} have changed. Turn the knob again.`);learn(change);if(change.before===early.was)change.before=confirmedParameterValue(index)??change.before;}}),
+    send:async()=>{
+     for(const {index,value}of changes)controller.liveParameter(plugin,index,value,{flush:true});
+     const answers=await Promise.allSettled(changes.map(({index,before,value,row,form})=>controller.queueParameter(plugin,index,value).then(()=>{
+      const mutation=controller.pluginMutation,unconfirmed=!!mutation?.requiresInspection&&!mutation.inFlight,after=unconfirmed?confirmedParameterValue(index):value;if(unconfirmed)unsure.set(index,after);
+      clientLog('plugin-param-write',{laneId:controller.target.id,pluginIndex:plugin.index,index,paramId:row?.id??null,form,before:before??null,requested:value,reported:after??null,unconfirmed,ms:Date.now()-started});}))),refused=answers.find(answer=>answer.status==='rejected');
+     // All of it or nothing: what Freestyle did take goes back, unless it was turned again since.
+     if(refused){await Promise.allSettled(changes.filter(({index,before,value},i)=>answers[i].status==='fulfilled'&&Number.isFinite(before)&&[before,value].includes(turnedValue(controller,index))).map(({index,before})=>controller.queueParameter(plugin,index,before)));throw refused.reason;}
+     options.assertScope();{const receipt=controller.pluginMutation;remoteEditor?.refresh?.({fresh:true,woken:receipt?.kind==='parameter'?editorFrameWokenFrom(receipt.result):null});}
+     for(const [index,after]of unsure){parameterMessage=`Freestyle accepted ${changes.find(change=>change.index===index).row?.name||'the parameter'} but reports ${after??'an unknown value'} instead of ${changes.find(change=>change.index===index).value}.`;toast(parameterMessage);}return unsure.size<changes.length;},
+    record:({changes:steps,place,scope})=>{
+     const saved=steps.filter(({index,row,before,value})=>row&&before!==value&&!unsure.has(index));if(!history||!saved.length)return false;const shared={c,plugin,scope,place,dialog:{controller,isOpen:()=>d.isConnected&&d.open,repaint:()=>{if(d.isConnected)paintParameters();},refreshGui:()=>remoteEditor?.refresh?.({fresh:true})}};
+     if(saved.length>1)return recordPluginGestureHistory({...shared,changes:saved.map(({index,row,form,before,value})=>({index,id:row.id,name:row.name,form,before,after:value}))});
+     const [{index,row,form,before,value}]=saved;return recordPluginParameterHistory({...shared,index,paramId:row.id,name:row.name,form,before,after:value});}});}
+   catch(error){parameterMessage=error.message;clientLog('plugin-param-write',{index:changes[0].index,requested:changes[0].value,changes:changes.length,outcome:'error',message:String(error.message||'').slice(0,200),code:error.code||null,status:error.status||null});if(error?.name!=='AbortError')fail(error);if(d.isConnected&&d.open)paintParameters();}
   };
+  const writeParameter=(index,value,options)=>writeParameters([{index,value}],options);
   const runParameter=async task=>{if(parameterBusy)return;parameterBusy=true;parameterMessage='';paintParameters();try{assertActive();await task();assertActive();}catch(error){parameterMessage=error.message;fail(error);}finally{parameterBusy=false;if(d.isConnected)paintParameters();}};
   const leaveViews=knobTurns.view({key:windowKey,controller,repaint:()=>{if(d.isConnected&&d.open)paintParameters();},refresh:()=>rereadPluginValues(controller)});d.addEventListener('close',leaveViews,{once:true});
   const paintParameters=()=>{
@@ -5270,7 +5283,7 @@ async function streetBandParameters(row,plugin){
 }
 /** One released Smart Control knob: the plug-in window's own write path (live message, one queued typed write, one Undo step). */
 async function streetBandWriteParameter({controller,c,plugin,index,before,value,repaint=()=>{}}){
- const row=controller.parameters.find(item=>item.index===index),form=row?controller.parameterControl(row)?.form:null;
+ const row=controller.parameters.find(item=>item.index===index),form=row?controller.parameterControl(row,{shown:true})?.form:null;
  await knobTurns.save({controller,changes:[{index,before,value}],repaint,
   send:async()=>{controller.liveParameter(plugin,index,value,{flush:true});await controller.queueParameter(plugin,index,value);const mutation=controller.pluginMutation;if(!mutation?.requiresInspection||mutation.inFlight)return true;toast(`Freestyle accepted ${row?.name||'the parameter'} but did not confirm its value.`);return false;},
   record:({place,scope})=>!!row&&recordPluginParameterHistory({c,plugin,index,paramId:row.id,name:row.name,form,before,after:value,scope,place,dialog:{controller,isOpen:()=>true,repaint,refreshGui:()=>{}}})});
