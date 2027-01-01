@@ -1,3 +1,5 @@
+import {finishedClip,finishingChange} from './finished-clips.js';
+import {tempoFactor} from './new-tempo.js';
 import {projectedSamplerId} from './fl-sampler-notes.js';
 import {isStepPianoNote,resolvedStepPianoPattern} from './step-piano.js';
 import {growPatternForNotes,setPatternLengthBars} from './pattern-length.js';
@@ -232,6 +234,18 @@ const ownFields=(key,row)=>key==='clips'&&object(row?.cloudRaw)?{...row,cloudRaw
 const stripVolatile=value=>Array.isArray(value)?value.map(stripVolatile):object(value)?Object.fromEntries(Object.entries(value).filter(([key])=>!VOLATILE.has(key)).map(([key,item])=>[key,stripVolatile(item)])):value;
 // A pattern whose channels only have other settings now is the same target: the merge above takes those settings over.
 const target=(kind,row)=>{const out=stripVolatile(row),sources=kind==='patterns'?savedSources(out):null;sources?.forEach((source,index)=>{sources[index]={id:source?.id??null};});return out;};
+/** After a take Freestyle completes things by itself: the clip gets its source and exact length (finished-clips.js), and a new project gets
+ * the tempo of the take, which the pattern clips follow (new-tempo.js). `saved` is still the clip the edit was made on then. Not for a clip that
+ * the edit (`wanted`) puts on another pattern: its copy was made from the old content. */
+function completedMeanwhile(kind,row,wanted,saved,base,fresh){
+ if(!['clips','audioClips'].includes(kind)||!object(row?.cloudRaw)||!object(saved?.cloudRaw)||wanted&&wanted.patternId!==row.patternId)return false;
+ // The times of the notes are worked out from the pattern and the tempo with every read.
+ const raw=item=>{const {notes,...own}=stripVolatile(item.cloudRaw);return own;},before=raw(row),after=raw(saved),near=(a,b)=>typeof a==='number'&&typeof b==='number'&&Math.abs(a-b)<=.01;
+ const changed=(a,b)=>[...new Set([...Object.keys(a),...Object.keys(b)])].filter(key=>key!=='cloudRaw'&&!same(a[key],b[key])),finished=kind==='audioClips'&&finishedClip(before,after)&&changed(before,after).every(key=>finishingChange(key,before[key],after[key]));
+ if(!same(before,after)&&!finished&&!(kind==='clips'&&tempoFactor(before,after,fresh.bpm,base.bpm)!==null))return false;
+ // What the view shows in beats follows from that.
+ return changed(stripVolatile(row),stripVolatile(saved)).every(key=>near(row[key],saved[key])||near(row[key]*fresh.bpm/base.bpm,saved[key])||finished&&finishingChange(key,row[key],saved[key]));
+}
 export function editTargetsUnchanged(base,next,fresh){
  if(!object(base)||!object(next)||!object(fresh))return{ok:false,ids:[],label:'The project'};
  const changedIds=[];let label=null;
@@ -242,7 +256,7 @@ export function editTargetsUnchanged(base,next,fresh){
    // A row this edit changes or removes must still be exactly the one it started from.
    // (Not for a clip put on another pattern, as "Make unique" does: its copy was made from the old content.)
    const own=after.has(id)&&after.get(id)?.patternId!==row?.patternId?value=>value:value=>ownFields(key,value);
-   if(!saved.has(id)||!same(target(key,own(saved.get(id))),target(key,own(row)))){changedIds.push(id);label??=row?.name?`“${row.name}”`:'An edited clip';}
+   if(!saved.has(id)||!same(target(key,own(saved.get(id))),target(key,own(row)))&&!completedMeanwhile(key,own(row),after.get(id),own(saved.get(id)),base,fresh)){changedIds.push(id);label??=row?.name?`“${row.name}”`:'An edited clip';}
   }
  }
  for(const key of Object.keys(next)){if(KEYED.includes(key)||['cloud','selectedPattern','loop'].includes(key))continue;if(!same(next[key],base[key])&&!same(fresh[key],base[key])){changedIds.push(key);label??='The project';}}

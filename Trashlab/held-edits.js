@@ -30,7 +30,7 @@ export function editKind(before,after){
 const near=(a,b)=>a===b||typeof a==='number'&&typeof b==='number'&&Math.abs(a-b)<.01;
 /** The clip whose place was changed here and, differently, by somebody else while the edit waited; null when there is none.
  * `seen`: the saved project from when the edit was made, `saved`: the one that arrived. A change of one's own to the same clip that
- * is still on its way (`base` differs from `seen`) is no conflict. */
+ * is still on its way (`base` differs from `seen`) is no conflict, and neither is a new tempo: a clip then keeps its time or its beats. */
 export function movedElsewhere(local,base,seen,saved){
  if(!seen||!saved||seen===saved)return null;
  const row=(project,clip)=>project?.cloud?.timelineLaneIds?.[clip.track]??clip.track,read={start:(p,clip)=>clip.start,length:(p,clip)=>clip.length,offset:(p,clip)=>clip.offset??0,track:row};
@@ -38,7 +38,7 @@ export function movedElsewhere(local,base,seen,saved){
   const from=new Map((base?.[key]||[]).map(clip=>[clip.id,clip])),was=new Map((seen[key]||[]).map(clip=>[clip.id,clip])),now=new Map((saved[key]||[]).map(clip=>[clip.id,clip]));
   for(const clip of local?.[key]||[]){
    const a=from.get(clip.id),b=was.get(clip.id),c=now.get(clip.id);if(!a||!b||!c)continue;
-   for(const value of Object.values(read)){const mine=value(local,clip),old=value(seen,b),next=value(saved,c);if(!near(mine,value(base,a))&&near(value(base,a),old)&&!near(next,old)&&!near(next,mine))return{...clip,name:clip.name||c.name};}
+   for(const value of Object.values(read)){const mine=value(local,clip),old=value(seen,b),next=value(saved,c);if(!near(mine,value(base,a))&&near(value(base,a),old)&&!near(next,old)&&!(value!==row&&near(next*seen.bpm/saved.bpm,old))&&!near(next,mine))return{...clip,name:clip.name||c.name};}
   }
  }
  return null;

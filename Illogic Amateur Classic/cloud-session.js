@@ -898,7 +898,7 @@ export class CloudSession extends EventTarget {
     const producer=t.measured_producer_latency_seconds??t.producer_latency_seconds;
     if(producer!==null&&producer!==undefined&&Number.isFinite(Number(producer))&&Number(producer)>=0)this.producerLagSec=Number(producer);
     this.rawState||={};this.rawState.transport={...this.rawState.transport,...t};
-    if(this.project){this.project.loop=this.loopEnabled;if(this.transportBpm)this.project.bpm=this.transportBpm;if(typeof t.metronome==='boolean')this.project.metronome=t.metronome;}
+    if(this.project){this.project.loop=this.loopEnabled;/* The saved tempo is the project's own. The engine follows it a moment later: its old tempo must not get into the project, and from there into the next save. */if(this.transportBpm&&!(Number(this.rawProject?.bpm)>0))this.project.bpm=this.transportBpm;if(typeof t.metronome==='boolean')this.project.metronome=t.metronome;}
     emit(this,'transport',{...this.positionAt(this.now()),metronomeFresh:source!=='ack'&&metronomeFresh!==false&&typeof t.metronome==='boolean'});
   }
   /** Display-clock interpolation only. Audio continues to be rendered by Mozart. */
