@@ -1,0 +1,60 @@
+/** Freestyle sets the tempo of a new project by its first take: with the take, before or after its Undo step, and the pattern clips follow seconds
+ * later. None of that is a change by somebody else: the take stays undoable, and so does what was done before it. */
+import test from 'node:test';import assert from 'node:assert/strict';
+const views=['Vegetable Studio','Trashlab','Disabelton','Illogic Amateur','Illogic Amateur Classic','Street Band'],kits=new Map();
+for(const view of views){
+ const from=name=>import(new URL(`../${encodeURIComponent(view)}/${name}`,import.meta.url));
+ const parts=await Promise.all(['new-tempo.js',['Vegetable Studio','Disabelton'].includes(view)?'recording-take-history.js':'cloud-recording-persistence.js','cloud-pattern-history.js','cloud-audio-import-history.js','cloud-session.js','playlist-clone.js','cloud-placement-history.js'].map(from));kits.set(view,Object.assign({},...parts));
+}
+const timeMap=bpm=>({fingerprint:'f'+bpm,implicit:true,isConstantTempo:true,meter:[{bar:1,denominator:4,numerator:4,tick:0,ticks_per_bar:384}],meterChanges:1,patternMeters:0,ppq:96,revision:0,tempo:[{bpm,curve:'constant',tick:0}],tempoSegments:1});
+const lane=(id,kind='audio')=>({id,name:id,kind,...kind==='audio'?{trackType:'vocal'}:{}}),clip=(id,extra={})=>({id,laneId:'vocal',name:id,startMs:2000,durationSec:7,sourceDurationSec:7,audioOffsetSec:0,audioSourceId:null,...extra});
+const placement=(id,extra={})=>({id,patternId:'beat',laneId:'drums',laneName:'drums',name:'Pattern 1',busId:'master',startMs:0,durationMs:2000,loopDurationMs:2000,loopPhaseMs:0,offsetMs:0,repeatCount:1,windowMs:null,muted:false,soloed:false,gain:1,displayOrder:1,notes:[],sourceBusOverrides:{},timingBpm:null,createdAt:'2027-01-01T00:00:00Z',updatedAt:'2027-01-01T00:00:00Z',...extra});
+function rig(view){
+ const kit=kits.get(view),{RecordingTakeHistory,CloudPatternHistory,AudioImportHistoryController,normalizeCloudProject,projectPlaylistCloneRead}=kit;let n=1;
+ const raw={id:'p1',title:'T',bpm:120,bpmSource:'default',key:null,scale:null,timingMap:timeMap(120),lanes:[lane('vocal'),lane('drums','pattern')],clips:[],patterns:[{id:'beat',name:'Pattern 1',bars:1,lengthTicks:384,pattern:{events:[],sources:[]}}],placements:[placement('one'),placement('two',{startMs:4000,displayOrder:2})],counts:{},timelineRevision:'1',_studioApi:{projectId:'p1',etag:'"1"'}};
+ const engine={projectId:'p1',ready:true,loadVersion:1,session:{projectId:'p1',trackId:'vocal',contextVersion:1,rawState:{studioApi:true},addEventListener(){}},flush:async()=>{}},history=new CloudPatternHistory({engine});engine.patternHistory=history;
+ const show=(project,rawProject)=>{engine.session.rawProject=rawProject;engine.project=engine.session.project=project;history.observe(project);},saved=()=>{raw.counts={clips:raw.clips.length,lanes:raw.lanes.length,patterns:1,placements:raw.placements.length};raw._studioApi.etag=`"${++n}"`;return structuredClone(raw);};
+ // The project as the view reads it every few seconds, and the read of the take's own step.
+ const refresh=()=>{const now=saved();show(normalizeCloudProject(structuredClone(now),{studioApi:true},{projectId:'p1',trackId:'vocal'}),now);};refresh();
+ const scope={projectId:'p1',trackId:'vocal',loadVersion:1,contextVersion:1},readAs=options=>async()=>{const next=projectPlaylistCloneRead(engine,saved(),scope,options);engine.session.rawState=next.rawState;show(next.project,next.rawProject);};
+ const call=async(name,args)=>{const op=args.ops[0];if(op.op==='remove'){call.gone=raw.clips.find(row=>row.id===op.id);raw.clips=raw.clips.filter(row=>row!==call.gone);return{ok:true,project_id:'p1',applied:true,applied_ops:1,undo:{inverse_ops:[{op:'restore',id:op.id,...op.expected}]}};}raw.clips.push(call.gone);return{ok:true,project_id:'p1',applied:true,applied_ops:1,undo:{inverse_ops:[{op:'remove',id:op.id}]}};};
+ const take=async(options={newTempo:true})=>{const own=new RecordingTakeHistory({history:()=>history,getProject:()=>engine.project,createController:async()=>new AudioImportHistoryController({before:engine.project,getProject:()=>engine.project,getScope:()=>scope,read:readAs(options),call})});await own.prepare();assert.equal(own.beginNow(),true);return own;};
+ const tempo=(bpm=118)=>Object.assign(raw,{bpm,bpmSource:'set',key:'C',scale:'major',timingMap:timeMap(bpm)}),follow=(bpm=118)=>{raw.placements=raw.placements.map(row=>({...row,...Object.fromEntries(['startMs','durationMs','loopDurationMs'].map(key=>[key,Math.round(row[key]*120/bpm)])),timingBpm:bpm,updatedAt:'2027-01-01T00:00:09Z'}));};
+ const finish=()=>{raw.clips=raw.clips.map(row=>({...row,audioSourceId:'src',durationSec:7.0004,sourceDurationSec:7.0004}));};
+ const back=async()=>{await history.applyAudioImport('undo',history.entries[history.index-1],history.capture());assert.deepEqual(raw.clips,[]);assert.equal(history.blocked,null);await history.applyAudioImport('redo',history.entries[history.index],history.capture());assert.equal(raw.clips.length,1);assert.equal(history.blocked,null);};
+ return{kit,raw,engine,history,refresh,take,tempo,follow,finish,back,step:label=>history.recordExternalStep({kind:'mixer',label,undo:async()=>{},redo:async()=>{}})};
+}
+for(const view of views){
+ test(`${view}: the tempo comes with the take: it has its step, and Undo and Redo work after the pattern clips followed`,async()=>{
+  const r=rig(view);r.step('fader');const own=await r.take();r.raw.clips.push(clip('take'));r.tempo();assert.deepEqual(await own.commit('take'),{undoable:true});assert.equal(r.engine.project.bpm,118);assert.equal(r.history.index,2);
+  r.follow();r.refresh();assert.equal(r.history.blocked,null);await r.back();
+  const t=rig(view),late=await t.take();t.raw.clips.push(clip('take'));t.tempo();assert.equal((await late.commit('take')).undoable,true);t.follow();t.finish();await t.back();
+ });
+ test(`${view}: the tempo comes after the step of the take, alone or with everything else`,async()=>{
+  for(const order of[['tempo','follow','finish'],['finish','tempo','follow'],['tempo+finish','follow'],['tempo+follow+finish']]){
+   const r=rig(view);r.step('fader');const own=await r.take();r.raw.clips.push(clip('take'));assert.equal((await own.commit('take')).undoable,true);assert.equal(r.engine.project.bpm,120);
+   for(const moment of order){for(const part of moment.split('+'))r[part]();r.refresh();assert.equal(r.history.blocked,null,order+' at '+moment);}assert.equal(r.history.entries.length,2);await r.back();
+  }
+ });
+ test(`${view}: a take that Freestyle saves slowly brings the tempo with it`,async()=>{
+  const r=rig(view);r.step('fader');const own=await r.take();assert.equal(own.release(),true);r.raw.clips.push(clip('take'));r.tempo();r.refresh();assert.equal(r.history.blocked,null);r.follow();r.refresh();assert.equal(r.history.blocked,null);
+  assert.equal((await own.commit('take')).undoable,true);assert.equal(r.history.index,2);await r.back();
+ });
+ test(`${view}: what anybody else changes still counts`,async()=>{
+  const done=async()=>{const r=rig(view);r.step('fader');const own=await r.take();r.raw.clips.push(clip('take'));await own.commit('take');return r;};
+  const moved=await done();moved.tempo();moved.follow();moved.raw.placements[1].startMs+=500;moved.refresh();assert.ok(moved.history.blocked,'a pattern clip was moved too');
+  const named=await done();named.tempo();named.raw.placements[0].name='Other';named.refresh();assert.ok(named.history.blocked,'renamed');
+  const again=await done();again.tempo();again.refresh();assert.equal(again.history.blocked,null);again.tempo(90);again.refresh();assert.ok(again.history.blocked,'a tempo somebody set afterwards');
+  const empty=rig(view);empty.step('fader');empty.tempo(90);empty.refresh();assert.ok(empty.history.blocked,'without any audio it is somebody\'s choice');
+ });
+ test(`${view}: a move keeps the strict rule, and a tempo that is not saved yet is not overwritten`,async()=>{
+  const strict=rig(view),own=await strict.take(undefined);own.controller.read=async()=>strict.kit.projectPlaylistCloneRead(strict.engine,structuredClone(strict.raw),{projectId:'p1',trackId:'vocal'});strict.raw.clips.push(clip('take'));strict.tempo();assert.match((await own.commit('take')).reason,/tempo changed/);
+  const typed=rig(view);typed.engine.project={...typed.engine.project,bpm:130};typed.tempo();assert.throws(()=>typed.kit.projectPlaylistCloneRead(typed.engine,structuredClone(typed.raw),{projectId:'p1',trackId:'vocal'},{newTempo:true}),/tempo changed/);
+ });
+ test(`${view}: a step from before the take carries the new places`,()=>{
+  const r=rig(view),{placementHistorySide,placementHistoryEqual,carryRetimed,retimedRows}=r.kit,was=structuredClone(r.raw.placements),now=placementHistorySide(r.engine.project,'two');
+  const before=structuredClone(now);for(const part of[before.canonical,before.document,before.write])part.startMs=6000;const entry={kind:'placement',placementId:'two',before,wanted:structuredClone(now)};
+  r.tempo();r.follow();r.refresh();const rows=retimedRows(was,r.raw.placements,118);assert.equal(rows.size,2);carryRetimed(entry,rows);carryRetimed(entry,rows);
+  assert.equal(placementHistoryEqual(entry.wanted,placementHistorySide(r.engine.project,'two')),true);for(const part of[entry.before.canonical,entry.before.document,entry.before.write])assert.equal(part.startMs,6102);
+ });
+}

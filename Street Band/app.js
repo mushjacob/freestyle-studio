@@ -3181,7 +3181,7 @@ async function placeSampleWithHistory(sample,{laneId,startMs},{mark=()=>{},cache
   if(!engine.session.trackId){const projectId=engine.projectId,placed=await samplePlacement.place({audioFileId:sample.audioFileId,startMs,...(sample.name?{name:sample.name}:{})},{ifMatch:AudioImportHistoryController.prototype.revision(project.cloud?.rawProject||{}),guard:()=>{if(engine.projectId!==projectId)throw new Error('Another project was opened before the sound was placed.');}});try{onPlaced?.(placed);}catch{}await engine.refresh();return placed;}
  }
  await engine.flush();const scope=fileImportScope(),assert=()=>{if(JSON.stringify(scope)!==JSON.stringify(fileImportScope())||!engine.ready||engine.loading)throw Object.assign(new Error('The project changed during sample placement.'),{name:'AbortError'});};
- const read=async()=>{assert();const result=await engine.session.call('get_project',{project_id:scope.projectId});assert();const saved=projectPlaylistCloneRead(engine,result,scope);engine.session.rawProject=saved.rawProject;engine.session.rawState=saved.rawState;engine.session.project=saved.project;engine.accept(saved.project);};
+ const read=async()=>{assert();const result=await engine.session.call('get_project',{project_id:scope.projectId});assert();const saved=projectPlaylistCloneRead(engine,result,scope,{newTempo:true});engine.session.rawProject=saved.rawProject;engine.session.rawState=saved.rawState;engine.session.project=saved.project;engine.accept(saved.project);};
  // Registration (if any) already happened; this read is the history before-state.
  // With cachedBefore, the last confirmed saved state is the before-state: the
  // placement's If-Match on its ETag proves it is current (a stale one is a 412
@@ -3918,7 +3918,7 @@ function recordingTarget(){
 }
 function recordingTakeHistory(){
  try{const scope=fileImportScope(),assert=()=>{if(JSON.stringify(scope)!==JSON.stringify(fileImportScope())||!engine.ready||engine.loading)throw Object.assign(new Error('The project changed during recording.'),{name:'AbortError'});};
-  const read=async()=>{assert();const result=await engine.session.call('get_project',{project_id:scope.projectId});assert();const saved=projectPlaylistCloneRead(engine,result,scope);engine.session.rawProject=saved.rawProject;engine.session.rawState=saved.rawState;engine.session.project=saved.project;engine.accept(saved.project);};
+  const read=async()=>{assert();const result=await engine.session.call('get_project',{project_id:scope.projectId});assert();const saved=projectPlaylistCloneRead(engine,result,scope,{newTempo:true});engine.session.rawProject=saved.rawProject;engine.session.rawState=saved.rawState;engine.session.project=saved.project;engine.accept(saved.project);};
   return new RecordingTakeHistory({history:()=>engine.patternHistory,getProject:()=>engine.project,log:clientLog,createController:async()=>{await read();assert();return new AudioImportHistoryController({before:engine.project,getProject:()=>engine.project,getSaved:()=>engine.session.project,getScope:fileImportScope,read,call:(...args)=>engine.session.call(...args),flush:()=>engine.flush(),onChange:()=>mixerView?.render()});}});
  }catch{return null;}
 }
@@ -4092,7 +4092,7 @@ function paintFilePickerProgress(operation,message){
 async function importAudioWithHistory(file,target,options,{onImported=null,perform=null}={}){
  if(engine.session.rawState?.studioApi!==true){if(perform)throw new Error('Importing audio from a URL needs a Freestyle Studio API project.');return engine.importSample(file,target,options);}
  await engine.flush();const scope=fileImportScope(),assert=()=>{if(JSON.stringify(scope)!==JSON.stringify(fileImportScope())||!engine.ready||engine.loading)throw Object.assign(new Error('The project changed during audio import.'),{name:'AbortError'});};
- const read=async()=>{assert();const result=await engine.session.call('get_project',{project_id:scope.projectId});assert();const saved=projectPlaylistCloneRead(engine,result,scope);engine.session.rawProject=saved.rawProject;engine.session.rawState=saved.rawState;engine.session.project=saved.project;engine.accept(saved.project);};
+ const read=async()=>{assert();const result=await engine.session.call('get_project',{project_id:scope.projectId});assert();const saved=projectPlaylistCloneRead(engine,result,scope,{newTempo:true});engine.session.rawProject=saved.rawProject;engine.session.rawState=saved.rawState;engine.session.project=saved.project;engine.accept(saved.project);};
  await read();assert();const controller=new AudioImportHistoryController({before:engine.project,getProject:()=>engine.project,getSaved:()=>engine.session.project,getScope:fileImportScope,read,call:(...args)=>engine.session.call(...args),flush:()=>engine.flush(),onChange:()=>mixerView?.render()}),history=engine.patternHistory,token=history.beginAudioImport(controller);let result;
  try{
   result=await (perform?perform():engine.importSample(file,target,options));assert();if(result?.persisted!==true)throw new Error('The audio import has not confirmed its saved clip. Inspect it before importing again.');

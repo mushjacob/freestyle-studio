@@ -179,4 +179,4 @@ export function installPlaylistClonePreview(history){
 /** Adopt only a complete, authenticated saved read, preserving no stale worker
  * bindings. The existing history projector validates all canonical collections.
  */
-export function projectPlaylistCloneRead(engine,result,scope){return projectPlacementHistory(engine,body(result),scope);}
+export function projectPlaylistCloneRead(engine,result,scope,options){return projectPlacementHistory(engine,body(result),scope,options);}

@@ -30,8 +30,11 @@ export function audioMoveArguments(inverse,expected){
  return{clip_id:inverse.clip_id,lane_id:inverse.lane_id,start_ms:inverse.start_ms,expected:{lane_id:expected.laneId,start_ms:expected.geometry.start_ms}};
 }
 export function audioMoveTimelineTag(project){const revision=project?.timelineRevision;if(typeof revision==='string'&&revision&&revision.length<=256&&!/[\r\n]/.test(revision)||Number.isSafeInteger(revision)&&revision>=0)return JSON.stringify(revision);throw fail('Read a fresh timeline revision before replaying a retained lane move.');}
-export function projectAudioMoveHistory(engine,body,scope){
- if(body?.id!==scope.projectId||body.bpm!==engine.project.bpm)throw fail('The saved project identity or tempo changed before lane move history.');
+/** `newTempo`: for a step that adds a sound. Freestyle sets the tempo of a new project by its first take, in the same save. It is taken
+ * over unless the view itself shows a tempo that is not saved yet. A move keeps the strict rule: its places depend on the tempo. */
+export function projectAudioMoveHistory(engine,body,scope,{newTempo=false}={}){
+ const taken=newTempo&&(engine.session?.rawProject?.bpm??120)===engine.project.bpm;
+ if(body?.id!==scope.projectId||body.bpm!==engine.project.bpm&&!taken)throw fail('The saved project identity or tempo changed before lane move history.');
  for(const key of ['clips','lanes','patterns','placements']){if(!Array.isArray(body[key])||body.truncated?.[key]===true||body[key+'Truncated']===true)throw fail('Read complete canonical '+key+' before lane move history.');assertCompleteCanonicalData(body[key],'lane move '+key);const ids=new Set();for(const row of body[key]){if(!id(row?.id)||ids.has(row.id))throw fail('The canonical '+key+' identities are ambiguous.');ids.add(row.id);}}
  body.patterns.forEach(assertCompletePattern);for(const clip of body.clips)if(!id(clip.laneId)||body.lanes.filter(l=>l.id===clip.laneId).length!==1)throw fail('The saved clip has no unique project lane.');audioMoveTimelineTag(body);
  const rawProject=clone(body),rawState={...engine.session.rawState,project:rawProject,patterns:{ok:true,patterns:rawProject.patterns},patternPlacements:{ok:true,placements:rawProject.placements},persistedLanes:rawProject.lanes};
