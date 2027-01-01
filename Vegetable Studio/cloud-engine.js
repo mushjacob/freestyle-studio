@@ -70,6 +70,7 @@ function verifiedDefaultMonitorContext(engine,scope){
 const unconfirmedTransport=cause=>Object.assign(new Error(`Freestyle has not confirmed the current transport state.${cause?.message?' '+cause.message:''}`,{cause}),{code:'transport_state_unconfirmed'});
 /** The ids Freestyle gave to new patterns of this page, also when a later write of the same edit failed. */
 function notePatternIds(engine){const ids=engine.session.lastApplyIdMap?.patterns;if(!ids||!Object.keys(ids).length)return;engine.savedPatternIds={...engine.savedPatternIds,...ids};try{engine.onPatternsSaved?.(engine.savedPatternIds);}catch{}}
+const TAKE_COMPLETED_MS=Object.freeze([1500,4000,8000]),takeRuns=engine=>!!engine.recordingContext||['connecting','recording','stopping'].includes(engine.recorder?.state);
 export class CloudEngine{
  constructor({session=new CloudSession(),monitor=new CloudMonitor(),interactiveOptions={}}={}){this.session=session;this.monitor=monitor;this.liveControl=new CloudLiveControl({monitor,getProjectId:()=>this.projectId});this.historyPending=false;this.onPatternHistory=()=>{};this.patternHistory=new CloudPatternHistory({engine:this,onChange:state=>this.onPatternHistory(state)});this.liveIngest=new CloudLiveIngest({call:(name,args)=>this.session.call(name,args),publicContract:()=>this.session.rawState?.studioApi===true,getContext:()=>({projectId:this.projectId,trackId:this.session.trackId,loadVersion:this.loadVersion||0,contextVersion:this.session.contextVersion||0,ready:this.ready&&!this.loading})});this.recorder=new CloudRecorder({offerIngest:this.liveIngest.offerIngest,closeIngest:this.liveIngest.closeIngest});this.heldNotes=new Map();this.ready=false;this.projectId='';this.playing=false;this.beat=0;this.mode='song';this.snapshot=null;this.pending=null;this.applying=false;this.onProject=()=>{};this.onTick=()=>{};this.onError=()=>{};this.onStatus=()=>{};this.onEditSettled=()=>{};this.onEnded=()=>{};this.levels=new Map();this.meterFeed=new MixerMeterFeed();this.monitor.addEventListener('meters',e=>{const d=e.detail;this.acceptMeterFrame(d);if(d.master!=null)this.levels.set('master',Number(d.master)||0);for(const t of d.tracks||[]){if(Array.isArray(t)){this.levels.set(String(t[0]),Number(t[2])||0);if(t[1])this.levels.set(String(t[1]),Number(t[2])||0);}else this.levels.set(String(t.lane_id||t.track_id||t.id),Number(t.post_fader_peak??t.peak??t.level)||0);}for(const [id,value]of Object.entries(d.buses||{}))this.levels.set(id,Number(value)||0);});
  this.session.addEventListener('pattern-history-barrier',e=>this.patternHistory.invalidate(e.detail?.reason||'That direct pattern write is outside retained pattern history.',{force:true}));
@@ -135,6 +136,13 @@ export class CloudEngine{
   if(changed){this.interactiveRefreshNeeded=true;this.interactiveRefreshScope=JSON.stringify(this.interactiveScope());}
   if(!this.interactiveRefreshNeeded||this.interactiveRefreshTimer||this.interactiveRefreshing)return;
   this.interactiveRefreshTimer=setTimeout(()=>{this.interactiveRefreshTimer=null;this.refreshInteractiveState().catch(error=>{if(error?.name!=='AbortError')this.onStatus('Interactive state refresh unavailable; use Reload to inspect the project.');});},80);
+ }
+ /** In the seconds after a take is saved Freestyle completes it: its source and exact length, and in a new project the tempo, the key and
+  * the pattern clips that follow. Nobody announces that, so the project is read again; each read waits until nothing else is going on.
+  * Not during the next take: that one is read at its end. */
+ readTakeAgain(after=TAKE_COMPLETED_MS){
+  for(const timer of this.takeTimers||[])clearTimeout(timer);const scope=JSON.stringify(this.interactiveScope());
+  this.takeTimers=after.map(ms=>{const timer=setTimeout(()=>{if(scope===JSON.stringify(this.interactiveScope())&&!takeRuns(this))this.scheduleInteractiveRefresh(true);},ms);timer?.unref?.();return timer;});
  }
  interactiveIdle(){return this.ready&&!this.loading&&!this.session.closed&&!this.applying&&!this.pending&&!this.inFlight&&!this.interacting&&!this.session.actionPending&&this.canInteractiveRefresh();}
  async refreshInteractiveState(){

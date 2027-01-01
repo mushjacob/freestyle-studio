@@ -3,9 +3,9 @@
  * prepare() at record start captures the canonical before-state; begin() at Stop;
  * commit(clipId) after the finalized clip is read; abort() when nothing was saved. */
 export class RecordingTakeHistory{
- constructor({history,createController,getProject,log=()=>{}}={}){
+ constructor({history,createController,getProject,log=()=>{},saved=()=>{}}={}){
   if(typeof history!=='function'||typeof createController!=='function'||typeof getProject!=='function')throw new TypeError('Recording history needs history, controller and project callbacks.');
-  Object.assign(this,{history,createController,getProject,log});this.controller=null;this.token=null;this.reason=null;this.preparing=null;
+  Object.assign(this,{history,createController,getProject,log,saved});this.controller=null;this.token=null;this.reason=null;this.preparing=null;
  }
  prepare(){if(!this.preparing)this.preparing=(async()=>{try{this.controller=await this.createController();}catch(error){this.reason=error?.message||'The recording undo state could not be read.';this.log('recording-history-unavailable',{message:String(this.reason).slice(0,160)});}})();return this.preparing;}
  /** Synchronous begin when prepared: called BEFORE Stop sends take_stop, so the
@@ -46,7 +46,9 @@ export class RecordingTakeHistory{
    if(back)await history.withdrawReleasedCreation(token,{redoable});else history.finishReleasedCreation(token);return{undoable:true,late:true,undone:back};
   }catch(error){return{undoable:false,undone:back,reason:error?.message||'The recorded region is saved, but its undo step could not be confirmed.'};}
  }
- async commit(clipId,options){
+ /** The step of the saved take; then the view looks again for what Freestyle completes (`saved`). */
+ async commit(...take){try{return await this.keep(...take);}finally{this.saved();}}
+ async keep(clipId,options){
   if(!this.token)return{undoable:false,reason:this.reason};if(this.late)return this.commitLate(clipId,options);const token=this.token;this.token=null;
   try{await this.controller.fresh();this.controller.adopt({after:this.getProject(),clipId});this.history().finishAudioImport(token);return{undoable:true};}
   catch(error){try{this.controller.failImport({attempted:true,committed:true,uncertain:false,error});this.history().failAudioImport(token,error);}catch{}return{undoable:false,reason:error?.message||'The recorded region is saved, but its undo step could not be confirmed.'};}

@@ -1,5 +1,5 @@
-/** Freestyle sets the tempo of a new project by its first take. The pattern clips follow a few seconds later: each keeps its beats, so its place
- * and its lengths in milliseconds become those of the new tempo (2000 ms at 120 are 2034 ms at 118). Nobody edited anything: Undo steps
+/** Freestyle sets the tempo of a new project by its first take. The pattern clips follow a few seconds later: each keeps its beats, so its
+ * lengths in milliseconds become those of the new tempo (2000 ms at 120 are 2034 ms at 118). Its start follows too, or stays where it is in time. Nobody edited anything: Undo steps
  * made before that stay usable, and they carry the new places from then on. */
 const finite=value=>typeof value==='number'&&Number.isFinite(value),object=value=>!!value&&typeof value==='object';
 const PLACES=['startMs','durationMs','loopDurationMs','loopPhaseMs','offsetMs','windowMs'],STAMPS=['timingBpm','updatedAt','updated_at'];
@@ -13,14 +13,17 @@ export function tempoFactor(before,after,bpm,was=null){
  const from=finite(before.timingBpm)?before.timingBpm:finite(was)?was:bpm,factor=from/bpm,rounding=.5+.5*factor+.01;
  for(const key of new Set([...Object.keys(before),...Object.keys(after)])){
   if(STAMPS.includes(key))continue;const a=before[key],b=after[key];
+  if(key==='startMs'&&a===b)continue;
   if(factor!==1&&PLACES.includes(key)&&finite(a)&&finite(b)?Math.abs(b-a*factor)>rounding:JSON.stringify(a)!==JSON.stringify(b))return null;
  }
  return factor;
 }
-/** The pattern clips that followed the tempo between two saved lists: id → {from,to,factor}. */
+/** The pattern clips that followed the tempo between two saved lists: id → {from,to,factor,starts}. `starts`: what became of a start, the
+ * factor or 1 (it stayed in time, as all do unless one of them moved). */
 export function retimedRows(before,after,bpm,was=null){
  const now=new Map((after||[]).map(row=>[row?.id,row])),out=new Map();
- for(const row of before||[]){const factor=tempoFactor(row,now.get(row?.id),bpm,was);if(factor!==null)out.set(row.id,{from:row,to:now.get(row.id),factor});}return out;
+ for(const row of before||[]){const factor=tempoFactor(row,now.get(row?.id),bpm,was);if(factor!==null)out.set(row.id,{from:row,to:now.get(row.id),factor,starts:1});}
+ const moved=[...out.values()].some(({from,to})=>from.startMs!==to.startMs);if(moved)for(const row of out.values())row.starts=row.factor;return out;
 }
 /** Puts the new places into everything that was retained of these pattern clips. */
 export function carryRetimed(value,rows,depth=0){
@@ -30,7 +33,7 @@ export function carryRetimed(value,rows,depth=0){
  const own=rows.get(value.id);if(own&&'startMs' in value&&'durationMs' in value&&value.timingBpm!==own.to.timingBpm)retime(value,own);
  for(const item of Array.isArray(value)?value:Object.values(value))carryRetimed(item,rows,depth+1);return value;
 }
-function retime(row,{from,to,factor}){for(const key of PLACES)if(finite(row[key]))row[key]=row[key]===from[key]?to[key]:Math.round(row[key]*factor);if('timingBpm' in row)row.timingBpm=to.timingBpm;}
+function retime(row,{from,to,factor,starts}){for(const key of PLACES)if(finite(row[key]))row[key]=row[key]===from[key]?to[key]:Math.round(row[key]*(key==='startMs'?starts:factor));if('timingBpm' in row)row.timingBpm=to.timingBpm;}
 /** The tempo itself can arrive after the take. `baseline` (the project the Undo list goes by) at the tempo of `next`: the tempo, its time map
  * and the lengths in beats that follow from it. Null: the tempo is the same, or the time map has more than one tempo. */
 export function atNewTempo(baseline,next){

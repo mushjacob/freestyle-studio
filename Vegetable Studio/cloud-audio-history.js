@@ -1,5 +1,6 @@
 import {assertCompleteCanonicalData,normalizeCloudProject,storedClipMs,storedClipSeconds} from './cloud-session.js';
 import {typedActionCapability} from './cloud-action-contract.js';
+import {finishedClip} from './finished-clips.js';
 import {audioDurationWithinSource,audioSourceSeconds} from './playlist-edits.js';
 const clone=value=>structuredClone(value),object=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const own=(value,key)=>Object.prototype.hasOwnProperty.call(value||{},key);
@@ -9,7 +10,15 @@ const omit=(value,keys)=>Object.fromEntries(Object.entries(value||{}).filter(([k
 const stable=value=>Array.isArray(value)?value.map(stable):object(value)?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])):value;
 const same=(a,b)=>JSON.stringify(stable(a))===JSON.stringify(stable(b));
 const fail=message=>new Error(message);
-export const audioGeometryEqual=(a,b)=>['start_ms','duration_sec','audio_offset_sec'].every(key=>finite(a?.[key])&&finite(b?.[key])&&Math.abs(a[key]-b[key])<=Math.max(1,Math.abs(a[key]),Math.abs(b[key]))*1e-12);
+// Freestyle keeps seconds with six decimals from the first edit of a clip on; a take that was never edited has all of them. One microsecond is no edit.
+const STORED_SEC=1.01e-6;
+export const audioGeometryEqual=(a,b)=>['start_ms','duration_sec','audio_offset_sec'].every(key=>finite(a?.[key])&&finite(b?.[key])&&Math.abs(a[key]-b[key])<=Math.max(key==='start_ms'?0:STORED_SEC,Math.max(1,Math.abs(a[key]),Math.abs(b[key]))*1e-12));
+/** Is the clip saved as wanted? Freestyle may have completed it meanwhile (its source and exact length, see finished-clips.js). */
+export function audioSideSaved(saved,wanted){
+ if(audioGeometryEqual(saved?.geometry,wanted?.geometry)&&same(saved?.metadata,wanted?.metadata))return true;
+ const row=side=>({...side.metadata,durationSec:side.geometry.duration_sec}),rest=side=>omit(side.metadata,['audioSourceId','sourceDurationSec','audioFullDurationSec','editUrl']);
+ return !!saved?.metadata&&!!wanted?.metadata&&audioGeometryEqual({...saved.geometry,duration_sec:0},{...wanted.geometry,duration_sec:0})&&same(rest(saved),rest(wanted))&&finishedClip(row(wanted),row(saved));
+}
 export function audioStableMetadata(raw){return omit(raw,['startMs','durationSec','audioOffsetSec','updatedAt','updated_at']);}
 // editUrl is a derived link (…/studio/edit/<clipId>), like updatedAt not an edit:
 // a receipt-painted clip gains it on the next read.
@@ -57,10 +66,11 @@ function completeCollection(project,key){
  const ids=new Set();for(const row of project[key]){if(!object(row)||!identity(row.id)||ids.has(row.id))throw fail('The saved '+key+' collection has incomplete or duplicate identities.');ids.add(row.id);}return project[key];
 }
 /** Only clips are projected. Cached complete pattern/placement/live state stays
- * authoritative for those collections; a project summary cannot replace it.
+ * authoritative for those collections; a project summary cannot replace it. So the kept project keeps its older `timelineRevision` too;
+ * `revision` is the one of this read, for a write to the clips.
  */
 export function projectAudioHistory(engine,body,scope){
  if(['projectId','project_id'].some(key=>own(body,key)&&body[key]!==scope.projectId)||body.id!==scope.projectId||!finite(body.bpm)||body.bpm!==engine.project.bpm)throw fail('The saved project identity or tempo changed before audio history.');
  const clips=completeCollection(body,'clips'),lanes=completeCollection(body,'lanes');for(const clip of clips){assertCompleteCanonicalData(clip,'audio history clip');if(['projectId','project_id'].some(key=>own(clip,key)&&clip[key]!==scope.projectId))throw fail('The saved audio clip belongs to a different project.');if(!identity(clip.laneId)||lanes.filter(lane=>lane.id===clip.laneId).length!==1)throw fail('The saved audio clip has no unique durable lane.');}
- const session=engine.session,rawProject={...session.rawProject,clips:clone(clips)},rawState=session.rawState,project=normalizeCloudProject(rawProject,rawState,{projectId:scope.projectId,trackId:scope.trackId});return{rawProject,rawState,project};
+ const session=engine.session,rawProject={...session.rawProject,clips:clone(clips)},rawState=session.rawState,project=normalizeCloudProject(rawProject,rawState,{projectId:scope.projectId,trackId:scope.trackId});return{rawProject,rawState,project,revision:body.timelineRevision};
 }
