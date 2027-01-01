@@ -802,6 +802,9 @@ export class MixerToolsController {
     entry={key,plugin,index,value};entry.promise=new Promise((resolve,reject)=>{entry.resolve=resolve;entry.reject=reject;});pending.set(key,entry);
     this.parameterWrites.chain=this.parameterWrites.chain.then(async()=>{
       if(pending.get(key)!==entry)return;
+      // Another change of this chain is on its way, or its answer got lost: wait for it, and look for ourselves what became of it.
+      for(let i=0;this.pluginMutation?.inFlight&&i<500;i++)await new Promise(resolve=>setTimeout(resolve,40));
+      if(this.pluginMutation?.requiresInspection&&!this.pluginMutation.inFlight)await this.inspectPluginOperation().catch(()=>{});
       if(!this.parametersIdle||this.staleParameter(index))await this.parameterReady(index).catch(()=>{});
       if(pending.get(key)!==entry)return;pending.delete(key);inflight.set(key,entry);
       try{entry.resolve(await this.parameter(entry.plugin,entry.index,entry.value));}catch(error){entry.reject(error);}finally{if(inflight.get(key)===entry)inflight.delete(key);}

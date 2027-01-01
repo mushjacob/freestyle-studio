@@ -67,7 +67,7 @@ export function mountLogicPluginHeader(dialog,content,options={}){
  const setView=value=>{view=value;dialog.style.setProperty('--logic-plugin-view',String(value));viewButton.textContent=`View: ${Math.round(value*100)}% ▾`;};
  viewButton.onclick=event=>options.menu?.(event,LOGIC_PLUGIN_VIEWS.map(value=>({label:`${Math.round(value*100)}%`,checked:value===view,run:()=>setView(value)})));
  const modes=document.createElement('div');modes.className='logic-plugin-modes';modes.setAttribute('role','group');modes.setAttribute('aria-label','Plug-in view');
- const editorTab=()=>options.hasTab?.('eq')?'eq':'gui';
+ const editorTab=()=>['eq','face'].find(name=>options.hasTab?.(name))||'gui';
  const controls=button(document,'logic-plugin-controls','Controls',{title:'Generic parameter view'}),editor=button(document,'logic-plugin-editor','Editor',{title:'Plug-in editor'});
  const paintModes=()=>{let tab='';try{tab=options.tabs?.current?.()||'';}catch{}const onControls=tab==='parameters';controls.classList.toggle('selected',onControls);editor.classList.toggle('selected',!onControls);controls.setAttribute('aria-pressed',String(onControls));editor.setAttribute('aria-pressed',String(!onControls));};
  controls.onclick=()=>{try{options.tabs?.show?.('parameters');}catch(error){fail(error);}paintModes();};

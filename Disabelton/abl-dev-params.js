@@ -16,6 +16,7 @@
  *  idle() → Promise resolving when no cloud edit/history step runs
  *  log(event, data), onError(error)
  */
+import {createKnobTurns,turnedValue} from './knob-turns.js';
 import {formatPluginValueText} from './plugin-gesture-history.js';
 
 const finite=value=>typeof value==='number'&&Number.isFinite(value);
@@ -54,9 +55,9 @@ export function ablControlKind(parameter,control){
  return 'knob';
 }
 export class DeviceParamSession extends EventTarget{
- constructor({channel,plugin,load,record,historyScope=()=>undefined,refreshGui=()=>{},idle=async()=>{},log=()=>{},onError=()=>{}}={}){
+ constructor({channel,plugin,load,record,historyScope=()=>undefined,refreshGui=()=>{},idle=async()=>{},log=()=>{},onError=()=>{},turns=createKnobTurns({scope:historyScope}),quiet=()=>false}={}){
   super();if(typeof load!=='function')throw new TypeError('DeviceParamSession needs a load hook.');
-  Object.assign(this,{channel,plugin,loadHook:load,record,historyScope,refreshGui,idle,log,onError});
+  Object.assign(this,{channel,plugin,loadHook:load,record,historyScope,refreshGui,idle,log,onError,turns,quiet});
   this.controller=null;this.state='idle';this.error=null;this.closed=false;this.loading=null;this.gestureBefore=new Map();this.external=new Map();this.refreshTimer=null;
  }
  get instanceId(){return identity(this.plugin);}
@@ -76,32 +77,35 @@ export class DeviceParamSession extends EventTarget{
  }
  /** Shown value: an in-flight write, an Undo/Redo preview, a value another view just reported, else the confirmed value. */
  value(index,control){
-  const controller=this.controller,held=controller?.parameterWriteValue?.(index)??controller?.historyPreviewValues?.get(index);
+  const controller=this.controller,held=turnedValue(controller,index)??controller?.historyPreviewValues?.get(index)??controller?.parameterWriteValue?.(index);
   if(held!==undefined)return held;const outside=this.external.get(index);return outside!==undefined&&control?.form==='normalized'?outside:control?.value;
  }
  confirmed(index){const row=this.controller?.parameters?.find(item=>item.index===index);return row?this.controller.parameterControl(row)?.value:undefined;}
+ shown(index){const controller=this.controller;return turnedValue(controller,index)??controller?.historyPreviewValues?.get(index)??controller?.parameterWriteValue?.(index)??this.confirmed(index);}
  /** Realtime preview of a drag (one call per frame): the live mozart-control path. */
  live(index,value){
   const controller=this.controller;if(!controller||this.state!=='ready')return false;
-  if(!this.gestureBefore.has(index))this.gestureBefore.set(index,this.confirmed(index));
+  if(!this.gestureBefore.has(index))this.gestureBefore.set(index,this.shown(index));if(this.quiet())return false;// an Undo is being carried out: only the released value is sent
   try{return ['sent','queued'].includes(controller.liveParameter(this.plugin,index,value));}catch{return false;}
  }
  /** A finished gesture: one queued typed write and ONE Undo step. */
  async commit(index,requested,{before:shownBefore}={}){
   const controller=this.controller;if(!controller||this.state!=='ready')throw new Error('Wait for the device parameters to load.');
   const row=controller.parameters.find(item=>item.index===index),control=row?controller.parameterControl(row):null;if(!row||!control)throw new Error('This parameter is no longer on the device page. Reload the device.');
-  const before=this.gestureBefore.has(index)?this.gestureBefore.get(index):this.confirmed(index)??shownBefore;this.gestureBefore.delete(index);this.external.delete(index);
-  if(controller.parameterWriteValue(index)===requested)return null;
-  const started=Date.now(),scope=this.historyScope();
-  try{controller.liveParameter(this.plugin,index,requested,{flush:true});}catch{}
-  const pending=controller.queueParameter(this.plugin,index,requested);this.changed();
+  const turned=this.gestureBefore.has(index),before=turned?this.gestureBefore.get(index):this.shown(index)??shownBefore;this.gestureBefore.delete(index);this.external.delete(index);
+  if(!turned&&controller.parameterWriteValue(index)===requested)return null;
+  const started=Date.now();
   try{
-   await pending;if(this.closed)return null;this.refreshGui({instanceId:this.instanceId});
-   const after=this.confirmed(index),unconfirmed=!!controller.pluginMutation?.requiresInspection;
-   this.log('abl-device-param-write',{laneId:controller.target?.id??null,pluginIndex:this.plugin.index,index,paramId:row.id,form:control.form,before:before??null,requested,reported:after??null,unconfirmed,ms:Date.now()-started});
-   if(unconfirmed)throw new Error(`Freestyle accepted ${row.name} but reports ${after??'an unknown value'} instead of ${requested}. Inspect the plug-in before editing again.`);
-   if(finite(before)&&finite(after)&&Math.abs(before-after)>1e-9)this.record?.({c:this.channel,plugin:this.plugin,index,paramId:row.id,name:row.name,form:control.form,before,after,scope,dialog:this.historyView()});
-   return{before,after};
+   await this.turns.save({controller,changes:[{index,before,value:requested}],repaint:()=>this.changed(),
+    send:async()=>{
+     try{controller.liveParameter(this.plugin,index,requested,{flush:true});}catch{}
+     await controller.queueParameter(this.plugin,index,requested);if(!this.closed)this.refreshGui({instanceId:this.instanceId});
+     const mutation=controller.pluginMutation,unconfirmed=!!mutation?.requiresInspection&&!mutation.inFlight,after=unconfirmed?this.confirmed(index):requested;
+     this.log('abl-device-param-write',{laneId:controller.target?.id??null,pluginIndex:this.plugin.index,index,paramId:row.id,form:control.form,before:before??null,requested,reported:after??null,unconfirmed,ms:Date.now()-started});
+     if(unconfirmed)throw new Error(`Freestyle accepted ${row.name} but reports ${after??'an unknown value'} instead of ${requested}.`);
+    },
+    record:({place,scope})=>this.record?.({c:this.channel,plugin:this.plugin,index,paramId:row.id,name:row.name,form:control.form,before,after:requested,scope,place,dialog:this.historyView()})});
+   return{before,after:requested};
   }finally{this.changed();}
  }
  /** Abandoned drag after live previews: put the engine back on the confirmed value. */

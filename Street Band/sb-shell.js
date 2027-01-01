@@ -7,6 +7,7 @@
  * with the reason as their tooltip.
  */
 import {outputEq} from './sb-eq-pane.js';
+import {turnedValue} from './knob-turns.js';
 import {gainToDb,dbToGain,formatDb,VOLUME_FLOOR_DB,VOLUME_CEIL_DB,SB_TRACK_ICONS} from './logic-shell.js';
 import {PATCH_CATEGORIES,FAMILY_NAMES,samePatch,patchLoadMessage} from './logic-patch-library.js';
 
@@ -261,9 +262,9 @@ export function installStreetBandShell(api){
    const rows=entry.controller.parameters.map(parameter=>({parameter,control:entry.controller.parameterControl(parameter)})).filter(item=>item.control&&Number.isFinite(item.control.value)&&Number(item.control.max)>Number(item.control.min)).slice(0,8);
    if(!rows.length)return panelMessage(name,'This plug-in reports no adjustable parameters to Freestyle.',row,plugin);
    const knobs=rows.map(({parameter,control})=>{const index=parameter.index,unit=control.form==='physical'&&control.unit?' '+control.unit:'';
-    const live=()=>{const fresh=entry.controller.parameters.find(item=>item.index===index),held=entry.controller.parameterWriteValue?.(index),now=fresh?entry.controller.parameterControl(fresh):null;return held!==undefined?Number(held):now?Number(now.value):null;};
+    const live=()=>{const fresh=entry.controller.parameters.find(item=>item.index===index),held=turnedValue(entry.controller,index)??entry.controller.historyPreviewValues?.get(index)??entry.controller.parameterWriteValue?.(index),now=fresh?entry.controller.parameterControl(fresh):null;return held!==undefined?Number(held):now?Number(now.value):null;};
     return makeKnob({label:String(parameter.name||`Param ${index+1}`).toUpperCase().slice(0,14),min:Number(control.min),max:Number(control.max),step:typeof control.step==='number'?control.step:0,def:Number.isFinite(Number(parameter.default))?clamp(Number(parameter.default),Number(control.min),Number(control.max)):null,format:value=>`${Math.round(value*1000)/1000}${unit}`,read:live,enabled:()=>parameter.stale!==true,reason:()=>'Reload the plug-in controls.',
-     onInput:value=>{try{entry.controller.liveParameter(plugin,index,value);}catch{}},onCommit:(before,after)=>api.writeParameter({controller:entry.controller,c:entry.c,plugin,index,before,value:after,repaint:()=>paintKnobs()})});});
+     onInput:value=>{if(!api.undoing?.())try{entry.controller.liveParameter(plugin,index,value);}catch{}},onCommit:(before,after)=>api.writeParameter({controller:entry.controller,c:entry.c,plugin,index,before,value:after,repaint:()=>paintKnobs()})});});
    return panel(name.toUpperCase(),knobs,{wide:rows.length>4});
   }
   return panelMessage(name,entry?.status==='loading'?'Reading this plug-in’s controls from Freestyle…':entry?.status==='error'?entry.message:'',row,plugin,entry?.status!=='loading');
@@ -468,7 +469,7 @@ export function installStreetBandShell(api){
  if((win.innerWidth||0)>0&&win.innerWidth<980)state.panes.library=false;
  refresh();
 
- return{state,toggle,shown,openEditor,showMaster,about,patches:patchController,renderSmart:()=>renderSmart(true),paintLibrary:()=>paintLibrary(true),librarySearch,loadPlugin,decorateNewTrack,
+ return{state,paintKnobs,toggle,shown,openEditor,showMaster,about,patches:patchController,renderSmart:()=>renderSmart(true),paintLibrary:()=>paintLibrary(true),librarySearch,loadPlugin,decorateNewTrack,
   command(name){const run=commands[name];if(!run)return false;run();return true;},
   destroy(){destroyEq();for(const dispose of state.disposers.splice(0))try{dispose();}catch{}library.remove();smart.remove();notes.remove();help.remove();body.classList.remove('street-band','sb-show-library','sb-show-smart','sb-show-notes','sb-show-help');if(api.hooks){delete api.hooks.commands;delete api.hooks.regionMenuLayout;delete api.hooks.tracksMenuLayout;delete api.hooks.headerMenuLayout;}}};
 }

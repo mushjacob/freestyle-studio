@@ -36,3 +36,7 @@ test('a take that waits is given up when the view is left, when the last take fa
 test('Stop while the browser is still asked about its microphones starts nothing',async()=>{
  const t=setup();let answer;t.view.microphoneReady=()=>new Promise(done=>{answer=done;});const press=t.view.toggle();await tick();await t.view.toggle({end:true});answer(true);assert.equal(await press,null);assert.equal(t.starts.length,0);
 });
+test('a take begins at the cursor, and never inside the audio the track has',()=>{
+ const tracks=[{index:0,laneId:'l',clips:[{start:0,length:1}]},{index:1,laneId:'e',clips:[]}],plan=(index,cursorSec)=>planRecordTarget({tracks,selectedTracks:new Set([index]),cursorSec});
+ assert.deepEqual([plan(0,3).startSec,plan(0,.4).startSec,plan(1,2.46).startSec,plan(1,0).startSec],[3,1,2.46,0]);assert.equal(plan(1,2.46).laneId,'e');
+});

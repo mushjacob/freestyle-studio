@@ -53,6 +53,12 @@ test('a note that fails on the open channel goes over HTTP; one the page may not
  const s=studio();s.monitor.breaks=true;s.chord(48);await s.pass(1000);assert.deepEqual(s.sent.map(x=>[x.pitch,x.on]),[[48,true]]);
  const listen=studio();listen.monitor.controlGrant=()=>'read';listen.chord(48);await listen.pass(500);assert.equal(listen.sent[0].via,'http');assert.equal(listen.monitor.starts,0);
 });
+test('the answer to an HTTP note gets lost, or its note-off does: the note-off goes again, so nothing keeps sounding',async()=>{
+ const s=studio({line:'dead'}),call=s.engine.session.call,fails=[];s.engine.session.call=async(name,args)=>{const result=await call(name,args);if(fails.shift())throw new Error('network');return result;};
+ fails.push(true);s.chord(48);await s.pass(500);assert.equal(s.list(),'48+');await s.pass(1000);assert.equal(s.list(),'48+ 48-','it may sound: ended');await s.pass(9000);assert.equal(s.list(),'48+ 48-');
+ const up=s.chord(50);await s.pass(600);fails.push(true,true);up();await s.pass(9000);assert.equal(s.list(),'48+ 48- 50+ 50- 50- 50-','sent again until it arrives, then no more');
+ const again=s.chord(52);await s.pass(600);fails.push(true);again();await s.pass(450);const held=s.chord(52);await s.pass(8000);assert.equal(s.list().split(' ').slice(6).join(' '),'52+ 52- 52+','the key is down again: its voice is not ended');held();
+});
 test('saves, reloads of the project, another pattern and a Stop on its way hold no note back',async()=>{
  for(const change of [s=>s.engine.loading=true,s=>s.engine.loadVersion++,s=>s.engine.session.contextVersion++,s=>s.engine.selectedPattern='two',s=>s.engine.audioPauseBarrier={done:false,promise:new Promise(()=>{})}]){
   const s=studio(),up=s.chord(48);change(s);const next=s.chord(50);up();next();assert.equal(s.list(),'48+ 50+ 48- 50-',String(change));}

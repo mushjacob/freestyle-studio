@@ -243,10 +243,17 @@ export class InlineEnvelopeController {
  /** What Freestyle holds now. Points that are being edited or still wait to be saved stay as they are. */
  adopt(entry,envelope,saved){
   // Read while edits wait: the next of them compares with the curve they were made on, so that one stays.
-  if(saved===undefined&&entry.saving){entry.stale=true;return;}
+  if(saved===undefined&&entry.saving){entry.stale=entry.missed=true;return;}
   if(saved===undefined&&this.gesture?.entry===entry&&!samePoints(entry.envelope,envelope))this.gesture.overtaken=true;
   entry.envelope=envelope;if(saved!==undefined&&entry.version!==saved)return;
   if(this.gesture?.entry===entry)this.gesture.original=copy(envelope.points);else{entry.points=copy(envelope.points);entry.dirty=false;}
+ }
+ /** A curve arrived while edits waited and was not taken. None waits any more: read what Freestyle holds now, without holding up the next edit. */
+ async readAgain(entry,clip,scope){
+  entry.missed=false;const version=entry.version,here=()=>this.current(scope)&&this.cache.get(entry.key)===entry&&entry.binding===this.getClipBinding(clip)&&this.isCurrentClip(clip);
+  if(!here())return;let envelope;try{envelope=await this.read(clip,scope);}catch{return;/* stale: the next edit compares first */}
+  if(!here())return;if(entry.version!==version){if(entry.saving)entry.missed=true;else return this.readAgain(entry,clip,scope);return;}
+  this.adopt(entry,envelope);entry.stale=false;this.notify(entry,clip);
  }
  /** Somebody else changed the saved curve. Every edit sends the whole curve, so the ones made on the old one, those that wait and the one in
   * the hand, are not sent any more: they would undo that change. */
@@ -320,7 +327,7 @@ export class InlineEnvelopeController {
   entry.dirty=false;entry.blockedWrite=null;entry.writeWindow=window;entry.waiting=(entry.waiting||0)+1;entry.saving=true;this.notify(entry,clip);
   const newest=()=>entry.version===version&&this.gesture?.entry!==entry;
   const back=()=>{if(newest())entry.points=copy(entry.envelope.points);else if(entry.version===version)this.gesture.original=copy(entry.envelope.points);};
-  const done=()=>{entry.saving=--entry.waiting>0;if(!entry.saving)delete entry.writeWindow;if(this.current(gesture.scope))this.notify(entry,this.findClip(gesture.clip)??clip);};
+  const done=()=>{entry.saving=--entry.waiting>0;if(!entry.saving)delete entry.writeWindow;if(this.current(gesture.scope)){const shown=this.findClip(gesture.clip)??clip;this.notify(entry,shown);if(!entry.saving&&entry.missed)this.readAgain(entry,shown,gesture.scope);}};
   const stillOwned=()=>this.current(gesture.scope)&&this.cache.get(entry.key)===entry&&entry.binding===this.getClipBinding(clip)&&this.isCurrentClip(clip)&&sameSourceWindow(this.resolveWindow(clip,this.getProject().bpm),window);
   const task=async()=>{
    let confirmed=false,dispatched=false;started=true;

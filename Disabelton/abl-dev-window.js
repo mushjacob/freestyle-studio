@@ -26,7 +26,7 @@ export function mountAblPluginHeader(dialog,content,options={}){
  const paintPower=()=>{let state={};try{state=options.bypass?.state?.()||{};}catch{}power.disabled=!state.known||!!state.busy||typeof options.bypass?.toggle!=='function';power.classList.toggle('on',!!state.known&&!state.bypassed);power.setAttribute('aria-pressed',state.known?String(!state.bypassed):'mixed');power.title=state.known?`${state.bypassed?'Activate':'Deactivate'} ${pluginName}`:'Reading the device’s on/off state…';};
  power.onclick=()=>{if(power.disabled)return;power.disabled=true;Promise.resolve().then(()=>options.bypass.toggle()).catch(fail).finally(paintPower);};
  const name=document.createElement('span');name.className='abl-plugin-name logic-plugin-name';name.textContent=pluginName;
- const editorTab=()=>options.hasTab?.('eq')?'eq':'gui';
+ const editorTab=()=>['eq','face'].find(name=>options.hasTab?.(name))||'gui';
  const configure=button(document,'abl-plugin-configure','Configure',{title:'Show the plug-in’s parameters (Live’s Configure view)'});
  const paintConfigure=()=>{let tab='';try{tab=options.tabs?.current?.()||'';}catch{}const on=tab==='parameters';configure.classList.toggle('on',on);configure.setAttribute('aria-pressed',String(on));};
  configure.onclick=()=>{let tab='';try{tab=options.tabs?.current?.()||'';}catch{}try{options.tabs?.show?.(tab==='parameters'?editorTab():'parameters');}catch(error){fail(error);}paintConfigure();};
