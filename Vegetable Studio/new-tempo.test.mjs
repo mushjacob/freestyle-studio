@@ -129,6 +129,7 @@ for(const view of views){
   const {CloudEngine}=await import(new URL(`../${encodeURIComponent(view)}/cloud-engine.js`,import.meta.url)),{RecordingTakeHistory}=kits.get(view);let scope='a',reads=0;
   const engine={interactiveScope:()=>({scope}),scheduleInteractiveRefresh:changed=>{assert.equal(changed,true);reads++;}},again=after=>CloudEngine.prototype.readTakeAgain.call(engine,after),wait=ms=>new Promise(done=>setTimeout(done,ms));
   again([1,8]);await wait(30);assert.equal(reads,2);again([5]);again([5]);await wait(30);assert.equal(reads,3,'a second take starts over');again([5]);scope='b';await wait(30);assert.equal(reads,3,'another project was opened');
+  scope='c';for(const running of[{recorder:{state:'recording'}},{recorder:{state:'connecting'}},{recordingContext:{}}]){Object.assign(engine,{recorder:{state:'idle'},recordingContext:null},running);again([2]);await wait(15);assert.equal(reads,3,'the next take runs');}Object.assign(engine,{recorder:{state:'idle'},recordingContext:null});again([2]);await wait(15);assert.equal(reads,4);
   let told=0;const take=new RecordingTakeHistory({history:()=>null,getProject:()=>null,createController:async()=>{throw new Error('no history');},saved:()=>told++});await take.commit('x').catch(()=>{});assert.equal(told,1);
  });
  test(`${view}: a step from before the take carries the new places`,()=>{
