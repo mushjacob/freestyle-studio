@@ -238,9 +238,9 @@ export class CloudPatternHistory{
   if(later.places.size&&(next?.outside?.clips||[]).every(row=>!row?.cloudRaw||row.cloudRaw.timingBpm===next.outside.bpm))this.placedAt=null;
  }
  /** The baseline after a step. What Freestyle completed in the same read goes into the older steps first, as it does when it comes alone. `placedAt`:
-  * the tempo the pattern clips were placed at, from a change of the tempo until they have followed it. */
+  * the tempos the pattern clips can be placed at, from a change of the tempo until they have followed it. */
  carried(next){
-  const last=this.baseline,from=last?.outside?.bpm,to=next?.outside?.bpm;if(from>0&&to>0&&from!==to)this.placedAt??=from;
+  const last=this.baseline,from=last?.outside?.bpm,to=next?.outside?.bpm;if(from>0&&to>0&&from!==to)this.placedAt=[...new Set([...this.placedAt||[],from])].slice(-6);
   if(last&&this.entries.length)try{const later=finishedMeanwhile(last,next,this.placedAt??this.defaultTempo);if(later){this.completeSteps(later,next);historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,places:later.places.size,entries:this.entries.length,among:'step'});}}catch{}
   this.returned(last,next);return next;
  }

@@ -124,6 +124,19 @@ for(const view of views){
     for(const at of order){follow(typed,at,from,bpm);typed.refresh();assert.equal(typed.history.blocked,null,from+' to '+bpm+', clip '+at);}}
   }
  });
+ test(`${view}: a second tempo before the clips have followed the first, or before the view has seen it`,()=>{
+  const {placementHistorySide,placementHistoryEqual,normalizeCloudProject}=kits.get(view);
+  const follow=(r,from,bpm,stamp=bpm)=>{r.raw.placements=r.raw.placements.map(row=>({...row,durationMs:Math.round(row.durationMs*from/bpm),loopDurationMs:Math.round(row.loopDurationMs*from/bpm),timingBpm:stamp}));};
+  const typed=(r,bpm)=>{r.tempo(bpm);r.raw.placements=r.raw.placements.map(row=>({...row,timingBpm:null}));const now=structuredClone(r.raw);r.engine.project=r.engine.session.project=normalizeCloudProject(now,{studioApi:true},{projectId:'p1',trackId:'vocal'});r.engine.session.rawProject=now;assert.equal(r.step('tempo '+bpm),true);};
+  for(const seen of['both at the end','the first with the second','nothing of the first','each at once']){
+   const r=rig(view);r.raw.bpmSource='set';r.raw.placements[1].startMs=5000;r.refresh();const entry={kind:'placement',placementId:'two',operation:'create',before:null,after:placementHistorySide(r.engine.project,'two')};r.history.entries.push(entry);r.history.index=1;
+   const check=when=>{assert.equal(r.history.blocked,null,seen+', '+when);assert.equal(placementHistoryEqual(placementHistorySide(r.engine.project,'two'),entry.after),true,seen+', '+when);};
+   typed(r,97);check('after the first');if(seen==='each at once'){follow(r,120,97);r.refresh();check('the first followed');}if(seen==='the first with the second')follow(r,120,97);
+   typed(r,140);check('after the second');if(seen==='both at the end'){follow(r,120,97,null);r.refresh();check('late');}
+   follow(r,seen==='nothing of the first'?120:97,140);r.refresh();check('at the end');assert.equal(r.history.index,3);assert.equal(r.history.placedAt,null);
+   typed(r,97);check('back');follow(r,140,97);r.refresh();check('back and followed');r.raw.placements[1].durationMs+=30;r.refresh();assert.ok(r.history.blocked,'somebody made it longer');
+  }
+ });
  test(`${view}: a tempo changed as a step of its own: the pattern clips follow it later, and the list stays usable`,()=>{
   const r=rig(view);r.raw.bpmSource='set';r.raw.placements[1].startMs=5000;r.refresh();r.step('fader');
   for(const [from,bpm]of[[120,97],[97,140]]){r.tempo(bpm);const now=structuredClone(r.raw);r.engine.project=r.engine.session.project=kits.get(view).normalizeCloudProject(now,{studioApi:true},{projectId:'p1',trackId:'vocal'});r.engine.session.rawProject=now;assert.equal(r.step('tempo '+bpm),true);
