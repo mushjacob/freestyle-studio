@@ -47,14 +47,35 @@ for(const view of views){
   const again=await done();again.tempo();again.refresh();assert.equal(again.history.blocked,null);again.tempo(90);again.refresh();assert.ok(again.history.blocked,'a tempo somebody set afterwards');
   const empty=rig(view);empty.step('fader');empty.tempo(90);empty.refresh();assert.ok(empty.history.blocked,'without any audio it is somebody\'s choice');
  });
+ test(`${view}: a clip with notes: their times follow the tempo in the same answer and are no edit`,async()=>{
+  const r=rig(view),hit=bpm=>[{startMs:Math.round(1000*120/bpm),durationMs:Math.round(125*120/bpm),pitch:36}];r.raw.placements=r.raw.placements.map(row=>({...row,notes:hit(120)}));r.refresh();r.step('fader');
+  const own=await r.take();r.raw.clips.push(clip('take'));r.tempo();assert.equal((await own.commit('take')).undoable,true);r.follow();r.raw.placements=r.raw.placements.map(row=>({...row,notes:hit(118)}));r.refresh();assert.equal(r.history.blocked,null);await r.back();
+ });
+ test(`${view}: stretching the whole song to a new tempo is an edit`,async()=>{
+  const r=rig(view);r.step('fader');const own=await r.take();r.raw.clips.push(clip('take'));await own.commit('take');
+  r.tempo(100);r.follow(100);r.raw.clips=r.raw.clips.map(row=>({...row,startMs:2400,durationSec:8.4,sourceDurationSec:8.4,audioSourceId:'stretched'}));r.refresh();assert.ok(r.history.blocked);
+  const t=rig(view);t.step('fader');const second=await t.take();t.raw.clips.push(clip('take'));t.tempo();await second.commit('take');t.refresh();t.tempo(100);t.follow(100);t.refresh();assert.ok(t.history.blocked,'after the tempo was set, a new one is a choice');
+ });
  test(`${view}: a move keeps the strict rule, and a tempo that is not saved yet is not overwritten`,async()=>{
   const strict=rig(view),own=await strict.take(undefined);own.controller.read=async()=>strict.kit.projectPlaylistCloneRead(strict.engine,structuredClone(strict.raw),{projectId:'p1',trackId:'vocal'});strict.raw.clips.push(clip('take'));strict.tempo();assert.match((await own.commit('take')).reason,/tempo changed/);
   const typed=rig(view);typed.engine.project={...typed.engine.project,bpm:130};typed.tempo();assert.throws(()=>typed.kit.projectPlaylistCloneRead(typed.engine,structuredClone(typed.raw),{projectId:'p1',trackId:'vocal'},{newTempo:true}),/tempo changed/);
  });
+ test(`${view}: places far into the song come back on the beat, and a small move by somebody else is theirs`,()=>{
+  const {tempoFactor,retimedRows,carryRetimed}=kits.get(view),at=(startMs,extra={})=>placement('far',{startMs,...extra}),followed=(row,bpm,was=120)=>({...row,...Object.fromEntries(['startMs','durationMs','loopDurationMs'].map(key=>[key,Math.round(row[key]*was/bpm)])),timingBpm:bpm});
+  for(const [ms,expected]of[[60000,77419],[120000,154839]]){const now=at(4000),rows=retimedRows([now],[followed(now,93)],93,120),older={kind:'placement',row:at(ms)};carryRetimed(older,rows);assert.equal(older.row.startMs,expected,'an older place at '+ms+' ms');}
+  for(const bpm of[93,118,140.5]){const row=at(120000),now=followed(row,bpm);assert.equal(tempoFactor(row,now,bpm,120),120/bpm);for(const ms of[2,20,40,60,-20])assert.equal(tempoFactor(row,{...now,startMs:now.startMs+ms},bpm,120),null,ms+' ms at '+bpm);}
+  const first=at(0);assert.equal(tempoFactor(first,{...first,durationMs:4000,loopDurationMs:4000,timingBpm:120},120,120),null,'made twice as long, the tempo is the same');assert.equal(tempoFactor(first,{...first,durationMs:4000,loopDurationMs:4000,timingBpm:118},118,120),null);
+  assert.equal(tempoFactor(first,{...first,timingBpm:118},118),1,'the tempo it was made at is not known: only its note of the tempo may be new');assert.equal(tempoFactor(first,followed(first,118),118),null);
+  const again=followed(first,118);assert.equal(tempoFactor(again,followed(again,90,118),90,120),118/90,'a clip says itself which tempo it was for');
+ });
+ test(`${view}: a pattern clip that somebody else makes longer is an edit when the tempo did not change`,async()=>{
+  const r=rig(view);r.step('fader');const own=await r.take();r.raw.clips.push(clip('take'));await own.commit('take');Object.assign(r.raw.placements[0],{durationMs:4000,loopDurationMs:4000,timingBpm:120});r.refresh();assert.ok(r.history.blocked);
+  const t=rig(view);t.step('fader');const second=await t.take();t.raw.clips.push(clip('take'));await second.commit('take');for(const row of t.raw.placements)row.timingBpm=120;t.raw.bpmSource='set';t.refresh();assert.equal(t.history.blocked,null,'only the note of the tempo is new');
+ });
  test(`${view}: a step from before the take carries the new places`,()=>{
   const r=rig(view),{placementHistorySide,placementHistoryEqual,carryRetimed,retimedRows}=r.kit,was=structuredClone(r.raw.placements),now=placementHistorySide(r.engine.project,'two');
   const before=structuredClone(now);for(const part of[before.canonical,before.document,before.write])part.startMs=6000;const entry={kind:'placement',placementId:'two',before,wanted:structuredClone(now)};
-  r.tempo();r.follow();r.refresh();const rows=retimedRows(was,r.raw.placements,118);assert.equal(rows.size,2);carryRetimed(entry,rows);carryRetimed(entry,rows);
+  r.tempo();r.follow();r.refresh();const rows=retimedRows(was,r.raw.placements,118,120);assert.equal(rows.size,2);carryRetimed(entry,rows);carryRetimed(entry,rows);
   assert.equal(placementHistoryEqual(entry.wanted,placementHistorySide(r.engine.project,'two')),true);for(const part of[entry.before.canonical,entry.before.document,entry.before.write])assert.equal(part.startMs,6102);
  });
 }

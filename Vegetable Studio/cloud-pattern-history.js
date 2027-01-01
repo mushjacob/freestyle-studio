@@ -79,12 +79,12 @@ export function onlyAddedRows(baseline,next){
  }catch{return false;}
 }
 /** Pattern clips that followed the tempo of a first take (new-tempo.js). */
-const savedPlaces=value=>(value?.outside?.clips||[]).map(row=>row?.cloudRaw).filter(Boolean),retimedPlaces=(baseline,next)=>retimedRows(savedPlaces(baseline),savedPlaces(next),next?.outside?.bpm);
+const savedPlaces=value=>(value?.outside?.clips||[]).map(row=>row?.cloudRaw).filter(Boolean),retimedPlaces=(baseline,next,was)=>retimedRows(savedPlaces(baseline),savedPlaces(next),next?.outside?.bpm,was);
 function takePlaces(out,next,places){const now=new Map((next.outside?.clips||[]).map(row=>[row?.cloudRaw?.id,row]));if(Array.isArray(out.outside?.clips))out.outside.clips=out.outside.clips.map(row=>places.has(row?.cloudRaw?.id)?clone(now.get(row.cloudRaw.id)):row);}
 /** What Freestyle completes by itself after a save, when nothing else differs: an instrument channel gets the track it plays through
  * (linked-instruments.js), a new audio clip its source and exact length (finished-clips.js). Null when anything was edited. */
-export function savedLater(baseline,next){
- if(!baseline||!next)return null;const paths=driftPaths(baseline,next,1000),links=new Map(),clips=new Map(),places=retimedPlaces(baseline,next);if(!paths.length||paths.length>=1000)return null;
+export function savedLater(baseline,next,was=null){
+ if(!baseline||!next)return null;const paths=driftPaths(baseline,next,1000),links=new Map(),clips=new Map(),places=retimedPlaces(baseline,next,was);if(!paths.length||paths.length>=1000)return null;
  const at=(root,path)=>path.split('/').slice(1).reduce((value,key)=>value?.[key],root);
  for(const {path}of paths){
   if(detectedKey(path,at(baseline,path),at(next,path)))continue;
@@ -101,8 +101,8 @@ export function savedLater(baseline,next){
 }
 /** The same when something else changed in that read too (a take is finished and its key detected while its copy is being saved): the
  * baseline with only Freestyle's own part taken over, so that what is left is judged by itself. Null when there is no such part. */
-export function finishedMeanwhile(baseline,next){
- if(!baseline||!next)return null;const out=clone(baseline),links=new Map(),clips=new Map(),places=retimedPlaces(baseline,next),at=(root,path)=>path.split('/').slice(1).reduce((value,key)=>value?.[key],root);let found=false;
+export function finishedMeanwhile(baseline,next,was=null){
+ if(!baseline||!next)return null;const out=clone(baseline),links=new Map(),clips=new Map(),places=retimedPlaces(baseline,next,was),at=(root,path)=>path.split('/').slice(1).reduce((value,key)=>value?.[key],root);let found=false;
  for(const part of['savedMetadata','outside'])for(const field of['key','scale'])if(detectedKey(`/${part}/${field}`,out[part]?.[field],next[part]?.[field])){out[part][field]=clone(next[part][field]);found=true;}
  const rows=new Map((next.outside?.audioClips||[]).map(row=>[row.id,row]));
  if(Array.isArray(out.outside?.audioClips))out.outside.audioClips=out.outside.audioClips.map(row=>{const now=rows.get(row.id);if(!finishedClip(row.cloudRaw,now?.cloudRaw))return row;clips.set(now.cloudRaw.id,{from:row.cloudRaw,to:now.cloudRaw});return driftPaths(row,now,1000).every(({path})=>finishingChange(path.slice(1),at(row,path),at(now,path)))?clone(now):row;});
@@ -220,10 +220,10 @@ export class CloudPatternHistory{
  notify(){try{this.onChange(this.snapshot());}catch{}}
  invalidate(reason='Other project edits are outside this pattern history.',{force=false,code='history_invalidated',paths}={}){if(force||this.entries.length||this.blocked||this.operation){historyLog('history-invalidate',{code,reason,force,entries:this.entries.length,index:this.index,busy:this.busy,...paths?{paths}:{}});this.blocked=reason;this.notify();}}
  /** Steps made before that keep working: they carry the completed values from now on. */
- adoptSavedLater(next){const later=savedLater(this.baseline,next);if(!later)return false;for(const entry of this.entries){if(entry.kind==='pattern')withLinks(entry,later.links);carryFinished(entry,later.clips);carryRetimed(entry,later.places);}this.baseline=clone(next);historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,places:later.places.size,entries:this.entries.length});return true;}
+ adoptSavedLater(next){const later=savedLater(this.baseline,next,this.defaultTempo);if(!later)return false;for(const entry of this.entries){if(entry.kind==='pattern')withLinks(entry,later.links);carryFinished(entry,later.clips);carryRetimed(entry,later.places);}this.baseline=clone(next);historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,places:later.places.size,entries:this.entries.length});return true;}
  /** Freestyle finished something of its own in the same read as another change: it is taken over first (always false: go on judging). */
  takeFinished(next){
-  const later=finishedMeanwhile(this.baseline,next);if(!later)return false;for(const entry of this.entries){if(entry.kind==='pattern')withLinks(entry,later.links);carryFinished(entry,later.clips);carryRetimed(entry,later.places);}
+  const later=finishedMeanwhile(this.baseline,next,this.defaultTempo);if(!later)return false;for(const entry of this.entries){if(entry.kind==='pattern')withLinks(entry,later.links);carryFinished(entry,later.clips);carryRetimed(entry,later.places);}
   this.baseline=later.baseline;historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,places:later.places.size,entries:this.entries.length,among:'others'});return false;
  }
  /** A new project plays at a tempo nobody chose until its first take: `defaultTempo`, null once it is set. */

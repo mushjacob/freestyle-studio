@@ -4,21 +4,22 @@
 const finite=value=>typeof value==='number'&&Number.isFinite(value),object=value=>!!value&&typeof value==='object';
 const PLACES=['startMs','durationMs','loopDurationMs','loopPhaseMs','offsetMs','windowMs'],STAMPS=['timingBpm','updatedAt','updated_at'];
 
-/** Is `after` the same saved pattern clip as `before`, only moved to the tempo `bpm`? Null, or how much longer a beat has become. */
-export function tempoFactor(before,after,bpm){
- if(!object(before)||!object(after)||before.id!==after.id||!finite(bpm)||after.timingBpm!==bpm||before.timingBpm===bpm||!(before.loopDurationMs>0)||!(after.loopDurationMs>0))return null;
- const factor=after.loopDurationMs/before.loopDurationMs;if(finite(before.timingBpm)&&Math.abs(before.timingBpm/bpm-factor)*before.loopDurationMs>1)return null;
+/** Is `after` the same saved pattern clip as `before`, only moved to the tempo `bpm`? Null, or how much longer a beat has become. The clip
+ * says which tempo its places were for; one that never followed a tempo was made at `was`, the one a new project plays at. Without a
+ * change of the tempo no place may differ. Freestyle rounds to whole milliseconds: anything further off is somebody's own move. */
+export function tempoFactor(before,after,bpm,was=null){
+ if(!object(before)||!object(after)||before.id!==after.id||!finite(bpm)||after.timingBpm!==bpm||before.timingBpm===bpm)return null;
+ const from=finite(before.timingBpm)?before.timingBpm:finite(was)?was:bpm,factor=from/bpm;
  for(const key of new Set([...Object.keys(before),...Object.keys(after)])){
   if(STAMPS.includes(key))continue;const a=before[key],b=after[key];
-  // Whole milliseconds: the factor is known to one of them in the length of the loop.
-  if(PLACES.includes(key)&&finite(a)&&finite(b)?Math.abs(b-a*factor)>1+Math.abs(a)/before.loopDurationMs:JSON.stringify(a)!==JSON.stringify(b))return null;
+  if(factor!==1&&PLACES.includes(key)&&finite(a)&&finite(b)?Math.abs(b-a*factor)>1:JSON.stringify(a)!==JSON.stringify(b))return null;
  }
  return factor;
 }
 /** The pattern clips that followed the tempo between two saved lists: id → {from,to,factor}. */
-export function retimedRows(before,after,bpm){
+export function retimedRows(before,after,bpm,was=null){
  const now=new Map((after||[]).map(row=>[row?.id,row])),out=new Map();
- for(const row of before||[]){const factor=tempoFactor(row,now.get(row?.id),bpm);if(factor!==null)out.set(row.id,{from:row,to:now.get(row.id),factor});}return out;
+ for(const row of before||[]){const factor=tempoFactor(row,now.get(row?.id),bpm,was);if(factor!==null)out.set(row.id,{from:row,to:now.get(row.id),factor});}return out;
 }
 /** Puts the new places into everything that was retained of these pattern clips. */
 export function carryRetimed(value,rows,depth=0){
