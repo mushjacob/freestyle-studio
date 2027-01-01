@@ -65,7 +65,7 @@ export class AudacityTrackLayoutView {
  layoutForClip(clip){const index=clip.track??clip.index,current=this.w.tracks.find(track=>track.index===index&&(!clip.laneId||track.laneId===clip.laneId));if(!current)return null;const description=this.description(current),state=this.displayState(current);return description.kind==='audio'&&description.channelCount===state.expandedHeights.length?state:null;}
  height(track){if(this.active&&this.laneKey(track)===this.active.lane&&this.projectKey()===this.active.project)return trackLayoutHeight(this.active.preview);return trackLayoutHeight(this.entry(track).state);}
  minimized(track){if(this.active&&this.laneKey(track)===this.active.lane&&this.projectKey()===this.active.project)return this.active.preview.minimized;return this.entry(track).state.minimized;}
- blocked(){const w=this.w;return !!(this.isBusy?.()||w.busy||w.engine?.applying||w.clipGesture||w.selectionGesture?.active||w.envelopeView?.active||w.amplitudeView?.active||w.loopRegion?.active||w.viewport?.pinDrag||w.panGesture||(!this.active&&w.engine?.interacting));}
+ blocked(){const w=this.w;return !!(w.clipGesture||w.selectionGesture?.active||w.envelopeView?.active||w.amplitudeView?.active||w.loopRegion?.active||w.viewport?.pinDrag||w.panGesture||(!this.active&&w.engine?.interacting));}
  currentTrack(track){
   if(this.trackScopes.has(track)&&this.trackScopes.get(track)!==this.projectKey())return null;
   return this.w.tracks.find(candidate=>this.laneKey(candidate)===this.laneKey(track)&&candidate.index===track.index)||null;

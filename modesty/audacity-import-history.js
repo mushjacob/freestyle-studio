@@ -1,6 +1,7 @@
 import {isIdempotencyInProgress,definiteCloudRejection,retainInProgress,assertTerminalIdempotency,captureWriteRequest,replayKnownBusyWrite} from './cloud-errors.js';
 import {assertCompleteCanonicalData} from './cloud-session.js';
 import {assertAutomationJsonValue} from './audacity-automation-contract.js';
+import {asNow,onlyClips} from './history-state.js';
 const copy=value=>structuredClone(value),id=value=>typeof value==='string'&&value.length>0&&value.length<=64;
 const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])):value;
 const key=value=>JSON.stringify(stable(value));
@@ -25,6 +26,12 @@ function snapshot(value,projectId){
  * ordering, defaults, value type and persisted absence remain exact. Nested
  * source/audio revisions and metadata are deliberately never stripped.
  */
+/** Is it the state `expected` (history-state.js)? With `ids`, only as far as these clips are concerned; with `lanes`, these tracks and what is on them. */
+export function sameHistoryState(actual,expected,{ids=null,lanes=null}={}){
+ if(lanes)return importHistoryStateKey(onlyLanes(actual,lanes))===importHistoryStateKey(onlyLanes(asNow(expected,actual),lanes));
+ if(ids)return importHistoryStateKey(onlyClips(actual,ids))===importHistoryStateKey(onlyClips(asNow(expected,actual),ids));
+ return importHistoryStateKey(actual)===importHistoryStateKey(expected)||importHistoryStateKey(actual)===importHistoryStateKey(asNow(expected,actual,{lanes:'mix'}));
+}
 export function importHistoryStateKey(state){
  const project=times(state.project);delete project.revision;delete project.timelineRevision;
  project.lanes=project.lanes.map(times);project.clips=project.clips.map(times).sort((a,b)=>a.id.localeCompare(b.id));
@@ -32,6 +39,11 @@ export function importHistoryStateKey(state){
  if(Array.isArray(project.placements))project.placements=placements.map(times).sort((a,b)=>a.id.localeCompare(b.id));
  const envelopes=state.envelopes.map(row=>{const data=times(row);delete data.id;delete data.revision;return data;}).sort((a,b)=>key([clipId(a),a.target]).localeCompare(key([clipId(b),b.target])));
  return key({project,placements:placements.map(times).sort((a,b)=>a.id.localeCompare(b.id)),envelopes});
+}
+/** Only the tracks `ids` with their clips: what Undo of an added track has to find as it left it. Everything else may have been edited since. */
+function onlyLanes(state,ids){
+ const own=new Set(ids),clips=state.project.clips.filter(clip=>own.has(clip.laneId)),kept=new Set(clips.map(clip=>clip.id));
+ return{project:{lanes:state.project.lanes.filter(lane=>own.has(lane.id)),clips},placements:(state.placements||[]).filter(row=>own.has(row.laneId??row.lane_id)),envelopes:(state.envelopes||[]).filter(row=>kept.has(clipId(row)))};
 }
 function withoutLanes(state,laneIds){
  const next=copy(state),lanes=new Set(laneIds),removed=new Set(next.project.clips.filter(row=>lanes.has(row.laneId)).map(row=>row.id));
@@ -68,11 +80,13 @@ export class ImportHistoryController{
   if(!Array.isArray(laneIds)||!Array.isArray(clipIds)||laneIds.some(laneId=>!id(laneId)||known.has(laneId)||!current.project.lanes.some(lane=>lane.id===laneId&&lane.kind==='audio'))||clipIds.some(clip=>!id(clip)))throw new Error('An import history step must identify its fresh canonical audio lanes and clips.');
   const owned=[...new Set([...entry.laneIds,...laneIds])],ownedClips=current.project.clips.filter(clip=>owned.includes(clip.laneId));
   if(clipIds.some(clip=>!ownedClips.some(row=>row.id===clip))||owned.some(lane=>ownedClips.filter(clip=>clip.laneId===lane).length>200)||current.placements.some(row=>owned.includes(row.laneId??row.lane_id)))throw new Error('Imported lanes contain unknown clips, pattern placements or more than 200 restorable takes.');
-  const expectedClips=[...new Set([...entry.clipIds,...clipIds])];if(ownedClips.length!==expectedClips.length||ownedClips.some(row=>!expectedClips.includes(row.id))||importHistoryStateKey(withoutLanes(current,owned))!==importHistoryStateKey(entry.before))throw new Error('The import changed audio or metadata outside its exclusively owned lanes.');
+  const expectedClips=[...new Set([...entry.clipIds,...clipIds])];if(ownedClips.length!==expectedClips.length||ownedClips.some(row=>!expectedClips.includes(row.id)))throw new Error('Something else was put on the new track while it was being added. It is saved, but Undo leaves it alone.');
+  // Without its own tracks: whatever was edited elsewhere in the meantime stays.
+  entry.before=withoutLanes(current,owned);
   entry.laneIds=owned;entry.clipIds=expectedClips;entry.after=current;entry.steps.push({laneIds:copy(laneIds),clipIds:copy(clipIds),after:copy(current)});entry.status='unverified';return entry;
  }
  complete(entry,{after=entry.after}={}){
-  assertTerminalIdempotency(entry);this.assertContext(entry.context);if(entry.registered){this.assertState(snapshot(after,entry.context.projectId),entry.after);return {entry,added:false};}if(!entry.laneIds.length)throw new Error('No verified imported or new audio lane is available for Undo.');this.captureStep(entry,{after});entry.status='applied';entry.expected=copy(entry.after);this.stack(this.past,entry.context.projectId).push(entry);this.clearFuture(entry.context.projectId);entry.registered=true;this.pending.delete(entry.context.projectId);return {entry,added:true};
+  assertTerminalIdempotency(entry);this.assertContext(entry.context);if(entry.registered){this.assertState(snapshot(after,entry.context.projectId),entry.after,entry);return {entry,added:false};}if(!entry.laneIds.length)throw new Error('No verified imported or new audio lane is available for Undo.');this.captureStep(entry,{after});entry.status='applied';entry.expected=copy(entry.after);this.stack(this.past,entry.context.projectId).push(entry);this.clearFuture(entry.context.projectId);entry.registered=true;this.pending.delete(entry.context.projectId);return {entry,added:true};
  }
  interrupt(entry,error,{status}={}){entry.idempotencyInProgress=entry.attempts.some(attempt=>attempt.idempotencyInProgress===true||attempt.importRecord?.writeAttempts?.some(write=>write.idempotencyInProgress===true)||attempt.trackAttempt?.writeAttempts?.some(write=>write.idempotencyInProgress===true));entry.error=error?.message??String(error);entry.status=status??(entry.attempts.length?'uncertain':'interrupted');this.pending.set(entry.context.projectId,entry);return entry;}
  abandonUnsent(entry,{attempt,importRecord}={}){
@@ -82,24 +96,25 @@ export class ImportHistoryController{
  }
  can(direction){const projectId=this.captureContext().projectId,entry=this.stack(direction==='undo'?this.past:this.future,projectId).at(-1);if(this.active||this.pending.has(projectId)||!entry)return false;try{this.assertContext(entry.context);return true;}catch{return false;}}
  async readCurrent(context){this.assertContext(context);const result=snapshot(await this.read(context),context.projectId);this.assertContext(context);return result;}
- assertState(actual,expected){if(importHistoryStateKey(actual)!==importHistoryStateKey(expected))throw new Error('The canonical lane, source, timing or automation changed outside owned import history. No other audio will be removed or overwritten.');}
+ /** `entry`: compares only the tracks this step has added. */
+ assertState(actual,expected,entry=null){if(!sameHistoryState(actual,expected,entry?{lanes:entry.laneIds}:{}))throw new Error('This track was changed since, so it stays as it is. Undo the newer changes first.');}
  async request(record,name,args){
   this.assertContext(record.entry.context);const revision=record.writeRevision??(record.expectedIntermediate??record.before)?.project?.timelineRevision;if(typeof revision==='string'&&revision)args={...args,if_match:revision};const request=captureWriteRequest(name,args),attempt={name,arguments:copy(request.arguments),request,status:'sending'};record.attempts.push(attempt);record.status='sending';
   try{attempt.rawReceipt=copy(await this.write(name,copy(attempt.request.arguments),record.entry.context));attempt.status='acknowledged';const result=unwrap(attempt.rawReceipt);this.assertContext(record.entry.context);return result;}
   catch(error){attempt.error=error.message;if(attempt.status!=='acknowledged'){retainInProgress(record,error);retainInProgress(attempt,error);}if(definiteCloudRejection(error))attempt.status='rejected';else if(!attempt.rawReceipt)attempt.status='uncertain';throw error;}
  }
  async finish(record,actual,{beforeFinish}={}){
-  const {entry,direction}=record,id=entry.context.projectId;this.assertState(actual,record.desired);this.assertContext(entry.context);
+  const {entry,direction}=record,id=entry.context.projectId;this.assertState(actual,record.desired,entry);this.assertContext(entry.context);
   const from=this.stack(direction==='undo'?this.past:this.future,id),to=this.stack(direction==='undo'?this.future:this.past,id);if(from.at(-1)!==entry)throw new Error('Import history order changed while verification was pending.');
   await this.publish(actual,{entry,direction,restored:direction==='redo'});this.assertContext(entry.context);
   if(direction==='undo'&&(record.engineReloadRequired||this.verifyNativeRemoval)&&(typeof this.verifyNativeRemoval!=='function'||await this.verifyNativeRemoval(entry,actual,record)!==true))throw new Error('The imported lane is archived, but Freestyle requires native engine verification. Its receipt remains pending.');
-  if(direction==='redo'&&entry.clipIds.length){await this.hydrate(entry,actual,record);this.assertContext(entry.context);actual=await this.readCurrent(entry.context);this.assertState(actual,record.desired);}
+  if(direction==='redo'&&entry.clipIds.length){await this.hydrate(entry,actual,record);this.assertContext(entry.context);actual=await this.readCurrent(entry.context);this.assertState(actual,record.desired,entry);}
   beforeFinish?.(record);record.status='verified';record.readback=copy(actual);entry.expected=copy(actual);entry.status=direction==='undo'?'undone':'applied';from.pop();to.push(entry);this.pending.delete(id);return record;
  }
  async history(direction){
   if(!['undo','redo'].includes(direction))throw new Error('Choose Undo or Redo.');const id=this.captureContext().projectId;if(this.active||this.pending.has(id))throw new Error('Verify the pending import receipt before applying history.');const entry=this.stack(direction==='undo'?this.past:this.future,id).at(-1);if(!entry)return false;this.active=true;let record;
   try{
-   this.assertContext(entry.context);await this.prepareWrite();const current=await this.readCurrent(entry.context);this.assertState(current,entry.expected);
+   this.assertContext(entry.context);await this.prepareWrite();const current=await this.readCurrent(entry.context);this.assertState(current,entry.expected,entry);
    record={kind:'history',entry,direction,before:current,desired:copy(direction==='undo'?entry.before:entry.after),attempts:[],status:'preparing'};entry.operations.push(record);this.stack(this.receipts,id).push(record);this.pending.set(id,record);
    await this.continueHistory(record);
    return await this.finish(record,record.readback);
@@ -107,7 +122,7 @@ export class ImportHistoryController{
  }
  async laneRequest(record,name,args){
   const existing=record.attempts.find(attempt=>attempt.name===name&&attempt.arguments.lane_id===args.lane_id);
-  if(!existing){if(record.recoveringKnownBusy){const current=await this.readCurrent(record.entry.context);this.assertState(current,record.expectedIntermediate??record.before);}return this.request(record,name,args);}
+  if(!existing){if(record.recoveringKnownBusy){const current=await this.readCurrent(record.entry.context);this.assertState(current,record.expectedIntermediate??record.before,record.entry);}return this.request(record,name,args);}
   if(existing.status==='acknowledged'&&existing.rawReceipt)return unwrap(existing.rawReceipt);
   const {raw,receipt}=await replayKnownBusyWrite({knownBusy:existing.idempotencyInProgress===true,request:existing.request,call:(n,a)=>this.write(n,a,record.entry.context),assertCurrent:()=>this.assertContext(record.entry.context),parse:unwrap});
   existing.rawReceipt=copy(raw);existing.status='acknowledged';existing.idempotencyInProgress=false;record.idempotencyInProgress=false;record.status='unverified';return receipt;
@@ -127,7 +142,7 @@ export class ImportHistoryController{
      // remove only the still-archived owned lanes, preserving original order.
      const restored=entry.laneIds.slice(0,entry.laneIds.indexOf(laneId)+1);intermediate=withoutLanes(record.desired,entry.laneIds.filter(id=>!restored.includes(id)));
     }
-    record.status='unverified';record.expectedIntermediate=copy(intermediate);const observed=await this.readCurrent(entry.context);record.readback=copy(observed);this.assertState(observed,intermediate);record.writeRevision=observed.project.timelineRevision;(record.completedLanes??=[]).push(laneId);
+    record.status='unverified';record.expectedIntermediate=copy(intermediate);const observed=await this.readCurrent(entry.context);record.readback=copy(observed);this.assertState(observed,intermediate,entry);record.writeRevision=observed.project.timelineRevision;(record.completedLanes??=[]).push(laneId);
    }
  }
  async reconcile({beforeFinish}={}){
@@ -136,9 +151,9 @@ export class ImportHistoryController{
    const entry=record.kind==='history'?record.entry:record;this.assertContext(entry.context);if(record.kind==='history'&&(record.idempotencyInProgress||record.recoveringKnownBusy)){record.recoveringKnownBusy=true;if(record.direction==='redo')record.recoveringHydration=true;await this.continueHistory(record);record.recoveringKnownBusy=false;}assertTerminalIdempotency(record);const actual=await this.readCurrent(entry.context);record.reconciledReadback=copy(actual);
    if(record.kind==='history'){
     const exactDeletes=record.direction!=='undo'||record.entry.laneIds.every(lane=>Array.isArray(record.entry.deletedClipIds?.[lane]));
-    if(!record.receiptMismatch&&exactDeletes&&importHistoryStateKey(actual)===importHistoryStateKey(record.desired))return {record:await this.finish(record,actual,{beforeFinish}),applied:true};
-    if(record.attempts.length&&record.attempts.every(attempt=>attempt.status==='rejected')&&importHistoryStateKey(actual)===importHistoryStateKey(record.before)){record.status='not-applied';this.pending.delete(id);return {record,applied:false};}
-   }else if(entry.after&&entry.attempts.every(attempt=>!['sending','uncertain'].includes(attempt.status))&&importHistoryStateKey(actual)===importHistoryStateKey(entry.after)){const result=this.complete(entry,{after:actual});return {record:entry,applied:true,registered:result.added};}
+    if(!record.receiptMismatch&&exactDeletes&&sameHistoryState(actual,record.desired,{lanes:record.entry.laneIds}))return {record:await this.finish(record,actual,{beforeFinish}),applied:true};
+    if(record.attempts.length&&record.attempts.every(attempt=>attempt.status==='rejected')&&sameHistoryState(actual,record.before,{lanes:record.entry.laneIds})){record.status='not-applied';this.pending.delete(id);return {record,applied:false};}
+   }else if(entry.after&&entry.attempts.every(attempt=>!['sending','uncertain'].includes(attempt.status))&&sameHistoryState(actual,entry.after)){const result=this.complete(entry,{after:actual});return {record:entry,applied:true,registered:result.added};}
    record.status=record.status==='uncertain'?'uncertain':'unverified';throw new Error('The import receipt does not match its complete owned result. Receipts are retained; no write was retried or foreign edit compensated.');
   }finally{this.active=false;}
  }

@@ -8,7 +8,7 @@ test('closing asks while something is not saved, and the view is not shut down b
 test('every view asks, for everything that can be on its way',()=>{
  for(const view of ['.','../Trashlab','../Disabelton','../Illogic Amateur','../Illogic Amateur Classic','../Street Band']){
   const app=readFileSync(new URL(`${encodeURI(view)}/app.js`,import.meta.url),'utf8'),line=app.split('\n').find(text=>text.startsWith('askBeforeLeaving('))||'';
-  for(const part of ['engine.held?.any','engine.pending','engine.sending','mixerQueue?.busy','effectEdits?.busy','rackEditsQueued.length','slowTakes.any','writesRepeating()'])assert.ok(line.includes(part),view+' '+part);
+  for(const part of ['engine.held?.any','engine.pending','engine.sending','mixerQueue?.busy','effectEdits?.busy','pluginWindowSaving()','rackEditsQueued.length','slowTakes.any','writesRepeating()'])assert.ok(line.includes(part),view+' '+part);
   assert.match(app,/saved&&!engine\.pending&&!engine\.sending\?engine\.snapshot:null/,view+': an edit on its way is part of what the next one builds on');
  }
 });

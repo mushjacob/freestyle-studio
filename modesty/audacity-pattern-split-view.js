@@ -1,3 +1,5 @@
+import {takeTurn} from './audacity-turns.js';
+import {piece} from './project-layers.js';
 import {PatternSplitController} from './pattern-split.js';
 import {assertCompleteCanonicalData} from './cloud-session.js';
 
@@ -15,7 +17,8 @@ export class AudacityPatternSplits {
  stack(map,id=scope(this.workspace)){if(!map.has(id))map.set(id,[]);return map.get(id);}
  captureContext(projectId=scope(this.workspace)){const engine=this.workspace.engine;return {projectId,trackId:engine.session.trackId,loadVersion:engine.loadVersion||0,contextVersion:engine.session.contextVersion||0};}
  assertContext(captured){const w=this.workspace,engine=w.engine;if(scope(w)!==captured.projectId||engine.loading||engine.projectId&&engine.projectId!==captured.projectId||engine.session.projectId&&engine.session.projectId!==captured.projectId||engine.session.trackId!==captured.trackId||(engine.loadVersion||0)!==captured.loadVersion||(engine.session.contextVersion||0)!==captured.contextVersion)throw new Error('The cloud project context changed while its pattern split was pending. Reload its committed receipt before continuing.');}
- async lock(fn){const w=this.workspace;if(w.busy||w.engine.interacting||w.clipGesture||w.selectionGesture?.active||w.envelopeView?.active)throw new Error('Finish the current edit before splitting or restoring a pattern.');w.busy=true;document.body.classList.add('au-cloud-busy');try{return await fn();}finally{w.busy=false;document.body.classList.remove('au-cloud-busy');}}
+ /** Undo and Redo run inside the turn that called them. */
+ async lock(fn,label='Split pattern',options={within:true}){return takeTurn(this.workspace,label,fn,options);}
  async checkpoint(projectId,captured=this.captureContext(projectId)){
   const w=this.workspace,session=w.engine.session;this.assertContext(captured);
   const [project,placements,automation]=await Promise.all([
@@ -33,19 +36,27 @@ export class AudacityPatternSplits {
   return JSON.stringify(stable({project:editableProject,placements:rows.placements.slice().sort((a,b)=>a.id.localeCompare(b.id)),automation:curves,mix:{master:normalized.master,channels:normalized.channels,bpm:normalized.bpm,loop:normalized.loop}}));
  }
  uncertain(projectId){return [this.pending.get(projectId),...this.stack(this.past,projectId).map(entry=>entry.controller),...this.stack(this.future,projectId).map(entry=>entry.controller)].some(controller=>controller?.snapshot().status==='uncertain');}
- async split(){return this.lock(async()=>{
-  const w=this.workspace,projectId=scope(w),captured=this.captureContext(projectId);
+ /** Both halves show at once; Freestyle splits the placement in its turn. */
+ async split(){
+  const w=this.workspace,shown=w.selected(),cut=w.selection.start,show=!shown?null:project=>{
+   const clip=(w.layers?.find(shown,project))??project.clips.find(row=>row.id===shown.id);if(!clip)return;const at=cut*project.bpm/60,end=clip.start+clip.length;if(at<=clip.start+1e-6||at>=end-1e-6)return;
+   const right=piece(clip,at,end-at);delete right.waveSource;const raw=clip.cloudRaw||{},offset=raw.offsetMs??raw.offset_ms;right.cloudRaw={...raw,offsetMs:(Number(offset)||0)+(at-clip.start)*60000/project.bpm};clip.length=at-clip.start;project.clips.push(right);
+  };
+  return this.lock(()=>this.splitTurn(shown,cut),'Split pattern',{show,step:'pattern'});
+ }
+ async splitTurn(shown,cut){
+  const w=this.workspace,projectId=scope(w),captured=this.captureContext(projectId),placement=()=>shown&&(w.layers?w.layers.find(shown):w.getProject().clips.find(row=>row.id===shown.id)??shown);
   if(this.uncertain(projectId))throw new Error('A previous split has an uncertain receipt. Inspect its cloud placements before another split.');
-  const controller=new PatternSplitController({getProject:()=>w.getProject(),getPlacement:()=>w.selected(),getCursorSec:()=>w.selection.start,
-   flush:async()=>{await w.envelopeView?.controller.saveQueue;await w.engine.flush();this.assertContext(captured);},cloudCall:(name,args)=>{this.assertContext(captured);return w.engine.session.call(name,args);},
-   refresh:async(receiptScope,payload)=>{this.assertContext(captured);w.engine.applyPatternSplitReceipt(payload,{...captured,placementId:receiptScope.placementId,childId:receiptScope.childId,operation:receiptScope.operation});await w.envelopeView?.reload();},isInteracting:()=>!!w.engine.interacting});
+  const controller=new PatternSplitController({getProject:()=>w.getProject(),getPlacement:placement,getCursorSec:()=>cut,
+   flush:async()=>{await w.envelopeView?.controller.saveQueue;await w.engine.flush();this.assertContext(captured);},cloudCall:(name,args)=>{this.assertContext(captured);const {session}=w.engine;return session.placementWrite?session.placementWrite(name,args,more=>session.call(name,{...args,...more})):session.call(name,args);},
+   refresh:async(receiptScope,payload)=>{this.assertContext(captured);w.engine.applyPatternSplitReceipt(payload,{...captured,placementId:receiptScope.placementId,childId:receiptScope.childId,operation:receiptScope.operation});await w.envelopeView?.reload();}});
   this.pending.set(projectId,controller);
   try{
    await controller.split();const entry={controller,context:captured,checkpoint:null};this.stack(this.past,projectId).push(entry);this.stack(this.future,projectId).length=0;
    try{entry.checkpoint=await this.checkpoint(projectId,captured);}catch(error){w.engine.onStatus('Pattern split completed; its history checkpoint is unavailable: '+error.message);return controller.snapshot();}
    w.engine.onStatus('Pattern split completed in Freestyle');return controller.snapshot();
   }finally{if(controller.snapshot().status!=='uncertain')this.pending.delete(projectId);}
- });}
+ }
  async history(direction){
   const w=this.workspace,projectId=scope(w),from=direction==='undo'?this.past:this.future,to=direction==='undo'?this.future:this.past,stack=this.stack(from,projectId),entry=stack.at(-1);
   if(this.uncertain(projectId))throw new Error('The pattern split receipt is uncertain. Check cloud state before applying undo or redo.');
@@ -58,5 +69,5 @@ export class AudacityPatternSplits {
    w.engine.onStatus(direction==='undo'?'Pattern split undone in Freestyle':'Pattern split redone in Freestyle');return true;
   });
  }
- can(direction){const entry=this.stack(direction==='undo'?this.past:this.future).at(-1);if(!entry?.checkpoint||this.workspace.busy||this.uncertain(scope(this.workspace)))return false;try{this.assertContext(entry.context);return true;}catch{return false;}}
+ can(direction){const entry=this.stack(direction==='undo'?this.past:this.future).at(-1);if(!entry?.checkpoint||this.uncertain(scope(this.workspace)))return false;try{this.assertContext(entry.context);return true;}catch{return false;}}
 }

@@ -1,7 +1,9 @@
+import {takeTurn,holdTurn,onScreen} from './audacity-turns.js';
 import {definiteCloudRejection,assertTerminalIdempotency} from './cloud-errors.js';
 import {TRACK_GUTTER_PX} from './audacity-layout.js';
 import {validateAudioFile,createCloudAudioTrack,reconcileCloudAudioImport,reconcileCloudAudioTrack} from './cloud-audio-import.js';
 import {bridgeFetch} from './freestyle-host-transport.js';
+import {projectDifference} from './project-layers.js';
 const pendingPhases=new Set(['queued','awaiting-connection','awaiting-project','awaiting-gesture']);
 /** Sound Library row drag payload (library-browser.js soundRow). */
 const LIBRARY_SOUND_MIME='application/vegetable-library-sound';
@@ -36,7 +38,7 @@ export class AudacityImportView{
  }
  mount(){this.bind();return this;}
  context(){const e=this.w.engine;return JSON.stringify([e.projectId,e.session?.projectId,e.session?.trackId,e.loadVersion??0,e.session?.contextVersion??0,e.session?.closed===true]);}
- blocked(){const w=this.w;return !!(w.busy||w.engine.loading||w.engine.applying||w.engine.interacting||w.clipGesture||w.selectionGesture?.active||w.envelopeView?.active||w.trackLayout?.active||w.amplitudeView?.active||w.multiToolView?.active||w.loopRegion?.active||w.panGesture||w.viewport?.pinDrag);}
+ blocked(){return !!this.w.engine.loading;}
  status(message){this.w.engine.onStatus?.(message);}
  bind(root=this.w.root){
   if(this.bound===root)return this;if(this.bound)this.destroy();this.bound=root;
@@ -77,32 +79,46 @@ export class AudacityImportView{
   el.textContent='Uploading '+job.file.name+'…';const left=Math.max(0,w.timeToX?.(job.startSec)??0);Object.assign(el.style,{position:'absolute',left:left+'px',top:row?'2px':'auto',bottom:row?'2px':'0',minWidth:'3px',width:Math.max(3,(job.estimatedSec||DEFAULT_PLACEHOLDER_SECONDS)*(w.scale||1))+'px',pointerEvents:'none',opacity:'.7',border:'1px dashed currentColor',font:'11px sans-serif',padding:'2px 4px',overflow:'hidden',whiteSpace:'nowrap',zIndex:'5'});
   if(typeof getComputedStyle==='function'&&getComputedStyle(lane).position==='static')lane.style.position='relative';lane.append(el);job.placeholder=el;return el;
  }
+/** The clip of a file shows at once, as long as the file says it is, and is one step of Undo. Several files together are one step as well;
+  * that one gets its picture when they are saved. Without a project yet, a frame says that the file is on its way. */
+ async show(job,{row=null,alone=true,projectId=null}={}){
+  const w=this.w,read=audioDurationSeconds(job.file).catch(()=>null);
+  if(!projectId||!w.newSound||!w.layers){try{this.placeholder(job,row);}catch{}job.estimatedSec=await read;if(job.estimatedSec&&job.placeholder)job.placeholder.style.width=Math.max(3,job.estimatedSec*(w.scale||1))+'px';return;}
+  if(!alone&&!this.records.some(other=>other!==job&&other.batch===job.batch&&other.step))job.step=w.steps?.edit({kind:'import',undo:null,redo:null});
+  job.estimatedSec=await Promise.race([read,new Promise(resolve=>setTimeout(resolve,250,null))]);
+  if(!pendingPhases.has(job.phase)&&job.phase!=='importing')return;
+  job.layer=w.layers.add(w.newSound(job.file.name,{startSec:job.startSec,laneId:job.targetLaneId||null,durationSec:job.estimatedSec||undefined}));
+  if(alone)job.step=w.steps?.edit({kind:job.targetLaneId?'geometry':'import',undo:job.layer.undo,redo:job.layer.redo});
+  job.fitted=true;if(!job.targetLaneId&&!this.records.some(other=>other.batch===job.batch&&other!==job&&!other.layer&&pendingPhases.has(other.phase)))onScreen(w,()=>w.fit?.(false));
+ }
  async importFiles(files,{source='picker',startSec=0,laneId=null,row=null}={}){
   const selected=Array.from(files||[]);if(!selected.length)return Promise.resolve([]);if(selected.length>32)throw new Error('Import up to 32 audio files at a time.');selected.forEach(validateAudioFile);
-  this.w.assertOwnedEditsSettled?.();
+  if(!this.w.editQueue?.busy)this.w.assertOwnedEditsSettled?.();
   const e=this.w.engine,projectId=e.ready?e.projectId:null,context=e.ready?this.context():null;
-  const batch=++this.nextBatch,jobs=selected.map((file,index)=>({file,index})).sort((a,b)=>a.file.name.toLocaleLowerCase().localeCompare(b.file.name.toLocaleLowerCase())||a.index-b.index).map(({file})=>({id:++this.nextId,batch,kind:'file',file,source,phase:'queued',projectId,context,startSec:Number.isFinite(startSec)&&startSec>0?startSec:0,...(laneId&&selected.length===1?{targetLaneId:laneId}:{})}));this.records.push(...jobs);if(source==='drop')for(const job of jobs){job.estimatedSec=null;try{this.placeholder(job,job.targetLaneId?row:null);}catch{}job.durationTask=audioDurationSeconds(job.file).catch(()=>null).then(seconds=>{job.estimatedSec=seconds;if(seconds&&job.placeholder)job.placeholder.style.width=Math.max(3,seconds*(this.w.scale||1))+'px';return seconds;});}
+  const batch=++this.nextBatch,jobs=selected.map((file,index)=>({file,index})).sort((a,b)=>a.file.name.toLocaleLowerCase().localeCompare(b.file.name.toLocaleLowerCase())||a.index-b.index).map(({file})=>({id:++this.nextId,batch,kind:'file',file,source,phase:'queued',projectId,context,startSec:Number.isFinite(startSec)&&startSec>0?startSec:0,...(laneId&&selected.length===1?{targetLaneId:laneId}:{})}));this.records.push(...jobs);const w=this.w,picture=()=>w.layers?.draw(()=>w.layers.project()),from=jobs.length>1&&projectId?picture():null;for(const job of jobs)job.shown=this.show(job,{row:source==='drop'&&job.targetLaneId?row:null,alone:jobs.length===1,projectId});
+  if(from)Promise.all(jobs.map(job=>job.shown)).then(()=>{const step=jobs.find(job=>job.step)?.step,to=picture();if(step&&!step.recorded&&to){step.undo=projectDifference(to,from);step.redo=projectDifference(from,to);}}).catch(()=>{});
   return this.resumePending().then(()=>jobs);
  }
- async addTrack(){this.w.assertOwnedEditsSettled?.();const e=this.w.engine;if(e.playing||this.w.paused||e.recorder?.recording)throw new Error('Stop cloud audio before adding an audio track.');const job={id:++this.nextId,batch:++this.nextBatch,kind:'track',phase:'queued',projectId:e.ready?e.projectId:null,context:e.ready?this.context():null};this.records.push(job);await this.resumePending();return job;}
+ /** The new track shows with the click and is made in its turn. */
+ async addTrack(){const w=this.w,e=w.engine;if(!w.editQueue?.busy)w.assertOwnedEditsSettled?.();if(e.playing||this.w.paused||e.recorder?.recording)throw new Error('Stop cloud audio before adding an audio track.');const job={id:++this.nextId,batch:++this.nextBatch,kind:'track',phase:'queued',projectId:e.ready?e.projectId:null,context:e.ready?this.context():null};this.records.push(job);if(e.ready&&w.newLane){job.layer=w.layers?.add(w.newLane('Audio '+(w.tracks.length+1)));job.step=job.layer&&w.steps?.edit({kind:'import',undo:job.layer.undo,redo:job.layer.redo});w.showNewestTrack?.();}await this.resumePending();return job;}
  hasPending(){return this.records.some(record=>pendingPhases.has(record.phase));}
  async reconcileSaved(id=this.records.findLast(record=>record.importRecord)?.id,{retryAttach=false}={}){
   if(retryAttach)this.w.assertOwnedEditsSettled?.({except:this.w.importHistory?.owns(this.records.find(record=>record.id===id))?'import':undefined});
-  if(this.blocked()||this.active)throw new Error('Finish the current edit before resuming saved audio.');const job=this.records.find(record=>record.id===id),record=job?.importRecord||job?.result?.importRecord;if(!record)throw new Error('No saved audio import receipt is available.');
-  const w=this.w,context=this.context();this.active=job;w.busy=true;w.root.ownerDocument.body.classList.add('au-cloud-busy');
+  if(this.active)throw new Error('Another import is running. Resume this one when it is done.');const job=this.records.find(record=>record.id===id),record=job?.importRecord||job?.result?.importRecord;if(!record)throw new Error('No saved audio import receipt is available.');
+  const w=this.w,context=this.context();this.active=job;
   try{await w.importHistory?.resumeJob(job);job.result=await reconcileCloudAudioImport(w.engine,record,{retryAttach,retryPlacement:retryAttach,assertCurrent:()=>{if(context!==this.context())throw new Error('The project changed during saved-audio recovery.');}});job.phase=record.phase;if(record.liveVerified){const entry=w.importHistory?.batch(job);if(entry){entry.idempotencyInProgress=false;if(job.historyAttempt)job.historyAttempt.idempotencyInProgress=false;}const clip=w.engine.project.audioClips.find(clip=>(clip.cloudId||clip.id)===record.clipId);w.selectedClip=clip.id;w.selectedTracks=new Set([clip.track]);w.focusedTrack=clip.track;if(retryAttach&&job.batch)for(const sibling of this.records)if(sibling.batch===job.batch&&sibling.projectId===record.projectId&&pendingPhases.has(sibling.phase))sibling.context=context;w.render?.();await w.importHistory?.captureJob(job);this.finishHistoryBatch(job);}return job;}
-  catch(error){job.error=error;job.phase=record.phase;await w.importHistory?.interrupt(job,error);throw error;}finally{this.active=null;w.busy=false;w.root.ownerDocument.body.classList.remove('au-cloud-busy');w.lanePan?.sync?.();this.renderRecovery();if(retryAttach&&job.phase==='complete'&&job.batch)queueMicrotask(()=>{if(this.bound&&!this.blocked()&&this.records.some(sibling=>sibling.batch===job.batch&&pendingPhases.has(sibling.phase)))this.resumePending().catch(error=>w.onError(error));});}
+  catch(error){job.error=error;job.phase=record.phase;await w.importHistory?.interrupt(job,error);throw error;}finally{this.active=null;this.renderRecovery();if(retryAttach&&job.phase==='complete'&&job.batch)queueMicrotask(()=>{if(this.bound&&!this.blocked()&&this.records.some(sibling=>sibling.batch===job.batch&&pendingPhases.has(sibling.phase)))this.resumePending().catch(error=>w.onError(error));});}
  }
  async reconcileTrack(job){
-  if(this.blocked()||this.active)throw new Error('Finish the current edit before verifying the new track.');const w=this.w,proof=job.trackAttempt??job.error?.trackAttempt;if(!proof)throw new Error('The new track has no retained creation request.');
-  this.active=job;w.busy=true;try{w.importHistory.assertContext(w.importHistory.batch(job).context);job.result=await reconcileCloudAudioTrack(w.engine,proof,{assertCurrent:()=>{if(job.context!==this.context())throw new Error('The project changed during track recovery.');}});
+  if(this.active)throw new Error('Another import is running. Verify this track when it is done.');const w=this.w,proof=job.trackAttempt??job.error?.trackAttempt;if(!proof)throw new Error('The new track has no retained creation request.');
+  this.active=job;try{w.importHistory.assertContext(w.importHistory.batch(job).context);job.result=await reconcileCloudAudioTrack(w.engine,proof,{assertCurrent:()=>{if(job.context!==this.context())throw new Error('The project changed during track recovery.');}});
    const entry=w.importHistory.batch(job);entry.idempotencyInProgress=false;job.historyAttempt.idempotencyInProgress=false;job.historyAttempt.status='acknowledged';await w.importHistory.captureJob(job);job.phase='complete';this.finishHistoryBatch(job);w.render?.();return job;
-  }finally{this.active=null;w.busy=false;w.lanePan?.sync?.();}
+  }finally{this.active=null;}
  }
  renderRecovery(){
   const job=this.records.findLast(record=>['saved-unverified','uncertain'].includes(record.phase)&&record.importRecord);if(!job){this.recovery?.remove();this.recovery=null;return;}
   if(!this.recovery){const box=this.w.root.ownerDocument.createElement('aside');box.className='au-import-recovery';box.setAttribute('role','status');box.style.cssText='position:absolute;bottom:8px;left:'+(TRACK_GUTTER_PX+5)+'px;z-index:25;padding:8px;background:#f7f7f9;color:#17181b;border:1px solid #aaa';const text=box.ownerDocument.createElement('span'),button=box.ownerDocument.createElement('button');box.append(text,button);this.w.root.append(box);this.recovery=box;}
-  const acknowledged=job.importRecord.acknowledged===true&&!!job.importRecord.receipts?.upload;this.recovery.firstElementChild.textContent=job.file.name+(acknowledged?' is saved; live audio needs verification. ':' has an unconfirmed upload result; keep its retained request for verification. ');const button=this.recovery.lastElementChild;button.textContent=acknowledged?'Resume saved audio':'Verify import result';button.disabled=!!this.active;button.onclick=()=>this.reconcileSaved(job.id,{retryAttach:true}).catch(error=>this.w.onError(error));
+  const acknowledged=job.importRecord.acknowledged===true&&!!job.importRecord.receipts?.upload;this.recovery.firstElementChild.textContent=job.file.name+(acknowledged?' is saved; live audio needs verification. ':' has an unconfirmed upload result; keep its retained request for verification. ');const button=this.recovery.lastElementChild;button.textContent=acknowledged?'Resume saved audio':'Verify import result';button.onclick=()=>takeTurn(this.w,'Resume saved audio',()=>this.reconcileSaved(job.id,{retryAttach:true}),{settled:false,alone:true}).catch(error=>this.w.onError(error));
  }
  /** A terminal refusal of a fresh Add Track is not an unknown mutation.
   * Release only its empty barrier after exact canonical no-change proof. Saved
@@ -140,11 +156,16 @@ export class AudacityImportView{
  }
  async drain(){
   const w=this.w,e=w.engine;let imported=false;
-  for(const job of this.records){
-   if(!pendingPhases.has(job.phase))continue;
+  // Files that came together are one edit: nothing else is saved between them, or Undo would find half of it.
+  let held=null;const release=()=>{held?.turn();held=null;};
+  try{for(const job of this.records){
+   if(!pendingPhases.has(job.phase))continue;if(held&&held.batch!==job.batch)release();
+   try{held??={batch:job.batch,turn:await holdTurn(w,job.kind==='track'?'Add track':'Import audio',{alone:true,settled:false})};}catch(error){job.phase='failed';job.error=error;job.placeholder?.remove();job.layer?.end();if(job.step)w.steps.forget(job.step);w.onError(error);continue;}
+   await job.shown;const step=job.step||this.records.find(other=>other.batch===job.batch&&other.step)?.step||null;if(step){step.before??=w.layers?.real();w.step=step;}
+   try{
    try{w.assertOwnedEditsSettled?.({except:w.importHistory?.owns(job)?'import':undefined});}catch{job.phase='awaiting-gesture';this.status('Verify or recover the pending cloud edit to import the retained audio files.');break;}
-   if(this.blocked()||e.playing||w.paused||e.playAttempt||e.recorder?.recording){job.phase='awaiting-gesture';this.status('Finish the current edit to import the retained audio files.');break;}
-   this.active=job;w.busy=true;w.root.ownerDocument.body.classList.add('au-cloud-busy');
+   if(this.blocked()||e.playing||w.paused||e.playAttempt||e.recorder?.recording){job.phase='awaiting-gesture';this.status('Stop audio to import the retained audio files.');break;}
+   this.active=job;
    try{
     if(!await this.prepareProject(job))break;
     const assertCurrent=()=>{if(job.context!==this.context())throw Object.assign(new Error('The project changed before the imported audio was applied.'),{name:'AbortError'});};
@@ -159,9 +180,16 @@ export class AudacityImportView{
     }
     this.status(job.kind==='track'?'Verifying new audio track…':'Verifying imported audio…');if(job.targetLaneId){const after=await w.clipboard.read(w.clipboard.context());assertCurrent();w.geometryHistory.registerDropImport({context:w.clipboard.context(),before:job.dropBefore,after,clipId:job.result.clipId,nativeDeferred:job.result.attachDeferred===true});job.phase='complete';if(job.result.attachDeferred)job.attachTask=this.attachInBackground(job);}else{await w.importHistory?.captureJob(job);job.phase='complete';this.finishHistoryBatch(job);}this.status(job.kind==='track'?'Audio track added.':'Imported '+job.file.name+' into the live timeline.');this.onImported?.(job);w.render?.();
    }catch(error){if(!job.targetLaneId&&!await this.releaseRejectedImport(job,error)&&!await this.releaseRejectedTrack(job,error))await w.importHistory?.interrupt(job,error);job.error=error;job.trackAttempt=error.trackAttempt;job.importRecord=error.importRecord;job.phase=error.importRecord?.phase||((job.creationDispatched||error.trackReceipt)?'uncertain':'failed');w.onError(error);if(job.historyNotDispatched===true){this.finishHistoryBatch(job);continue;}break;}
-   finally{job.placeholder?.remove();job.placeholder=null;this.active=null;w.busy=false;w.root.ownerDocument.body.classList.remove('au-cloud-busy');w.lanePan?.sync?.();this.renderRecovery();}
-  }
-  if(imported&&!this.records.at(-1)?.targetLaneId)w.fit?.(false);
+   finally{job.placeholder?.remove();job.placeholder=null;if(!pendingPhases.has(job.phase)){
+     // From now on Undo takes away the track Freestyle has made, not the one that was shown for it.
+     const rest=this.records.some(other=>other!==job&&other.batch===job.batch&&pendingPhases.has(other.phase));
+     if(step?.recorded&&step.before){const after=w.layers.real();step.undo=projectDifference(after,step.before);step.redo=projectDifference(step.before,after);step.before=null;}else if(step&&!rest)w.steps.forget(step);
+     job.layer?.end();job.layer=null;if(!rest)for(const other of this.records)if(other.batch===job.batch)other.step=null;
+    }this.active=null;this.renderRecovery();}
+   }finally{w.step=null;if(!this.records.some(other=>other.batch===job.batch&&pendingPhases.has(other.phase)))release();}
+  }}finally{release();}
+  // Shown with the drop, it was fitted into the window then. Later that would take the view out of the hand.
+  if(imported&&this.records.at(-1)?.phase==='complete'&&!this.records.at(-1).targetLaneId&&!this.records.at(-1).fitted)w.fit?.(false);
  }
  destroy(){if(this.bound){const doc=this.bound.ownerDocument;doc.removeEventListener('pointerup',this.resumeGesture,true);doc.removeEventListener('pointercancel',this.resumeGesture,true);doc.defaultView.removeEventListener('blur',this.resumeGesture);this.bound.removeEventListener('dragenter',this.dragOver);this.bound.removeEventListener('dragover',this.dragOver);this.bound.removeEventListener('dragleave',this.dragLeave);this.bound.removeEventListener('drop',this.drop,true);this.bound.classList.remove('au-file-drop');this.bound=null;}this.input?.remove();this.input=null;this.recovery?.remove();this.recovery=null;}
 }

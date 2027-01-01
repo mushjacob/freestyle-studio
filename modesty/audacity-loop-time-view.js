@@ -84,13 +84,12 @@ export class AudacityLoopTimeDialog {
  formatMenu(button){this.workspace.menuAt(button,TIME_FORMATS.map(format=>[format.label,format.id===this.format?'✓':'',()=>{try{this.setFormat(format.id);}catch(error){this.error(error,true);}},!!(format.requiresSampleRate&&!this.options().sampleRate)]));}
  error(error,invalid=false){if(!this.dialog?.isConnected)return;if(invalid){this.input.setCustomValidity(error.message||'Enter a valid loop position.');this.input.reportValidity();}this.status.textContent=error.message||String(error);}
  async commit(){
-  if(!this.dialog?.isConnected||this.busy)return false;
+  if(!this.dialog?.isConnected)return false;
   const d=this.dialog;let value;
   try{if(!this.loop.valid(this.context))throw abort();value=this.value();loopEndpointRange(this.loop.bounds(),this.edge,value);}
   catch(error){this.error(error,true);return false;}
-  this.busy=true;this.input.disabled=true;d.querySelectorAll('button').forEach(button=>button.disabled=true);this.input.setCustomValidity('');this.status.textContent='Saving loop position in Freestyle…';
-  try{await this.applyValue(this.edge,value,this.context);if(d.isConnected)d.close();return true;}
-  catch(error){this.error(error);return false;}
-  finally{this.busy=false;if(d.isConnected){this.input.disabled=false;d.querySelectorAll('button').forEach(button=>button.disabled=false);}}
+  // The new position shows on the ruler at once; a refusal is reported there.
+  const {workspace,edge,context}=this;d.close();
+  try{await this.applyValue(edge,value,context);return true;}catch(error){workspace.onError?.(error);return false;}
  }
 }

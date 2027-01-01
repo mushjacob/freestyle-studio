@@ -728,7 +728,12 @@ export class StudioApiAdapter {
     if (name === 'get_pro_state') {
       const projectId = opaque(args.project_id, 'project id');
       const calls = await this.resolve(name, args);
-      return StudioApiAdapter.nativeState((await this.execute(calls[0], ctx)).data, projectId);
+      // While the engine takes over an edit or loads again, its tracks and clips can be from two different moments: read once more.
+      for (const pauses = [...(this.nativeStatePauses ?? [150, 400, 1000, 2000])]; ;) {
+        const {data} = await this.execute(calls[0], ctx);
+        try { return StudioApiAdapter.nativeState(data, projectId); }
+        catch (error) { if (error?.code !== 'incomplete_native_snapshot' || !pauses.length) throw error; await new Promise(resolve => setTimeout(resolve, pauses.shift())); }
+      }
     }
     if (name === 'list_pro_capabilities') {
       if (args.action) return this.capability(args.action);

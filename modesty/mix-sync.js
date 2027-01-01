@@ -5,7 +5,8 @@
  * - POST .../engine/mix:apply {changes, expected_mix_revision} → all-or-nothing, one revision step, returns undo_changes.
  * - GET  .../engine/mix:wait?if_none_match=<rev>&wait_ms≤10000 → long-poll (≤2 in flight per user).
  *
- * On a conflict the client never resends: it re-reads, shows the other person's value and posts a short notice.
+ * A conflict only says that something in the mix changed, and nothing was written. The client re-reads: a control nobody else touched
+ * is sent again with the new revision; one that somebody else set shows their value, with a short notice.
  * Mute/solo toggles are not undo entries. A gain or pan gesture is heard while the control moves (sweep) and is
  * saved once when it ends (commit): one guarded write and one Edit → Undo entry ("Moved gain slider").
  * Multi-control actions go through mix:apply and their returned undo_changes are Edit → Undo / Redo steps.
@@ -24,6 +25,8 @@ export const MIX_OPERATIONS=Object.freeze({read:'getEngineMix',wait:'waitEngineM
 export const MIX_WAIT_MS=10000,MIX_WAIT_CONCURRENCY=2;
 /** Separate from the plugin-editor frame cap: at most two mix long-polls per user. */
 export const sharedMixWaitLimiter=new FrameRequestLimiter(MIX_WAIT_CONCURRENCY);
+/** Pauses before a value is sent again after a conflict; the mix moves often while somebody works on it. */
+export const MIX_AGAIN_MS=[0,250,700,1500,3000];
 export const MIX_CHANGED_NOTICE='Mix changed elsewhere — updated';
 /** Pacing of REST writes while a control is held (the data-channel path has its own ≈30 Hz throttle), and the
  *  window in which successive steps on one control share an undo entry. */
@@ -76,6 +79,11 @@ export function writeFor(key,value,revision){
   if(kind==='bus'&&field==='soloed')return['setBusSolo',{bus_id:id,soloed:!!value,...guard}];
   throw new Error(`Unsupported mix control ${key}.`);
 }
+/** The lane itself: Freestyle's mute, solo, level and pan routes refuse a track that has nothing on it yet, this one takes it. */
+export function laneWriteFor(key,value,revision){
+  const {kind,id,field}=parseKey(key),name={gain:'volume',pan:'pan',muted:'muted',soloed:'soloed'}[field];if(kind!=='lane'||!name)return null;
+  return['updateLane',{lane_id:id,[name]:field==='gain'||field==='pan'?Number(value):!!value,...revision!=null?{expected_mix_revision:Number.isFinite(Number(revision))?Number(revision):revision}:{}}];
+}
 /** One applyEngineMix change. Bus/master pan is not supported there. */
 export function applyChange(key,value){
   const {kind,id,field}=parseKey(key);
@@ -97,10 +105,10 @@ export class MixSync extends EventTarget{
   constructor({call,action=null,projectId,contextTrackId=null,limiter=sharedMixWaitLimiter,setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id),sleep=(ms,signal)=>new Promise((resolve,reject)=>{const id=setTimeout(resolve,ms);signal?.addEventListener('abort',()=>{clearTimeout(id);reject(Object.assign(new Error('aborted'),{name:'AbortError'}));},{once:true});}),debounceMs=150,waitMs=MIX_WAIT_MS,notice=null,documentRef=globalThis.document,live=null,liveIntervalMs=LIVE_REST_INTERVAL_MS,now=()=>globalThis.performance?.now?.()??Date.now()}={}){
     super();if(typeof call!=='function')throw new Error('A Freestyle call function is required for mix sync.');if(!projectId)throw new Error('Open a cloud project before syncing its mix.');
     Object.assign(this,{call,action,projectId,contextTrackId,limiter,setTimer,clearTimer,sleep,debounceMs,waitMs,notice,documentRef,live,liveIntervalMs,now});
-    this.revision=null;this.server=new Map();this.local=new Map();this.dragging=new Set();this.deferred=new Set();this.timers=new Map();this.inflight=new Map();this.queued=new Set();
+    this.revision=null;this.server=new Map();this.savedAt=new Map();this.local=new Map();this.dragging=new Set();this.deferred=new Set();this.timers=new Map();this.inflight=new Map();this.queued=new Set();
     // Live sweep state (one gesture per key): the value before the gesture, the latest unsent value, the REST
     // write in flight, keys whose realtime path was used / refused, and keys that moved during the gesture.
-    this.dragStart=new Map();this.sweepValue=new Map();this.sweepBusy=new Map();this.sweepTimers=new Map();this.swept=new Set();this.noLive=new Set();this.touched=new Set();
+    this.dragStart=new Map();this.sweepValue=new Map();this.sweepBusy=new Map();this.sweepTimers=new Map();this.swept=new Set();this.noLive=new Set();this.touched=new Set();this.gestures=new Map();this.holds=new Map();
     this.past=new Map();this.future=new Map();this.generation=0;this.stats={reads:0,waits:0,writes:0,conflicts:0,live:0,liveWrites:0,commits:0};
   }
   context(){return{project_id:this.projectId};}
@@ -108,16 +116,20 @@ export class MixSync extends EventTarget{
   value(key){return this.local.has(key)?this.local.get(key):this.server.get(key);}
   adopt(mix,{source='read'}={}){
     if(mix.revision!=null)this.revision=mix.revision;const changed=[],skipped=[];
-    for(const [key,value] of mix.values){
-      const before=this.server.get(key);this.server.set(key,value);
-      if(this.dragging.has(key)||this.timers.has(key)||this.inflight.has(key)){if(!sameMixValue(before,value)){this.deferred.add(key);skipped.push(key);}continue;}
+    const anySolo=[...mix.values].some(([key,value])=>value===true&&/^lane:.*:soloed$/.test(key));
+    for(let [key,value] of mix.values){
+      const before=this.server.get(key);
+      // The engine reports the tracks that another one's Solo silences as muted. Nobody pressed their Mute.
+      if(anySolo&&value===true&&/^lane:.*:muted$/.test(key)&&!mix.values.get(key.replace(/muted$/,'soloed')))value=before??this.savedMute?.(parseKey(key).id)??value;
+      this.server.set(key,value);
+      if(this.dragging.has(key)||this.timers.has(key)||this.inflight.has(key)||this.holds.has(key)){if(!sameMixValue(before,value)){this.deferred.add(key);skipped.push(key);}continue;}
       this.local.delete(key);if(!sameMixValue(before,value))changed.push(key);
     }
     this.dispatchEvent(new CustomEvent('change',{detail:{revision:this.revision,changed,skipped,source}}));return{changed,skipped};
   }
   async read(){this.stats.reads++;const generation=this.generation;const result=await this.call(MIX_OPERATIONS.read,this.context());if(generation!==this.generation)return null;const mix=normalizeMix(result,result?.etag);this.adopt(mix);return mix;}
   /** A gesture starts: remember the saved value (the Undo target); `fallback` is what the control showed if no mix was read yet. */
-  begin(key,fallback){this.dragging.add(key);if(!this.dragStart.has(key))this.dragStart.set(key,this.server.has(key)?this.server.get(key):fallback);}
+  begin(key,fallback){this.dragging.add(key);if(!this.dragStart.has(key))this.gestures.set(key,(this.gestures.get(key)||0)+1);if(!this.dragStart.has(key))this.dragStart.set(key,this.server.has(key)?this.server.get(key):fallback);}
   /** Pointer released without moving the control: nothing to commit. */
   release(key){if(this.touched.has(key))return false;this.dragStart.delete(key);this.end(key);return true;}
   /** The control moved (pointer drag or one keyboard step): the engine must follow NOW, not on release.
@@ -158,8 +170,15 @@ export class MixSync extends EventTarget{
   }
   /** The gesture ended: ONE guarded, saved write of the final value and (with a label) ONE Edit → Undo entry
    *  that restores the value the control had when the gesture began. */
-  async commit(key,value,{label=null}={}){
-    const before=this.dragStart.get(key),generation=this.generation;this.dragStart.delete(key);
+  /** The hand is off the control: what `commit` needs to know about this gesture. The next one can begin before it is saved. */
+  letGo(key){const held={before:this.dragStart.get(key),gesture:this.gestures.get(key)};this.dragStart.delete(key);return held;}
+  async commit(key,value,{label=null,held=this.letGo(key)}={}){
+    const {before}=held,generation=this.generation;
+    // Moved again meanwhile: this value is saved as a step of its own and leaves the control to the hand.
+    if(this.gestures.get(key)!==held.gesture&&value!==undefined){
+      this.stats.commits++;const result=await this.save(key,value);if(generation!==this.generation)return null;
+      if(label&&before!==undefined&&!sameMixValue(before,value))this.record(label,key,before,value);return result;
+    }
     if(value!==undefined)this.local.set(key,value);
     for(const timers of [this.timers,this.sweepTimers]){const timer=timers.get(key);if(timer!=null){this.clearTimer(timer);timers.delete(key);}}
     this.sweepValue.delete(key);this.dragging.add(key);this.stats.commits++;
@@ -177,14 +196,14 @@ export class MixSync extends EventTarget{
       if(saved&&label&&before!==undefined&&final!==undefined&&!sameMixValue(before,final))this.record(label,key,before,final);
       return result;
     }finally{
-      this.noLive.delete(key);this.touched.delete(key);this.dragging.delete(key);this.deferred.delete(key);
+      if(this.gestures.get(key)===held.gesture){this.noLive.delete(key);this.touched.delete(key);this.dragging.delete(key);this.deferred.delete(key);}
       if(generation===this.generation)this.dispatchEvent(new CustomEvent('change',{detail:{revision:this.revision,changed:[key],skipped:[],source:'release'}}));
     }
   }
   /** One undo entry per gesture; quick successive steps on the same control (keyboard arrows) extend the last one. */
   record(label,key,before,after){
     const past=this.stack(this.past),future=this.stack(this.future),top=past.at(-1),at=this.now();
-    if(top&&top.key===key&&top.label===label&&!future.length&&at-top.at<CONSOLIDATE_MS){top.redo=[applyChange(key,after)];top.at=at;top.revision=this.revision;return top;}
+    if(top&&top.key===key&&top.label===label&&!future.length&&at-top.at<CONSOLIDATE_MS){top.redo=[applyChange(key,after)];top.at=at;top.revision=this.revision;this.dispatchEvent(new CustomEvent('extended',{detail:{label}}));return top;}
     const entry={label,key,at,undo:[applyChange(key,before)],redo:[applyChange(key,after)],revision:this.revision};
     past.push(entry);future.length=0;this.dispatchEvent(new CustomEvent('recorded',{detail:{label}}));return entry;
   }
@@ -196,24 +215,49 @@ export class MixSync extends EventTarget{
     if(!debounce)return this.flush(key);
     return new Promise(resolve=>{this.timers.set(key,this.setTimer(()=>{this.timers.delete(key);resolve(this.flush(key));},this.debounceMs));});
   }
-  /** Guarded single write: typed bridge op with the revision; one attempt, never resent after a conflict. */
+  /** Every guarded write moves the revision on, so they go out one after the other; two at once would only refuse each other. */
+  guarded(entries,write){const task=(this.line??Promise.resolve()).then(()=>this.attempt(entries,write));this.line=task.catch(()=>{});return task;}
+  /** Runs a guarded write; after a conflict once more on a fresh read, as long as the controls `entries` still have the value on the
+   *  server that they had before (or have the new one already). Otherwise the conflict is thrown: somebody else set one of them. */
+  async attempt(entries,write){
+    const generation=this.generation,was=new Map(entries.map(([key])=>[key,this.server.get(key)]));
+    for(let tries=0;;tries++)try{return await write();}
+    catch(error){
+      if(!isMixConflict(error)||generation!==this.generation||tries>=MIX_AGAIN_MS.length)throw error;this.stats.conflicts++;
+      if(MIX_AGAIN_MS[tries])await this.sleep(MIX_AGAIN_MS[tries]);if(generation!==this.generation)throw error;
+      try{await this.read();}catch{}if(generation!==this.generation)throw error;
+      if(entries.some(([key,value])=>was.get(key)!==undefined&&!sameMixValue(this.server.get(key),was.get(key))&&!sameMixValue(this.server.get(key),value)))throw Object.assign(error,{changedElsewhere:true});
+    }
+  }
+  /** Guarded single write: typed bridge op with the revision; one attempt (see guarded). */
   async send(name,args){this.stats.writes++;return unwrap(await this.call(name,{project_id:this.projectId,...args,idempotency_key:uid()}));}
+  /** Values shown already whose saving waits for other edits: a read does not take them back. Returns the function that ends it. */
+  hold(entries){
+    for(const [key,value] of entries){this.local.set(key,value);this.holds.set(key,(this.holds.get(key)||0)+1);}let ended=false;
+    return()=>{if(ended)return;ended=true;for(const [key] of entries){const left=this.holds.get(key)-1;if(left>0)this.holds.set(key,left);else{this.holds.delete(key);if(this.deferred.delete(key)&&!this.dragging.has(key)&&!this.timers.has(key)&&!this.inflight.has(key)){this.local.delete(key);this.dispatchEvent(new CustomEvent('change',{detail:{revision:this.revision,changed:[key],skipped:[],source:'release'}}));}}}};
+  }
+  async save(key,value){
+    const generation=this.generation,result=await this.guarded([[key,value]],async()=>{
+      const [name,args]=writeFor(key,value,this.revision);
+      try{return await this.send(name,args);}
+      catch(error){const lane=Number(error?.status)===400&&error?.code==='invalid_argument'?laneWriteFor(key,value,this.revision):null;if(!lane)throw error;return this.send(...lane);}
+    });if(generation!==this.generation)return result;
+    const revision=mixRevisionOf(result);if(revision!=null)this.revision=revision;this.server.set(key,value);this.savedAt.set(key,Date.now());if(revision==null)this.read().catch(()=>{});return result;
+  }
   async flush(key){
     if(this.inflight.has(key)){this.queued.add(key);return this.inflight.get(key);}
     if(!this.local.has(key))return null;
     const value=this.local.get(key),generation=this.generation;
     const task=(async()=>{
       try{
-        const [name,args]=writeFor(key,value,this.revision);const result=await this.send(name,args);if(generation!==this.generation)return result;
-        const revision=mixRevisionOf(result);if(revision!=null)this.revision=revision;this.server.set(key,value);
+        const result=await this.save(key,value);if(generation!==this.generation)return result;
         if(!this.queued.has(key)&&!this.timers.has(key)&&sameMixValue(this.local.get(key),value))this.local.delete(key);
-        if(revision==null)this.read().catch(()=>{});
         this.dispatchEvent(new CustomEvent('written',{detail:{key,value,revision:this.revision,result}}));return result;
       }catch(error){
         if(generation!==this.generation)return null;
         this.queued.delete(key);const pending=this.timers.get(key);if(pending!=null){this.clearTimer(pending);this.timers.delete(key);}
         this.local.delete(key);
-        if(isMixConflict(error)){this.stats.conflicts++;this.inflight.delete(key);try{await this.read();}catch{}this.post(MIX_CHANGED_NOTICE);this.dispatchEvent(new CustomEvent('conflict',{detail:{key,attempted:value,error}}));return null;}
+        if(isMixConflict(error)){this.inflight.delete(key);try{await this.read();}catch{}this.dispatchEvent(new CustomEvent('change',{detail:{revision:this.revision,changed:[key],skipped:[],source:'conflict'}}));this.post(MIX_CHANGED_NOTICE);this.dispatchEvent(new CustomEvent('conflict',{detail:{key,attempted:value,error}}));return null;}
         this.dispatchEvent(new CustomEvent('change',{detail:{revision:this.revision,changed:[key],skipped:[],source:'rollback'}}));this.dispatchEvent(new CustomEvent('error',{detail:{key,error}}));throw error;
       }
     })();
@@ -227,17 +271,18 @@ export class MixSync extends EventTarget{
     for(const [key,value] of entries)this.local.set(key,value);
     this.dispatchEvent(new CustomEvent('change',{detail:{revision:this.revision,changed:keys,skipped:[],source:'optimistic'}}));
     try{
-      this.stats.writes++;const result=unwrap(await this.call(MIX_OPERATIONS.apply,{project_id:this.projectId,changes,...this.revision!=null?{expected_mix_revision:Number.isFinite(Number(this.revision))?Number(this.revision):this.revision}:{},idempotency_key:uid()}));
+      const result=await this.guarded(entries,async()=>{this.stats.writes++;return unwrap(await this.call(MIX_OPERATIONS.apply,{project_id:this.projectId,changes,...this.revision!=null?{expected_mix_revision:Number.isFinite(Number(this.revision))?Number(this.revision):this.revision}:{},idempotency_key:uid()}));});
       if(generation!==this.generation)return result;
       const revision=mixRevisionOf(result);if(revision!=null)this.revision=revision;
-      for(const [key,value] of entries){this.server.set(key,value);this.local.delete(key);}
+      for(const [key,value] of entries){this.server.set(key,value);this.savedAt.set(key,Date.now());if(!this.dragging.has(key)&&sameMixValue(this.local.get(key),value))this.local.delete(key);}
+      this.dispatchEvent(new CustomEvent('change',{detail:{revision:this.revision,changed:keys,skipped:[],source:'applied'}}));
       const undo=Array.isArray(result.undo_changes)?result.undo_changes:Array.isArray(result.undoChanges)?result.undoChanges:null;
       if(record&&undo){this.stack(this.past).push({label,undo,redo:changes,revision:this.revision});this.stack(this.future).length=0;this.dispatchEvent(new CustomEvent('recorded',{detail:{label}}));}
       if(revision==null)this.read().catch(()=>{});
       return{...result,undo_changes:undo};
     }catch(error){
       for(const key of keys)this.local.delete(key);
-      if(isMixConflict(error)){this.stats.conflicts++;try{await this.read();}catch{}this.post(MIX_CHANGED_NOTICE);this.dispatchEvent(new CustomEvent('conflict',{detail:{keys,error}}));return null;}
+      if(isMixConflict(error)){try{await this.read();}catch{}this.dispatchEvent(new CustomEvent('change',{detail:{revision:this.revision,changed:keys,skipped:[],source:'conflict'}}));this.post(MIX_CHANGED_NOTICE);this.dispatchEvent(new CustomEvent('conflict',{detail:{keys,error}}));return null;}
       this.dispatchEvent(new CustomEvent('change',{detail:{revision:this.revision,changed:keys,skipped:[],source:'rollback'}}));throw error;
     }
   }

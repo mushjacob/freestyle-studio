@@ -1,3 +1,4 @@
+import {turnsDone} from './audacity-turns.js';
 import {openHostProject} from './freestyle-host-transport.js';
 import {ProjectSaveController} from './audacity-project-save.js';
 
@@ -9,9 +10,8 @@ export class AudacityProjectSaveDialog {
   this.workspace=workspace;
   this.controller=options.controller||new ProjectSaveController({
    getProject:()=>workspace.getProject(),
-   flush:async()=>{await workspace.envelopeView?.controller.saveQueue;await workspace.engine.flush();},
-   isInteracting:()=>!!(workspace.engine.interacting||workspace.clipGesture||workspace.envelopeView?.active),
-   isBusy:()=>!!workspace.busy,
+   // Every edit made so far is part of what is saved.
+   flush:async()=>{await turnsDone(workspace);await workspace.envelopeView?.controller.saveQueue;await workspace.engine.flush();},
    cloudCall:(name,args)=>workspace.engine.session.call(name,args),
    // Inside Freestyle the open project belongs to the host Studio: open the copy through the app (the view follows its "project" event).
    openProject:id=>openHostProject(id),

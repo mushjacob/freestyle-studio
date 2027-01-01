@@ -25,6 +25,8 @@ import aiToolCatalog from './studio-ai-tools.json' with {type:'json'};
 import {StudioApiClient, StudioApiResponse, StudioApiError, StudioApiPlanningError, BINARY_OPERATIONS, generateStudioManifest, sha256Hex} from './studio-api-client.js';
 import {StudioApiAdapter, StudioOperationError, NativeSnapshotError, studioTools, studioFeatures, AI_NAMES} from './studio-api-adapter.js';
 import {createBackingTransport} from './backing-transport.js';
+import {withRepeats} from './repeat-writes.js';
+import {ENGINE_BUSY_CODES} from './audacity-edit-queue.js';
 
 export const VIEW_ID = 'modesty';
 /** Bridge routes are `modesty-bridge:/<route>`: never resolvable as a same-origin /api/* request. */
@@ -272,7 +274,7 @@ async function hostApiFetch(path, init = {}) {
 let backingTransportCall = null;
 async function studioTransport(request, options = {}) {
   backingTransportCall ??= createBackingTransport({
-    raw: studioTransportRaw,
+    raw: studioTransportRepeated,
     respond: (status, data) => new StudioApiResponse(status, data, {}),
     fetchProject: async projectId => {
       const response = await hostApiFetch('/api/v1/projects/' + encodeURIComponent(projectId), {method: 'GET', headers: {Accept: 'application/json'}});
@@ -285,6 +287,17 @@ async function studioTransport(request, options = {}) {
   });
   return backingTransportCall(request, options);
 }
+/** A write without an answer (server restarting, connection gone) goes out again with the same Idempotency-Key. A busy engine is
+ * a reason of its own: the edit queue handles it. */
+let writeOperations = null;
+const writeOperation = id => (writeOperations ??= new Map(Object.values(vendoredSpec.paths).flatMap(path => Object.entries(path).filter(([, operation]) => operation?.operationId).map(([method, operation]) => [operation.operationId, {...operation, method: method.toUpperCase()}])))).get(id);
+const studioTransportRepeated = withRepeats(async (request, options) => {
+  try { return await studioTransportRaw(request, options); }
+  catch (error) {
+    if (error instanceof APIError && error.status === 502) error.data = {error: {code: error.error === 'freestyle_unreachable' ? 'studio_unreachable' : error.error}};
+    throw error;
+  }
+}, {operationOf: writeOperation, createKey: () => null, refused: result => ENGINE_BUSY_CODES.includes(result.data?.error?.code)});
 async function studioTransportRaw(request, {signal} = {}) {
   const init = {method: request.method, headers: {...request.headers}, signal};
   if (request.body !== null && request.body !== undefined) init.body = JSON.stringify(request.body);

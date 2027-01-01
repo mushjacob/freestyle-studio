@@ -45,7 +45,8 @@ export function mountPluginEqTab({dialog,content,controller,plugin,channel,fetch
  // Outside changes: re-read when the window regains focus (not mid-drag, at most every 2 s).
  let lastRead=0;dialog.addEventListener?.('focusin',()=>{const now=Date.now();if(now-lastRead<2000||eq.drag||inFlight)return;lastRead=now;eq.load().catch(()=>{});});
  const view=new EqEditorView({controller:eq,onError,document:doc,bypass,onExtended,name});
- eq.load().then(()=>{if(!isOpen())return;view.mount(panel);},error=>{panel.textContent=error.message;log('eq-load-error',{laneId:scope.laneId,code:error?.code??null,status:error?.status??null});});
+ // An EQ that was open before is there at once, as it was; it is read again behind it.
+ const seen=eq.bands.length>0;if(seen)view.mount(panel);eq.load().then(()=>{if(!isOpen()||seen)return;view.mount(panel);},error=>{if(seen)onError?.(error);else panel.textContent=error.message;log('eq-load-error',{laneId:scope.laneId,code:error?.code??null,status:error?.status??null});});
  dialog.addEventListener?.('close',()=>view.destroy?.(),{once:true});
  return{controller:eq,view,tab,panel};
 }

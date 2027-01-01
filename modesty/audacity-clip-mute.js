@@ -1,6 +1,7 @@
 import {definiteCloudRejection,retainInProgress,isIdempotencyInProgress,captureWriteRequest} from './cloud-errors.js';
 import {normalizeCloudProject} from './cloud-session.js';
 import {unwrapRangeEditResult} from './audacity-range-edit.js';
+import {takeTurn} from './audacity-turns.js';
 /** Per-clip mute over the published typed route (setClipMuted,
  * PUT /projects/{id}/clips/{clip_id}/mute {muted}). Audacity has no clip mute,
  * so the UI is one clip-menu toggle plus a dimmed waveform. Lane mute is a
@@ -27,7 +28,7 @@ export function clipMuteReceipt(raw,{projectId,clipId,muted}){
 }
 
 export class AudacityClipMute{
- constructor(w){this.w=w;this.past=new Map();this.future=new Map();this.records=[];this.overlay=new Map();this.reloadPending=new Map();this.operation=null;this.verification=null;}
+ constructor(w){this.w=w;this.past=new Map();this.future=new Map();this.records=[];this.overlay=new Map();this.reloadPending=new Map();this.operation=null;this.verification=null;this.waiting=new Map();}
  context(){const e=this.w.engine;return {projectId:scope(this.w),trackId:e.session?.trackId,loadVersion:e.loadVersion||0,contextVersion:e.session?.contextVersion||0};}
  assertContext(c){const e=this.w.engine,n=this.context();if(!e.ready||e.loading||e.session?.closed||e.projectId&&e.projectId!==c.projectId||Object.keys(c).some(key=>n[key]!==c[key]))throw abort();}
  key(projectId,clipId){return projectId+'\u0000'+clipId;}
@@ -36,16 +37,25 @@ export class AudacityClipMute{
  uncertain(id=scope(this.w)){return this.records.some(row=>row.context.projectId===id&&row.status==='uncertain');}
  unverified(){return false;}
  clip(id){const rows=(this.w.getProject().audioClips||[]).filter(clip=>!clip.patternId&&(clip.cloudId||clip.id)===id);return rows.length===1?rows[0]:null;}
- available(clip){return this.w.clipMuteSupported===true&&!!clip&&!clip.patternId&&validId(clip.cloudId||clip.id)&&this.w.engine.ready&&!this.w.engine.loading&&!this.operation&&!this.uncertain();}
- muted(clip){if(!clip||clip.patternId)return false;const k=this.key(scope(this.w),clip.cloudId||clip.id);return this.overlay.has(k)?this.overlay.get(k):clip.cloudRaw?.clipMuted===true;}
+ available(clip){return this.w.clipMuteSupported===true&&!!clip&&!clip.patternId&&validId(clip.cloudId||clip.id)&&this.w.engine.ready&&!this.w.engine.loading&&!this.uncertain();}
+ muted(clip){if(!clip||clip.patternId)return false;const k=this.key(scope(this.w),clip.cloudId||clip.id);return this.overlay.has(k)&&!this.w.layers?.any?this.overlay.get(k):clip.cloudRaw?.clipMuted===true;}
  /** Saved but not applied by the live engine (engine_reload_required). Cleared by a project reload. */
  notYetAudible(clip){const pending=clip&&this.reloadPending.get(this.key(scope(this.w),clip.cloudId||clip.id));return pending!==undefined&&pending===(this.w.engine.loadVersion||0);}
  classes(clip){return this.muted(clip)?' au-clip-muted'+(this.notYetAudible(clip)?' au-clip-mute-pending':''):'';}
- idle(){const w=this.w,e=w.engine;if(w.busy||e.applying||e.interacting||w.clipGesture||w.selectionGesture?.active||w.envelopeView?.active||w.trackLayout?.active||w.amplitudeView?.active||w.multiToolView?.active||w.groupMoves?.active||w.loopRegion?.active||w.panGesture||w.viewport?.pinDrag||w.pencil?.active)throw new Error('Finish the current edit before muting a clip.');}
- toggle(clip){return this.set(clip?.cloudId||clip?.id,!this.muted(clip));}
- set(clipId,muted){
-  try{if(this.w.clipMuteSupported!==true)throw new Error('This Freestyle contract does not publish per-clip mute.');if(typeof muted!=='boolean'||!validId(clipId))throw new Error('Choose one saved audio clip to mute.');if(this.operation)throw new Error('Wait for the current clip mute request.');if(this.uncertain())throw new Error('Verify the pending clip mute before another edit.');this.w.assertOwnedEditsSettled?.();this.idle();}catch(error){return Promise.reject(error);}
-  return this.write(clipId,muted,'edit');
+ toggle(clip){return this.set(clip?.cloudId||clip?.id,!this.muted(clip),clip);}
+ /** Shows at once. A press while an earlier one is still being saved is sent after it, with the newest value. */
+ set(clipId,muted,shown=null){
+  if(this.w.clipMuteSupported!==true)return Promise.reject(new Error('This Freestyle contract does not publish per-clip mute.'));
+  if(typeof muted!=='boolean'||!validId(clipId))return Promise.reject(new Error('Choose one saved audio clip to mute.'));
+  if(this.uncertain())return Promise.reject(new Error('Verify the pending clip mute before another edit.'));
+  const w=this.w,k=this.key(scope(w),clipId),waiting=this.waiting.get(k),show=project=>{const clip=w.layers.find(shown??{id:clipId,cloudId:clipId},project);if(clip)clip.cloudRaw={...clip.cloudRaw,clipMuted:muted};};
+  if(waiting){waiting.muted=muted;waiting.ends.push(w.layers?.add(show).end);return waiting.promise;}
+  const job={muted,ends:[],promise:null};this.waiting.set(k,job);
+  job.promise=takeTurn(w,muted?'Mute clip':'Unmute clip',async()=>{
+   this.waiting.delete(k);const saved=shown&&w.layers?.find(shown),id=saved?saved.cloudId||saved.id:clipId,clip=this.clip(id);
+   if(clip&&(clip.cloudRaw?.clipMuted===true)===job.muted)return null;/* pressed back before it was sent */return this.write(id,job.muted,'edit');
+  },{show,step:'clipMute',alone:true}).finally(()=>job.ends.forEach(end=>end?.()));
+  return job.promise;
  }
  applyClip(c,receipt){
   const w=this.w,e=w.engine,s=e.session;if(!s||s.projectId!==c.projectId||!s.rawProject)return;const raw=clone(s.rawProject),index=(raw.clips||[]).findIndex(row=>row.id===receipt.clip.id);if(index<0)return;
@@ -56,7 +66,7 @@ export class AudacityClipMute{
   const w=this.w;let c;try{c=this.context();this.assertContext(c);if(!this.clip(clipId))throw new Error('The clip is no longer a saved audio clip in this project.');}catch(error){return Promise.reject(error);}
   const k=this.key(c.projectId,clipId),hadOverlay=this.overlay.has(k),previousOverlay=this.overlay.get(k);
   const record={context:c,clipId,requested:muted,mode,direction:mode,entry,idempotencyKey:crypto.randomUUID(),status:'preparing',attempted:false,raw:null,receipt:null,error:null,request:null};this.records.push(record);
-  const job={clipId,muted,promise:null};this.operation=job;this.overlay.set(k,muted);w.busy=true;w.root?.ownerDocument.body.classList.add('au-cloud-busy');w.render?.();
+  const job={clipId,muted,promise:null};this.operation=job;this.overlay.set(k,muted);w.render?.();
   const rollback=()=>{if(hadOverlay)this.overlay.set(k,previousOverlay);else this.overlay.delete(k);};
   job.promise=(async()=>{try{
    w.engine.onStatus?.((muted?'Muting':'Unmuting')+' clip…');await w.engine.flush?.();this.assertContext(c);if(!this.clip(clipId))throw abort();
@@ -68,7 +78,7 @@ export class AudacityClipMute{
    if(record.attempted&&!record.receipt)retainInProgress(record,error);if(error.result!==undefined&&!record.receipt)record.raw=clone(error.result);record.error=error.message;
    if(!record.attempted||record.receipt||definiteCloudRejection(error)){record.status=record.receipt?'confirmed':'rejected';if(!record.receipt)rollback();}else record.status='uncertain';
    throw Object.assign(error,{clipMuteReceipt:record});
-  }finally{if(this.operation===job)this.operation=null;w.busy=false;w.root?.ownerDocument.body.classList.remove('au-cloud-busy');w.render?.();}})();
+  }finally{if(this.operation===job)this.operation=null;w.render?.();}})();
   return job.promise;
  }
  acknowledge(record,entry){
@@ -95,8 +105,8 @@ export class AudacityClipMute{
   if(this.verification)return this.verification;const id=scope(this.w),record=[...this.records].reverse().find(row=>row.context.projectId===id&&row.status==='uncertain');
   if(!record)return Promise.reject(new Error('No clip mute receipt is waiting for verification.'));
   if(!record.request)return Promise.reject(new Error('The original clip mute request is missing; no new request was sent.'));
-  try{this.idle();this.assertContext(record.context);}catch(error){return Promise.reject(error);}
-  const w=this.w,k=this.key(id,record.clipId);w.busy=true;w.root?.ownerDocument.body.classList.add('au-cloud-busy');
+  try{this.assertContext(record.context);}catch(error){return Promise.reject(error);}
+  const w=this.w,k=this.key(id,record.clipId);
   const pending=(async()=>{try{
    let raw;try{raw=await w.engine.session.call(record.request.name,clone(record.request.arguments));}catch(error){
     this.assertContext(record.context);if(isIdempotencyInProgress(error)){record.idempotencyInProgress=true;throw error;}
@@ -111,7 +121,7 @@ export class AudacityClipMute{
    // A recovered Undo/Redo moves its entry exactly once in both histories.
    if(record.entry&&['undo','redo'].includes(record.mode)){const from=this.stack(record.mode==='undo'?this.past:this.future,id),to=this.stack(record.mode==='undo'?this.future:this.past,id);if(from.at(-1)===record.entry){w.ownedHistoryReconciled?.('clipMute',record);from.pop();to.push(record.entry);}}
    return record;
-  }catch(error){record.error=error.message;throw error;}finally{if(this.verification===pending)this.verification=null;w.busy=false;w.root?.ownerDocument.body.classList.remove('au-cloud-busy');w.render?.();}})();
+  }catch(error){record.error=error.message;throw error;}finally{if(this.verification===pending)this.verification=null;w.render?.();}})();
   this.verification=pending;return pending;
  }
 }

@@ -1,3 +1,4 @@
+import {takeTurn} from './audacity-turns.js';
 import {snapLoopTime,snapLoopPair} from './audacity-loop-snap.js';
 import {TRACK_GUTTER_PX} from './audacity-layout.js';
 /** 409 loop_region_required: looping was switched on while Freestyle holds no loop region. */
@@ -5,14 +6,17 @@ export const isLoopRegionRequired=error=>[error?.code,error?.result?.error?.code
 /** Loop regions are independent of edit selections and use acknowledged cloud bounds. */
 export class AudacityLoopRegion {
  constructor(workspace){
-  this.w=workspace;this.active=null;this.pending=false;this.draft=null;this.syncSelection=false;
+  this.w=workspace;this.active=null;this.wanted=null;this.next=null;this.draft=null;this.syncSelection=false;
   const d=workspace.root.ownerDocument;
   this.move=e=>this.pointerMove(e);this.up=e=>{if(this.active?.id===e.pointerId){if(e.type!=='pointercancel')this.pointerMove(e);this.finish(e.type==='pointercancel');}};
   d.addEventListener('pointermove',this.move,true);d.addEventListener('pointerup',this.up,true);d.addEventListener('pointercancel',this.up,true);
   d.defaultView.addEventListener('blur',()=>this.cancel());
  }
  clock(){return this.w.engine.session.positionAt?.()??this.w.engine.positionAt?.()??{};}
- bounds(){const c=this.clock();return {start:Number(c.loopStartSec),end:Number(c.loopEndSec),enabled:c.loopEnabled===true};}
+ /** Something is still being saved. */
+ get pending(){return !!this.wanted;}
+ /** The loop as it was set last, saved or not. */
+ bounds(){if(this.wanted)return {...this.wanted};const c=this.clock();return {start:Number(c.loopStartSec),end:Number(c.loopEndSec),enabled:c.loopEnabled===true};}
  context(){const e=this.w.engine;return {projectId:e.projectId,trackId:e.session.trackId,version:e.loadVersion};}
  valid(context){const e=this.w.engine,c=this.context();return e.ready&&!e.loading&&Object.keys(c).every(k=>c[k]===context[k]);}
  mount(){
@@ -33,11 +37,17 @@ export class AudacityLoopRegion {
   overlay.setAttribute('aria-label',`Loop from ${r.start.toFixed(3)} to ${r.end.toFixed(3)} seconds${this.draft?' (pending)':r.enabled?' (enabled)':' (disabled)'}`);
  }
  async apply(range,context=this.context()){
-  const w=this.w;if(this.pending||w.busy||w.engine.interacting)throw new Error('Finish the current edit before changing the loop.');
+  const w=this.w;
   if(!this.valid(context))throw Object.assign(new Error('The cloud project changed. Select the loop again.'),{name:'AbortError'});
   if(range.start!==undefined&&(!Number.isFinite(range.start)||!Number.isFinite(range.end)||range.start<0||range.end<range.start))throw new Error('Choose a valid loop range.');
-  this.pending=true;w.busy=true;this.draft=range.start===undefined?null:range;this.render();w.engine.onStatus?.('Saving loop region…');
-  try{
+  this.wanted=range.start===undefined?{...this.bounds(),enabled:range.enabled}:{start:range.start,end:range.end,enabled:range.enabled};this.render();
+  if(this.next){Object.assign(this.next.range,range);return this.next.promise;}
+  const job={range:{...range},promise:null};this.next=job;
+  job.promise=takeTurn(w,'Loop region',()=>{this.next=null;return this.save(job.range,context);},{alone:true}).finally(()=>{if(this.next===job)this.next=null;if(!this.next)this.wanted=null;this.render();w.tick();});
+  return job.promise;
+ }
+ async save(range,context){
+  const w=this.w;w.engine.onStatus?.('Saving loop region…');
    await w.envelopeView?.controller.saveQueue;if(!this.valid(context))throw Object.assign(new Error('The cloud project changed.'),{name:'AbortError'});
    const result=await w.engine.setLoopRegion({enabled:range.enabled,...(range.start===undefined?{}:{startBeat:w.beat(range.start),endBeat:w.beat(range.end)})});
    if(!this.valid(context))throw Object.assign(new Error('The cloud project changed.'),{name:'AbortError'});
@@ -45,7 +55,6 @@ export class AudacityLoopRegion {
    if(result?.loopEnabled!==range.enabled||range.start!==undefined&&(!Number.isFinite(result.loopStartSec)||!Number.isFinite(result.loopEndSec)||Math.abs(result.loopStartSec-range.start)>tolerance||Math.abs(result.loopEndSec-range.end)>tolerance))throw new Error('Freestyle read back a different loop region. The ruler shows its actual bounds; select the loop again.');
    w.engine.onStatus?.('Loop region saved');
    return result;
-  }finally{this.pending=false;w.busy=false;this.draft=null;this.render();w.tick();}
  }
  /** Looping on/off is only the switch: Freestyle keeps the region ({enabled:false} keeps it, {enabled:true} alone
   *  loops it again). With no region the engine answers 409 loop_region_required: the selection (or the first four
@@ -77,7 +86,7 @@ export class AudacityLoopRegion {
  }
  point(e){return snapLoopTime(this.rawPoint(e),this.snapOptions()).seconds;}
  pointerDown(e){
-  const w=this.w;if(e.button!==0||!w.engine.ready||w.engine.loading||this.pending||w.busy||w.engine.interacting||w.engine.recorder?.recording||w.selectionGesture?.active||w.clipGesture||w.envelopeView?.active)return;
+  const w=this.w;if(e.button!==0||!w.engine.ready||w.engine.loading||w.engine.interacting||w.engine.recorder?.recording||w.selectionGesture?.active||w.clipGesture||w.envelopeView?.active)return;
   e.preventDefault();e.stopPropagation();w.scroll.focus({preventScroll:true});
   const r=this.bounds(),at=this.point(e),edge=e.target.closest('[data-loop-edge]')?.dataset.loopEdge;
   const mode=edge??(r.enabled&&e.target.closest('.au-loop-region')?'move':'new');

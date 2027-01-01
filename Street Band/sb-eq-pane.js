@@ -28,6 +28,8 @@ export function mountStreetBandEq({projectId,laneId:track=null,busId=null,instan
  const onCommit=({band,before,after,token})=>{settle();if(token?.token)history.finishExternalStep(token.token,step({band,before,after}));else history?.recordExternalStep?.({kind:'eq_band',label:label(band),scope:historyScope(),...step({band,before,after})});};
  const onFail=({token,error})=>{settle();if(token?.token)history.failExternalStep(token.token,error);};
  eq=make(studioEqSender(fetch),{onBegin,onCommit,onFail});
- const ready=eq.load().then(()=>{if(destroyed)return;note.remove();const host=doc.createElement('div');host.className='sb-eq-host';element.append(host);view=new EqEditorView({controller:eq,onError,document:doc,width:960,height:150,fluid:true});view.mount(host);},error=>{if(destroyed)return;note.textContent=error?.message||'Freestyle could not read this track’s EQ.';note.classList.add('sb-eq-error');log('eq-load-error',{laneId,code:error?.code??null,status:error?.status??null,pane:'smart-controls'});});
+ const show=()=>{if(destroyed||view)return;note.remove();const host=doc.createElement('div');host.className='sb-eq-host';element.append(host);view=new EqEditorView({controller:eq,onError,document:doc,width:960,height:150,fluid:true});view.mount(host);};
+ // The bands are there at once, as last seen here; they are read again behind it.
+ if(eq.bands.length)show();const ready=eq.load().then(show,error=>{if(destroyed)return;if(view){onError(error);return;}note.textContent=error?.message||'Freestyle could not read this track’s EQ.';note.classList.add('sb-eq-error');log('eq-load-error',{laneId,code:error?.code??null,status:error?.status??null,pane:'smart-controls'});});
  return{element,controller:eq,ready,get view(){return view;},refresh(){if(destroyed||eq.drag||inFlight)return Promise.resolve();return eq.load().catch(()=>{});},destroy(){destroyed=true;view?.destroy?.();element.remove();}};
 }

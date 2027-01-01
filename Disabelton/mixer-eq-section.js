@@ -40,7 +40,7 @@ export function mountMixerEqSection({projectId,laneId,trackId=null,laneName='Tra
  root.innerHTML='<svg class="mixer-eq-curve" viewBox="0 0 170 82" aria-hidden="true"><path class="mixer-eq-grid" d="M0 41H170M57 0V82M113 0V82"/><path class="mixer-eq-line" d="M0 41H170"/></svg><div class="mixer-eq-faders"></div><div class="mixer-eq-label">Equalizer</div><div class="mixer-eq-knobs"></div><p class="mixer-eq-status" role="status"></p>';
  const faders=root.querySelector('.mixer-eq-faders'),knobs=root.querySelector('.mixer-eq-knobs'),status=root.querySelector('.mixer-eq-status'),line=root.querySelector('.mixer-eq-line');
  const scope={projectId,laneId,trackId};let inFlight=0,destroyed=false;
- const make=(send,hooks={})=>new LaneEqController({send,...scope,...hooks,log});
+ const make=(send,hooks={})=>new LaneEqController({send,...scope,look:band=>MIXER_EQ_BANDS[band.band]?shown(band,MIXER_EQ_BANDS[band.band]):band,...hooks,log});
  // Undo/Redo: a history-scoped writer. While this section is open and idle, the band it last
  // confirmed (from a write reply or read) is the guard, so the step is ONE write confirmed by
  // its reply (QA round 23: read → write → read took 1128 ms).

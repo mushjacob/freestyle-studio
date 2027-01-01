@@ -1,3 +1,6 @@
+import {askBeforeLeaving} from './leave-guard.js';
+import {writesRepeating} from './repeat-writes.js';
+import {saving} from './audacity-turns.js';
 import {HostRefresh} from './host-refresh.js';
 import {FirstTrackWait,OTHER_PROJECT,engineBusy} from './first-track.js';
 import {freestyleHost} from './freestyle-host-actions.js';
@@ -24,11 +27,13 @@ import {openPluginEditorWindow,editorTargetFromPlugin,abortableStudioCall} from 
 import {openCloudPanel,openProjectPicker,getCloudStatus,setCloudPanelProject} from './cloud-panel.js';
 import {embeddedInFreestyle,openFreestyleMozart,openFreestyleShare,hostCan,importFreestyleYouTube} from './freestyle-host-actions.js';
 import {attachHostLifecycle,hostCapability,hostProjectId,prefetchStudioContract,prepareMediaUrl,studioViewActive} from './freestyle-host-transport.js';
+import {editsSaved} from './audacity-edit-queue.js';
 import {presentationPattern,presentationChannel,presentationChannelId} from './app-presentation.js';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const uid=()=>crypto.randomUUID().slice(0,8), clone=x=>JSON.parse(JSON.stringify(x)), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const colors=['#8fab99','#ae929b','#9aaac1','#b2a783','#98b2b1','#a798bc','#b39a85'];
 const engine=new CloudEngine({realtime:new StudioRealtime()});installHostRecording(engine,{host:freestyleHost(),request:options=>({laneId:options.laneId,startSec:options.startSec}),onHostEnded:()=>toggleRecord().catch(fail)});
+askBeforeLeaving(()=>audacityUi&&saving(audacityUi)||engine.pending||engine.inFlight||writesRepeating());
 window.addEventListener('pagehide',()=>engine.stopRealtime());
 window.addEventListener('pageshow',event=>{if(event.persisted&&engine.ready)engine.startRealtime();});
 let stepPage=0,pianoTarget='',pianoNeedsFocus=true,pianoCursor=0,pianoClipboard=null;const selectedNotes=new Set();let pianoRoll=null;
@@ -45,7 +50,7 @@ function toast(message){$('#toast').textContent=message;$('#toast').classList.ad
 function fail(e){console.error(e);toast(e.message||String(e));}
 function checkpoint(){}
 function changed(render=true){dirty=true;engine.update(project);if(render)renderAll();else renderSummary();}
-function edit(fn,render=true){if(cloudLibrary?.writeBusy){toast('Wait for the cloud library operation to finish.');return false;}if(!engine.ready){if(engine.loading){toast('Connecting the Freestyle engine… Edits unlock when the live session is ready.');return false;}openCloudPanel().catch(fail);return false;}checkpoint();fn();changed(render);return true;}
+function edit(fn,render=true){if(!engine.ready){if(engine.loading){toast('Connecting the Freestyle engine… Edits unlock when the live session is ready.');return false;}openCloudPanel().catch(fail);return false;}checkpoint();fn();changed(render);return true;}
 function undo(){return engine.history('history_undo').catch(fail);}
 function redo(){return engine.history('history_redo').catch(fail);}
 function selectPattern(id){clearPianoSelection();stepPage=0;engine.selectedPattern=id;project.selectedPattern=id;selectedNote=null;const p=pattern();selectedChannel=Object.keys(p.notes||{}).find(k=>p.notes[k].length)||Object.keys(p.cloudSources||{})[0]||selectedChannel;renderAll();}
@@ -120,7 +125,7 @@ function renderLegacyBrowser(){const query=$('#browser-search').value.toLowerCas
 document.addEventListener('modesty-library-visibility',()=>renderBrowser());
 function renderBrowser(){if(document.body.classList.contains('audacity-mode')&&!document.body.classList.contains('au-show-library'))return;const views={all:'sounds',plugins:'plugins',favorites:'packs','pattern-library':'patterns',audio:'audio'},view=views[browserTab];if(!view){if(cloudLibrary){cloudLibrary.destroy();cloudLibrary=null;cloudLibraryView=null;}renderLegacyBrowser();return;}
  if(!engine.ready){if(cloudLibrary)return;$('#browser-tree').innerHTML='<div class="browser-folder">▾　Current project</div>'+(embeddedInFreestyle()?'<div class="browser-item">Connecting to the Freestyle engine…</div>':'<button class="browser-item" id="browser-connect-cloud">☁ Connect Freestyle library</button>');if($('#browser-connect-cloud'))$('#browser-connect-cloud').onclick=()=>openCloudPanel().catch(fail);return;}
- if(!cloudLibrary){$('#browser-tree').replaceChildren();cloudLibrary=new CloudLibraryBrowser({container:$('#browser-tree'),searchInput:$('#browser-search'),getProject:async()=>{if(!engine.ready)throw new Error('Select a Freestyle cloud project first.');if(engine.interacting)throw new Error('Finish the current drag before adding library content.');await engine.flush();return project;},call:async(name,args)=>{if(['register_pattern_sample','materialize_sound_pack_item','apply_marketplace_pattern'].includes(name)){if(engine.interacting)throw new Error('Finish the current drag before adding library content.');await engine.flush();}return engine.session.call(name,args);},prepareMedia:prepareLibraryMedia,onWriteState:busy=>document.body.classList.toggle('cloud-library-writing',busy),onError:fail,onStatus:toast,/* the clip shows with the click: no message over the studio for it */onProgress:text=>{$('#status-message').textContent=text;},waitReady:async()=>{for(const end=Date.now()+20000;(!engine.ready||engine.loading||engine.interacting||audacityUi?.busy)&&Date.now()<end;)await new Promise(done=>setTimeout(done,40));},onSampleMaterialized:payload=>audacityUi?audacityUi.addRegisteredSound(payload):addMaterializedSample(payload),onPatternApply:async({projectId})=>{if(projectId!==engine.projectId)throw new Error('The pattern was applied to the previous cloud project. Return to that project to edit it.');const previous=new Set(project.patterns.map(p=>p.id));await engine.refresh();const added=project.patterns.filter(p=>!previous.has(p.id));if(added.length===1)selectPattern(added[0].id);},onPreview:async item=>{$('#browser-preview').textContent=item.name||'Cloud sound';$('#browser-wave').innerHTML='<text x="0" y="27" fill="currentColor" font-size="9">CLOUD AUDIO PREVIEW</text>';const id=item.audioFileId||item.audio_file_id,existing=id&&project.channels.find(c=>c.audioFileId===id);if(existing){await engine.preview(existing);return true;}return false;}}).mount();}
+ if(!cloudLibrary){$('#browser-tree').replaceChildren();cloudLibrary=new CloudLibraryBrowser({container:$('#browser-tree'),searchInput:$('#browser-search'),getProject:async()=>{if(!engine.ready)throw new Error('Select a Freestyle cloud project first.');await engine.flush();return project;},call:async(name,args)=>{if(['register_pattern_sample','materialize_sound_pack_item','apply_marketplace_pattern'].includes(name)){await engine.flush();}return engine.session.call(name,args);},prepareMedia:prepareLibraryMedia,onError:fail,onStatus:toast,/* the clip shows with the click: no message over the studio for it */onProgress:text=>{$('#status-message').textContent=text;},waitReady:async()=>{for(const end=Date.now()+20000;(!engine.ready||engine.loading||engine.interacting||audacityUi?.busy)&&Date.now()<end;)await new Promise(done=>setTimeout(done,40));},onSampleMaterialized:payload=>audacityUi?audacityUi.addRegisteredSound(payload):addMaterializedSample(payload),onPatternApply:async({projectId})=>{if(projectId!==engine.projectId)throw new Error('The pattern was applied to the previous cloud project. Return to that project to edit it.');const previous=new Set(project.patterns.map(p=>p.id));await engine.refresh();const added=project.patterns.filter(p=>!previous.has(p.id));if(added.length===1)selectPattern(added[0].id);},onPreview:async item=>{$('#browser-preview').textContent=item.name||'Cloud sound';$('#browser-wave').innerHTML='<text x="0" y="27" fill="currentColor" font-size="9">CLOUD AUDIO PREVIEW</text>';const id=item.audioFileId||item.audio_file_id,existing=id&&project.channels.find(c=>c.audioFileId===id);if(existing){await engine.preview(existing);return true;}return false;}}).mount();}
  if(cloudLibraryView!==view){cloudLibraryView=view;cloudLibrary.open(view).catch(fail);}}
 // Authorized Freestyle previews are read with the Studio session into a blob: URL; other URLs play as-is.
 async function prepareLibraryMedia(url){try{return await prepareMediaUrl(url);}catch(error){throw Object.assign(new Error(error.detail||error.message||'Cloud media authorization is unavailable.'),{status:error.status,code:error.code||error.error,retryAfterSec:error.retryAfterSec??error.metadata?.retryAfterSec});}}
@@ -202,6 +207,10 @@ audacityUi=new AudacityWorkspace({getProject:()=>project,engine,edit,menu,dialog
 // Recording: take clip on the record track, grows while recording, settles into Freestyle's saved clip.
 /** The microphone question and the list of inputs, in this view's menu rows. */
 const microphoneRows=(event,items)=>menu(event,items.map(item=>Array.isArray(item)?item:[item.label,'',()=>{},item.disabled===true]));
+engine.beforeLeaving=()=>{
+ const waits=editsSaved(audacityUi);if(!waits)return null;engine.onStatus('Saving the last edits before the other project is opened…');
+ return waits.then(left=>{if(left)fail(new Error(`Freestyle did not answer in time: ${left===1?'the last edit was':`the last ${left} edits were`} not saved in the project you left.`));});
+};
 audacityUi.microphone={label:()=>engine.micChoice?.label||'',open:button=>microphoneMenu(engine.micChoice,{menu:microphoneRows,button})};
 audacityUi.recordingView=new AudacityRecordingView(audacityUi,{onError:fail,microphoneReady:start=>microphoneReady(engine.micChoice,{menu:microphoneRows,button:$('#au-record')||$('#record'),start:()=>start().catch(fail)}),
  createTrack:async()=>{const {laneId}=await createCloudAudioTrack(engine,{name:'Audio '+(audacityUi.tracks.length+1)});return {laneId};},
@@ -232,7 +241,7 @@ function suspendView(){
  // Another Studio view is active: go silent and pause clock/poll/render loops (the peer stays up). Playback stops
  // too, unless the host keeps the transport rolling across views (continuousTransport); a take always ends here.
  hostRefresh.stop();firstTrack.pause();
- if(recording)toggleRecord().catch(fail);
+ if(recording)toggleRecord().catch(fail);audacityUi?.suspend().catch(fail);
  const keepRolling=hostCapability('continuousTransport');
  const halt=engine.ready&&!keepRolling&&(engine.playing||engine.previewing||engine.playAttempt)?engine.pause().catch(()=>{}):Promise.resolve();
  engine.silenceMonitorSink();engine.realtime?.subscribeClock?.(false);if(!keepRolling)syncPlayButton(false);

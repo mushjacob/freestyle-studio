@@ -211,7 +211,10 @@ export class MixerToolsController {
     await Promise.all([state,this.selectedIndex!==null?this.readPlugin(this.selectedIndex):null]);
     return this;
   }
-  async setTarget(kind,id){if(this.busy)throw new Error('Wait for the current cloud mixer edit to finish.');this.target={kind,id};this.selectedIndex=null;this.parameters=[];this.snapshot=null;this.effectPresetNames=null;await this.refreshPlugins();return this;}
+  /** Presses are saved one after the other; none is refused because another is still being saved. */
+  inTurn(task){const next=(this.turns||Promise.resolve()).then(task,task);this.turns=next.catch(()=>{});return next;}
+  setTarget(kind,id){return this.inTurn(()=>this.targetNow(kind,id));}
+  async targetNow(kind,id){this.target={kind,id};this.selectedIndex=null;this.parameters=[];this.snapshot=null;this.effectPresetNames=null;await this.refreshPlugins();return this;}
   async refreshPlugins(){
     if(this.target.kind==='lane'&&this.target.id){
       const result=await this.call('list_plugins',{...this.context(),lane_id:this.target.id});this.plugins=normalizeLoadedPlugins(result.plugins);
@@ -301,8 +304,8 @@ export class MixerToolsController {
     }
     return null;
   }
-  async changed(task,{structural=false}={}){
-    if(this.busy)throw new Error('Wait for the current cloud mixer edit to finish.');
+  changed(task,options){return this.inTurn(()=>this.changeNow(task,options));}
+  async changeNow(task,{structural=false}={}){
     if(this.pendingLive)throw new Error('The saved mixer change still needs live verification before another mixer edit.');
     this.busy=true;
     try{const result=unpackMixerResult(await task());this.lastReceipt=result;if(this.target.kind==='lane'&&structural)this.verifySavedChain(this.target.id,{receipt:result});this.pendingLive=result.engine_applied===false||result.engine_reload_required===true;this.statusMessage=this.pendingLive?'Mixer change saved; live processing is pending verification.'+(result.engine_reload_required?' Engine reload required.':''):'Cloud mixer updated';try{await this.onChanged?.(result);await this.refresh();}catch(error){this.statusMessage+=' State refresh needs verification: '+error.message;this.onError?.(error);}return result;}
@@ -351,34 +354,35 @@ export class MixerToolsController {
     if(!Number.isInteger(toIndex)||!this.plugins.some(item=>item.index===toIndex))return Promise.reject(new Error('Choose an existing chain slot.'));
     return this.changed(async()=>{const current=await this.ensurePlugin(plugin);if(this.target.kind==='lane')return this.invokeAction('move_lane_plugin',{lane_id:this.target.id,plugin_index:current.index,to_index:toIndex,expected_plugin_instance_id:identity(current)});return this.invokeAction('move_bus_plugin',{bus_id:this.target.id,plugin_index:current.index,to_index:toIndex});},{structural:true});
   }
-  remove(plugin){return this.changed(async()=>{const current=await this.ensurePlugin(plugin);if(this.target.kind==='lane'){
+  /** `record:false`: it is part of another step (Undo of an added effect), which finds the way back in `lastRemoval`. */
+  remove(plugin,{record=true}={}){this.lastRemoval=null;return this.changed(async()=>{const current=await this.ensurePlugin(plugin);if(this.target.kind==='lane'){
     // 328: deleteLanePluginInstance removes the live slot and the saved-chain row together ({removed:{live,saved}}).
     // Older backends fall back to the instance-addressed engine action. The saved chain is verified afterwards.
     // The full receipt is needed: removed.restore.addLanePlugin carries the live state and parameters, while the
     // engine's inner response (all that session.action returns) may hold saved state and no parameters.
-    try{const receipt=await this.call('deleteLanePluginInstance',{...this.context(),lane_id:this.target.id,instance_id:identity(current),idempotency_key:crypto.randomUUID()});this.recordRemoval(receipt,current);return receipt;}
+    try{const receipt=await this.call('deleteLanePluginInstance',{...this.context(),lane_id:this.target.id,instance_id:identity(current),idempotency_key:crypto.randomUUID()});this.recordRemoval(receipt,current,record);return receipt;}
     catch(error){if(error.code!=='studio_operation_unsupported')throw error;return this.invokeAction('engine_delete_lane_plugin',{lane_id:this.target.id,instance_id:identity(current),confirm:true},{destructive:true});}}
     // #3: deleteBusPlugin returns `removed` and an `undo` addBusPlugin request (same settings, same slot): one ⌘Z step.
-    if(this.target.id==='master'&&this.busListSupported!==false){const receipt=await this.call('deleteBusPlugin',{...this.context(),bus_id:this.target.id,plugin_index:current.index,idempotency_key:crypto.randomUUID()});this.recordBusRemoval(receipt,current);return receipt;}
+    if(this.target.id==='master'&&this.busListSupported!==false){const receipt=await this.call('deleteBusPlugin',{...this.context(),bus_id:this.target.id,plugin_index:current.index,idempotency_key:crypto.randomUUID()});this.recordBusRemoval(receipt,current,record);return receipt;}
     return this.invokeAction('delete_bus_plugin',{bus_id:this.target.id,plugin_index:current.index},{destructive:true});},{structural:true});}
   /** Undo / Redo entry for a removed master-bus plug-in, from the delete receipt's undo request. */
-  recordBusRemoval(receipt,plugin){
+  recordBusRemoval(receipt,plugin,record=true){
     const body=busRemovalUndoBody(receipt,plugin);if(!body)return null;
     const busId=this.target.id,call=this.call,context=this.context(),refresh=async response=>{try{await this.refreshPlugins();}catch{}this.onChanged?.(response);};
     const entry={projectId:this.projectId,busId,label:`Remove ${plugin?.name||'master effect'}`,undoBody:body,instanceId:String(body.instance_id||identity(plugin)||''),
       async undo(){const response=await call('addBusPlugin',{...context,bus_id:busId,...entry.undoBody,idempotency_key:crypto.randomUUID()});const restored=restoredInstanceId(response);if(restored)entry.instanceId=String(restored);await refresh(response);return response;},
       async redo(){const chain=await call('listBusPlugins',{...context,bus_id:busId}),slot=normalizeLoadedPlugins(chain.plugins).find(item=>String(identity(item))===entry.instanceId);if(!slot)throw new Error('The restored master effect is no longer in the chain.');
         const response=await call('deleteBusPlugin',{...context,bus_id:busId,plugin_index:slot.index,idempotency_key:crypto.randomUUID()});const next=busRemovalUndoBody(response,slot);if(next)entry.undoBody=next;await refresh(response);return response;}};
-    pluginChainHistory.record(entry);return entry;
+    this.lastRemoval=entry;if(record)pluginChainHistory.record(entry);return entry;
   }
   /** 338: the delete receipt carries removed.restore and a ready-made addLanePlugin body; record it as one ⌘Z step. */
-  recordRemoval(receipt,plugin){
+  recordRemoval(receipt,plugin,record=true){
     const body=removalUndoBody(receipt,plugin);if(!body)return null;
     const laneId=this.target.id,call=this.invokeAction.bind(this),fullCall=this.call,context=this.context(),refresh=async response=>{this.adoptChain(response);try{await this.refreshPlugins();}catch{}this.onChanged?.(response);};
     const entry={projectId:this.projectId,laneId,label:`Remove ${plugin?.name||receipt?.removed?.typeId||'plug-in'}`,undoBody:body,instanceId:String(receipt?.removed?.instanceId||receipt?.instance_id||body.instance_id||identity(plugin)||''),
       async undo(){const response=unpackMixerResult(await call('addLanePlugin',{lane_id:laneId,...entry.undoBody},{destructive:true}));const restored=restoredInstanceId(response)||entry.undoBody.instance_id||entry.instanceId;if(restored)entry.instanceId=restored;await refresh(response);return response;},
       async redo(){const response=await fullCall('deleteLanePluginInstance',{...context,lane_id:laneId,instance_id:entry.instanceId,idempotency_key:crypto.randomUUID()});const next=removalUndoBody(response,{instance_id:entry.instanceId});if(next)entry.undoBody=next;await refresh(response);return response;}};
-    pluginChainHistory.record(entry);return entry;
+    this.lastRemoval=entry;if(record)pluginChainHistory.record(entry);return entry;
   }
   /** Saved positions are renumbered 0..n-1 by the engine: adopt the returned chain order when the receipt carries it. */
   adoptChain(response){const rows=response?.plugins??response?.chain?.plugins??response?.lane?.plugins;if(Array.isArray(rows)&&this.target.kind==='lane')this.plugins=normalizeLoadedPlugins(rows);}
@@ -411,7 +415,6 @@ export class MixerToolsController {
   }
   async mixWrite(key,value,{debounce=false}={}){
     if(!this.mix)throw new Error('Live mix sync is not available for this project.');
-    if(this.busy)throw new Error('Wait for the current cloud mixer edit to finish.');
     const conflicts=this.mix.stats.conflicts,result=await this.mix.set(key,value,{debounce});
     this.statusMessage=this.mix.stats.conflicts>conflicts?MIX_CHANGED_NOTICE:'Cloud mixer updated';return result;
   }
@@ -504,7 +507,7 @@ export async function openMixerTools(options){
   if(controller.mix){controller.mix.addEventListener('change',mixChanged);controller.mix.addEventListener('notice',mixNotice);dialog.addEventListener('close',()=>{controller.mix.removeEventListener('change',mixChanged);controller.mix.removeEventListener('notice',mixNotice);},{once:true});}
   controller.onWarning=(message,detail)=>{if(dialog.isConnected)status(message,true);options.onWarning?.(message,detail);};
   let viewGeneration=0;
-  const run=async task=>{dialog.classList.add('mix-working');$('.mix-target').disabled=true;status('Sending to Freestyle…');try{await task();if(dialog.isConnected){render();status(controller.statusMessage||'Cloud mixer updated');}}catch(error){status(`${mixerErrorText(error)}${error.retryAfterSec?` Try again in ${error.retryAfterSec} seconds.`:''}`,true);}finally{dialog.classList.remove('mix-working');$('.mix-target').disabled=false;}};
+  const run=async task=>{try{await task();if(dialog.isConnected){render();status(controller.statusMessage||'Cloud mixer updated');}}catch(error){status(`${mixerErrorText(error)}${error.retryAfterSec?` Try again in ${error.retryAfterSec} seconds.`:''}`,true);}};
   $('.mix-close').onclick=()=>dialog.close();dialog.addEventListener('close',()=>{viewGeneration++;dialog.nativeEq?.destroy();dialog.remove();},{once:true});$('.mix-refresh').onclick=()=>run(()=>controller.refresh());
   $('.mix-target').onchange=event=>{const value=event.target.value,index=value.indexOf(':');run(()=>controller.setTarget(value.slice(0,index),value.slice(index+1)));};
   for(const button of dialog.querySelectorAll('[data-tab]'))button.onclick=()=>{controller.tab=button.dataset.tab;renderContent();};
@@ -551,7 +554,7 @@ export async function openMixerTools(options){
         // Heard while the fader moves (MixSync.sweep → live path), saved once on release (MixSync.commit).
         const gain=panel.querySelector('.mix-bus-gain'),savedGain=()=>Number(controller.mixValue(gainKey,raw.gain??1));gain.onpointerdown=()=>controller.mix.begin(gainKey,savedGain());
         gain.onpointerup=gain.onpointercancel=()=>{if(controller.mix.release(gainKey))return;setTimeout(()=>{if(controller.mix.dragStart.has(gainKey))run(()=>controller.busCommit('gain',gain.value));},0);};
-        gain.oninput=()=>{if(controller.busy)return;if(!controller.mix.dragStart.has(gainKey))controller.mix.begin(gainKey,savedGain());controller.mix.sweep(gainKey,Number(gain.value));};
+        gain.oninput=()=>{if(!controller.mix.dragStart.has(gainKey))controller.mix.begin(gainKey,savedGain());controller.mix.sweep(gainKey,Number(gain.value));};
         gain.onchange=()=>run(()=>controller.busCommit('gain',gain.value));
         for(const field of ['muted','soloed']){const button=panel.querySelector(field==='muted'?'.mix-bus-mute':'.mix-bus-solo');if(button)button.onclick=()=>run(()=>controller.busControl(field,button.getAttribute('aria-pressed')!=='true'));}
       }

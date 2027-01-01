@@ -126,7 +126,7 @@ export class WaveformPyramid{
  /**
   * Live (recording) peaks: the caller owns the growing arrays and replaces them
   * as the take grows. channels: [{min,max,rms}] of `bucketCount` buckets that
-  * evenly cover [0,frameCount). Cleared by clearLive() or by invalidate(). `until:'stored'`: a finished take keeps
+  * evenly cover [0,frameCount). Cleared by clearLive(), or by invalidate() when there is something else to paint. `until:'stored'`: a finished take keeps
   * them until its stored waveform has arrived, which then takes their place in the same paint.
   */
  setLive(clipId,{sampleRate,frameCount,bucketCount,channels},{until=null}={}){
@@ -143,7 +143,9 @@ export class WaveformPyramid{
  invalidate(clipId){
   if(clipId==null){for(const id of [...this.clips.keys()])this.invalidate(id);return;}
   const record=this.clips.get(clipId);if(!record)return;
-  record.epoch++;this.tileCount-=record.tiles.size;record.tiles.clear();record.jobs.clear();record.live=null;
+  record.epoch++;this.tileCount-=record.tiles.size;record.tiles.clear();record.jobs.clear();
+  // A finished take has nothing else to show until its stored waveform is there: that one takes its place.
+  if(record.live?.until!=='stored'||record.overview)record.live=null;
   this.queue=this.queue.filter(job=>job.record!==record);
   if(record.overview)record.overview.stale=true;
   this.request(record,'overview');

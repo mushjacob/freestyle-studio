@@ -1,6 +1,7 @@
 import {isIdempotencyInProgress,definiteCloudRejection,retainInProgress,assertTerminalIdempotency,captureWriteRequest,replayKnownBusyWrite} from './cloud-errors.js';
 /** Persist, hydrate and place real uploaded audio. No local decoding/playback. */
 import {assertCompleteCanonicalData,normalizeCloudProject} from './cloud-session.js';
+import {movingTimeline} from './audacity-edit-queue.js';
 export const MAX_AUDIO_UPLOAD_BYTES=25*1024*1024;
 const identity=value=>typeof value==='string'&&value.length>0;
 const body=value=>{
@@ -29,7 +30,7 @@ async function action(engine,scope,name,args,guard,idempotencyKey=crypto.randomU
 async function importWrite(engine,record,scope,stage,name,args,guard){
  assertScope(engine,scope,guard);record.scope??=structuredClone(scope);const revision=engine.session.rawProject?.timelineRevision;if(['placement','create'].includes(stage)&&typeof revision==='string'&&revision)args={...args,if_match:revision};const request=captureWriteRequest(name,args);record.writeAttempts??=[];
  const attempt={stage,request,status:'sending'};record.writeAttempts.push(attempt);
- try{const raw=await engine.session.call(name,structuredClone(request.arguments));attempt.raw=structuredClone(raw);if(isIdempotencyInProgress(raw))throw Object.assign(new Error('The original import request is still running.'),{status:409,code:'idempotency_in_progress',result:raw});attempt.receipt=body(raw);attempt.status='acknowledged';return attempt.receipt;}
+ try{const send=(tool,values)=>{if(tool===name&&values.idempotency_key!==attempt.request.arguments.idempotency_key)attempt.request=captureWriteRequest(tool,values);return engine.session.call(tool,structuredClone(values));},raw=await(['placement','create'].includes(stage)?movingTimeline({engine},send,name,structuredClone(request.arguments))():send(name,request.arguments));attempt.raw=structuredClone(raw);if(isIdempotencyInProgress(raw))throw Object.assign(new Error('The original import request is still running.'),{status:409,code:'idempotency_in_progress',result:raw});attempt.receipt=body(raw);attempt.status='acknowledged';return attempt.receipt;}
  catch(error){retainInProgress(record,error);retainInProgress(attempt,error);attempt.error=error.message;attempt.status=Number(error.status)===400&&(error.code??error.result?.code??error.result?.error)==='studio_request_invalid'&&(error.stage??error.result?.stage)==='studio_preflight'&&!isIdempotencyInProgress(error)?'rejected':'uncertain';if(attempt.status==='rejected')attempt.providerDispatched=false;throw error;}
 }
 async function recoverImportWrite(engine,record,guard){

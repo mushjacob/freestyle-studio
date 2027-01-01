@@ -1,8 +1,11 @@
 import {batchPostCommitError,RangeEditController,createFreestyleRangeAdapters,exactRangeMilliseconds,rangeEditCheckpoint,rangeEditMixCheckpoint,assertRangeAppliedState} from './audacity-range-edit.js';
 import {assertCompleteCanonicalData,normalizeCloudProject} from './cloud-session.js';
-import {editQueue,warnEngineOrphans,engineNeedsReconcile,requestEngineReconcile,pendingEngineReconcile,withEngineRetry} from './audacity-edit-queue.js';
+import {warnEngineOrphans,engineNeedsReconcile,requestEngineReconcile,pendingEngineReconcile,withEngineRetry} from './audacity-edit-queue.js';
 import {definiteCloudRejection} from './cloud-errors.js';
+import {takeTurn,selectionNow,settleSelection,onScreen} from './audacity-turns.js';
+import {changeRange,joinPicture} from './project-layers.js';
 import {completeCanonicalPlacements} from './audacity-canonical-placements.js';
+import {storedMs} from './finished-clips.js';
 const clone=value=>value==null?value:structuredClone(value);
 const scope=w=>w.getProject()?.cloud?.projectId||w.getProject()?.id;
 const transient=new Set(['selectedPattern','selectedChannel','updatedAt','updated_at','createdAt','created_at','cursorSec','cursor_sec','projectUrl','studioUrl','editUrl','audioUrl','audio_url','downloadUrl']);
@@ -36,13 +39,8 @@ export class AudacityRangeEdits {
  }
  uncertain(projectId=scope(this.w)){return this.stack(this.receipts,projectId).some(controller=>controller.snapshot().record?.status==='uncertain');}
  unverified(projectId=scope(this.w)){return this.stack(this.receipts,projectId).some(controller=>controller.snapshot().record?.status==='applied-unverified');}
- /** Edits started while another owned write is in flight are queued in order
-  * (not refused); a gesture in progress still refuses. */
- async lock(fn,label='Audio range edit'){const w=this.w;if(w.engine.interacting||w.clipGesture||w.selectionGesture?.active||w.envelopeView?.active||w.loopRegion?.active)throw new Error('Finish the current gesture before editing an audio range.');
-  if(w.historyRunning)return this.lockNow(fn);// inside a queued Undo/Redo: already ordered
-  return editQueue(w).enqueue(label,async({queued})=>{if(queued)w.engine.onStatus?.(label+' queued behind the previous edit…');await w.engine.inFlight?.catch(()=>{});for(let i=0;i<600&&(w.busy||w.engine.applying);i++)await new Promise(resolve=>setTimeout(resolve,10));return this.lockNow(fn);});
- }
- async lockNow(fn){const w=this.w;if(w.busy||w.engine.interacting||w.engine.applying||w.clipGesture||w.selectionGesture?.active||w.envelopeView?.active||w.loopRegion?.active)throw new Error('Finish the current cloud operation or gesture before editing an audio range.');const body=w.root?.ownerDocument?.body||globalThis.document?.body;w.busy=true;body?.classList.add('au-cloud-busy');try{return await fn();}finally{w.busy=false;body?.classList.remove('au-cloud-busy');w.lanePan?.sync?.();}}
+ /** Every edit takes its turn (audacity-turns.js); Undo, Redo and Verify run inside the one that called them. */
+ async lock(fn,label='Audio range edit',options={}){return takeTurn(this.w,label,fn,options);}
  async checkpoint(captured,applied,{automation:readAutomation=true}={}){
   this.assertContext(captured);const w=this.w,session=w.engine.session;
   if(!captured.trackId)throw new Error('A complete live project context is required before range history.');
@@ -61,30 +59,39 @@ export class AudacityRangeEdits {
   const editableProject={...p};delete editableProject.timelineRevision;
   return JSON.stringify(stable({project:editableProject,placements:placements.placements.slice().sort((a,b)=>String(a.id).localeCompare(String(b.id))),automation:curves,mix:rangeEditMixCheckpoint(w.getProject())}));
  }
+ /** The edit with the selection it was made with: on screen at once, saved in its turn. */
  async edit(operation,{ripple=false,dryRun=false}={}){
-  if(operation==='split'&&!dryRun&&!this.splittingBoundaries){const w=this.w,selection=clone(w.selection);if(selection.end>selection.start){const single=this.batchSplitOps(selection);if(single)return this.batchSplit(selection,single);this.splittingBoundaries=true;try{w.selection={start:selection.start,end:selection.start};const id=scope(w),first=await this.edit('split',{ripple});if(first?.record?.status!=='applied'){w.selection=selection;return first;}/* only a cleanly committed first cut continues */
-     const firstEntry=this.stack(this.past,id).at(-1);w.selection={start:selection.end,end:selection.end};let second;
-     try{second=await this.edit('split',{ripple});}catch(error){if(definiteCloudRejection(error)&&this.stack(this.past,id).at(-1)===firstEntry){try{await this.lock(()=>this.applyHistory(firstEntry,'undo'));this.stack(this.past,id).pop();w.engine.onStatus?.('Split was rejected at the selection end; the first cut was rolled back.');}catch(rollback){error.rollbackError=rollback.message;}}w.selection=selection;w.paintSelection?.();throw error;}
-     const secondEntry=this.stack(this.past,id).at(-1),grouped=second?.record?.status==='applied'&&secondEntry&&secondEntry!==firstEntry&&firstEntry?.controller.record?.ackCommitted&&secondEntry.controller.record?.ackCommitted;
-     if(grouped){const past=this.stack(this.past,id);past.pop();past.pop();const combined=[secondEntry,firstEntry].map(part=>part.controller.record?.inverseOps);past.push({label:'Split',group:[firstEntry,secondEntry],context:firstEntry.context,selectionBefore:selection,selectionAfter:selection,controller:secondEntry.controller,...(combined.every(ops=>Array.isArray(ops)&&ops.length)?{undoOps:combined.flat().map(op=>clone(op)),redoOps:null}:{})});}else if(secondEntry!==firstEntry)w.recordOwnedHistory?.('range',id);/* inline-verify mode keeps two entries */
-     w.selection=selection;w.paintSelection?.();return second??first;}finally{this.splittingBoundaries=false;}}}
-  const options=this.capture(operation,{ripple}),captured=this.captureContext(),projectId=captured.projectId;
+  const w=this.w,at=selectionNow(w),range=clone(w.selection);let seen=null;try{seen=onScreen(w,()=>this.capture(operation,{ripple}));}catch{}
+  const beats=project=>({from:range.start*project.bpm/60,to:range.end*project.bpm/60}),show=!dryRun&&seen?project=>changeRange(project,{operation,laneIds:seen.laneIds,ripple,...beats(project)}):null;
+  return this.lock(()=>{const options=at(()=>this.capture(operation,{ripple}));return operation==='split'&&!dryRun&&range.end>range.start?this.splitAtBoth(options):this.cut(options,{dryRun});},RANGE_LABEL[operation]??'Audio range edit',{show,step:dryRun?null:'range',select:show&&operation==='delete'&&ripple?{start:range.start,end:range.start}:null});
+ }
+ /** Split over a selection: one batch where the clips allow it, else a cut at each end that is one step of Undo. */
+ async splitAtBoth(options){
+  const w=this.w,id=scope(w),selection={start:options.selection.startSec,end:options.selection.endSec},single=this.batchSplitOps(selection,options.laneIds);if(single)return this.batchSplit(selection,single);
+  const cutAt=sec=>this.cut({...options,selection:{startSec:sec,endSec:sec}},{keep:selection}),first=await cutAt(selection.start);if(first?.record?.status!=='applied')return first;/* only a cleanly committed first cut continues */
+  const firstEntry=this.stack(this.past,id).at(-1);let second;
+  try{second=await cutAt(selection.end);}catch(error){if(definiteCloudRejection(error)&&this.stack(this.past,id).at(-1)===firstEntry){try{await this.applyHistory(firstEntry,'undo');this.stack(this.past,id).pop();w.engine.onStatus?.('Split was rejected at the selection end; the first cut was rolled back.');}catch(rollback){error.rollbackError=rollback.message;}}throw error;}
+  const secondEntry=this.stack(this.past,id).at(-1),grouped=second?.record?.status==='applied'&&secondEntry&&secondEntry!==firstEntry&&firstEntry?.controller.record?.ackCommitted&&secondEntry.controller.record?.ackCommitted;
+  if(grouped){const past=this.stack(this.past,id);past.pop();past.pop();const combined=[secondEntry,firstEntry].map(part=>part.controller.record?.inverseOps);past.push({label:'Split',group:[firstEntry,secondEntry],context:firstEntry.context,selectionBefore:selection,selectionAfter:selection,controller:secondEntry.controller,...(combined.every(ops=>Array.isArray(ops)&&ops.length)?{undoOps:combined.flat().map(op=>clone(op)),redoOps:null}:{})});}/* inline-verify mode keeps two entries */
+  return second??first;
+ }
+ async cut(options,{dryRun=false,keep=null}={}){
+  const {operation,ripple}=options,captured=this.captureContext(),projectId=captured.projectId;
   if(!dryRun&&this.uncertain(projectId))throw new Error('A previous audio range edit has an uncertain receipt. Inspect canonical cloud state before another mutation.');
   if(!dryRun&&this.unverified(projectId))throw new Error('The acknowledged audio range edit needs a verified checkpoint before another range mutation. Reconcile its retained receipt first.');
-  return this.lock(async()=>{
    const w=this.w;this.assertContext(captured);w.engine.onStatus?.(dryRun?'Checking the audio selection…':operation==='split'?'Splitting the selected audio…':operation==='trim-to-selection'?'Trimming the selected audio…':'Deleting the selected audio…');let entry=this.prepared.get(projectId),controller;const requestKey=JSON.stringify(options);if(entry&&(entry.requestKey!==requestKey||JSON.stringify(entry.context)!==JSON.stringify(captured)||entry.controller.snapshot().record.mutationAttempted||JSON.stringify(entry.controller.snapshot().record.request.expectedCheckpoint)!==JSON.stringify(stable(rangeEditCheckpoint(w.getProject())))))entry=null;
    const retrying=withEngineRetry(w,(name,args)=>{this.assertContext(captured);return w.engine.session.call(name,args);}),adapters=createFreestyleRangeAdapters({cloudCall:retrying,getTrackId:()=>captured.trackId});
    if(!entry){controller=new RangeEditController({getProject:()=>w.getProject(),getCheckpoint:project=>stable(rangeEditCheckpoint(project)),...adapters,
     flush:async()=>{await w.envelopeView?.controller.saveQueue;await w.engine.flush();this.assertContext(captured);},
     refresh:async context=>{this.assertContext(captured);await w.engine.refresh();this.assertContext(captured);await w.envelopeView?.reload();entry.checkpoint=await this.checkpoint(captured,context);w.render?.();return {historyCheckpointVerified:true};},
-    isInteracting:()=>!!w.engine.interacting});
-   if(this.ackMode!==false)controller.ackCommit=args=>this.commitFromReceipt(entry,args);controller.prepare(options);entry={controller,context:captured,checkpoint:null,requestKey,selectionBefore:{start:options.selection.startSec,end:options.selection.endSec},selectionAfter:{start:options.selection.startSec,end:options.selection.endSec}};controller.rangeEntry=entry;this.prepared.set(projectId,entry);this.stack(this.receipts,projectId).push(controller);}else controller=entry.controller;this.pending.set(projectId,controller);
+    });
+   if(this.ackMode!==false)controller.ackCommit=args=>this.commitFromReceipt(entry,args);controller.prepare(options);entry={controller,context:captured,checkpoint:null,requestKey,selectionBefore:keep??{start:options.selection.startSec,end:options.selection.endSec},selectionAfter:keep??{start:options.selection.startSec,end:options.selection.endSec}};controller.rangeEntry=entry;this.prepared.set(projectId,entry);this.stack(this.receipts,projectId).push(controller);}else controller=entry.controller;this.pending.set(projectId,controller);
    try{
     const result=await (dryRun?controller.preview():controller.apply());
     if(!dryRun&&result.record.applied==='edit'){
      this.prepared.delete(projectId);const receipt=result.record.receipt;
      if(operation==='delete'&&ripple){const actualStart=receipt.cuts?.find(cut=>cut.boundary==='start'&&Number.isFinite(cut.actual_ms))?.actual_ms;const start=actualStart===undefined?options.selection.startSec:actualStart/1000;entry.selectionAfter={start,end:start};}
-     try{this.assertContext(captured);w.selection=clone(entry.selectionAfter);w.paintSelection?.();}catch{}
+     try{this.assertContext(captured);settleSelection(w,entry.selectionAfter);}catch{}
      // An explicit empty forward and inverse plan changed no clips. Do not
      // replace the prior owned history or discard its redo for this no-op.
      if(!receipt.noOp){this.stack(this.past,projectId).push(entry);this.stack(this.future,projectId).length=0;}
@@ -95,7 +102,6 @@ export class AudacityRangeEdits {
     else if(dryRun)w.engine.onStatus?.('Cloud audio range plan read; no edit applied'+reportStatus(result.record.receipt));
     return result;
    }finally{if(controller.snapshot().record.status!=='uncertain')this.pending.delete(projectId);}
-  });
  }
  /** Apply an acknowledged range receipt to the visible project immediately. */
  /** Exact inverse of an applied clip batch from the pre-edit timings (round-5 batch
@@ -148,9 +154,9 @@ export class AudacityRangeEdits {
    let result;if(entry.undoOps!==undefined||entry.redoOps!==undefined){let done=false;try{done=await this.historyOps(entry,direction);}catch(error){if(!(entry.group&&Number(error?.status)===400&&definiteCloudRejection(error)))throw error;/* validation refusal of the combined batch only: sequential fallback */entry.undoOps=entry.redoOps=undefined;}if(done){stack.pop();this.stack(to,projectId).push(entry);result={record:{receipt:{payload:{}}}};}}
    if(!result&&entry.group){const parts=direction==='undo'?[...entry.group].reverse():entry.group,done=[];try{for(const part of parts){result=await this.applyHistory(part,direction);done.push(part);}}catch(error){/* restore the cuts already reverted, newest first, so the timeline is never left half-split */for(const part of done.reverse()){try{await this.applyHistory(part,direction==='undo'?'redo':'undo');}catch(compensation){error.compensationError=compensation.message;}}throw error;}stack.pop();this.stack(to,projectId).push(entry);}
    else if(!result){result=await this.applyHistory(entry,direction,()=>{stack.pop();this.stack(to,projectId).push(entry);});}
-   try{this.assertContext(entry.context);w.selection=clone(direction==='undo'?entry.selectionBefore:entry.selectionAfter);w.paintSelection?.();}catch{}
+   try{this.assertContext(entry.context);settleSelection(w,direction==='undo'?entry.selectionBefore:entry.selectionAfter);}catch{}
    const label=entry.label??'Edit';w.engine.onStatus?.(result.record.receipt.payload?.engine_reload_required?(direction==='undo'?'Undid ':'Redid ')+label+'; the live engine is reloading its clips.':(direction==='undo'?'Undid ':'Redid ')+label+'.');return true;
-  });
+  },'Undo',{within:true});
  }
  touchesSavedEnvelope(applied){const ids=new Set([...(applied?.receipt?.payload?.ops??applied?.request?.operations??[])].flatMap(op=>[op.id,op.source_id]).filter(Boolean));return (this.w.getProject().audioClips||[]).some(clip=>ids.has(clip.cloudId||clip.id)&&this.w.envelopeView?.waveformState?.(clip)?.envelope?.persisted===true);}
  /** One apply_clip_batch for a whole Undo/Redo of an ops entry (one If-Match, one retained key).
@@ -159,7 +165,7 @@ export class AudacityRangeEdits {
   const ops=direction==='undo'?entry.undoOps:direction==='redo'?entry.redoOps:entry.forwardOps;if(!Array.isArray(ops)||!ops.length)return false;
   const w=this.w,context=entry.context;this.assertContext(context);let pending=entry.pendingWrite;
   if(!pending||pending.direction!==direction)pending=entry.pendingWrite={direction,key:crypto.randomUUID(),ops:clone(ops),ifMatch:w.engine.session?.rawProject?.timelineRevision??null};/* an unknown outcome keeps this exact intent; a retry replays the same key */
-  const adapters=createFreestyleRangeAdapters({cloudCall:withEngineRetry(w,(name,args)=>{this.assertContext(context);return w.engine.session.call(name,{...args,...(name!=='get_project'&&typeof pending.ifMatch==='string'&&pending.ifMatch?{if_match:pending.ifMatch}:{})});}),getTrackId:()=>context.trackId});
+  const adapters=createFreestyleRangeAdapters({cloudCall:withEngineRetry(w,(name,args)=>{this.assertContext(context);return w.engine.session.call(name,{...(name!=='get_project'&&typeof pending.ifMatch==='string'&&pending.ifMatch?{if_match:pending.ifMatch}:{}),...args});}),getTrackId:()=>context.trackId});
   this.cancelVerify();let receipt;
   try{receipt=await adapters.sendBatch({projectId:context.projectId,operations:pending.ops,idempotencyKey:pending.key});}catch(error){if(definiteCloudRejection(error))entry.pendingWrite=null;throw error;}
   entry.pendingWrite=null;const holder={inverseOps:Array.isArray(receipt.inverseOps)&&receipt.inverseOps.length?clone(receipt.inverseOps):null};
@@ -170,23 +176,31 @@ export class AudacityRangeEdits {
  /** Audacity Split over a selection as ONE apply_clip_batch: update each crossed clip to its first piece
   * and insert the rest from the same source. Used only when every crossed clip's gain envelope is known
   * implicit (a batch insert does not split saved envelopes); otherwise the two-cut path is used. */
- batchSplitOps(selection){
-  const w=this.w,raw=w.engine.session?.rawProject;if(!raw||this.ackMode===false)return null;const a=exactRangeMilliseconds(selection.start),b=exactRangeMilliseconds(selection.end),lanes=new Set([...w.selectedTracks].map(index=>w.tracks.find(track=>track.index===index)?.laneId).filter(Boolean));if(!lanes.size)return null;
-  const ops=[];for(const clip of raw.clips){if(!lanes.has(clip.laneId))continue;const start=clip.startMs,end=start+clip.durationSec*1000,cuts=[a,b].filter(cut=>cut>start&&cut<end);if(!cuts.length)continue;
+ batchSplitOps(selection,laneIds){
+  const w=this.w,raw=w.engine.session?.rawProject;if(!raw||this.ackMode===false)return null;const a=exactRangeMilliseconds(selection.start),b=exactRangeMilliseconds(selection.end),lanes=new Set(laneIds);if(!lanes.size)return null;
+  const ops=[];for(const clip of raw.clips){if(!lanes.has(clip.laneId))continue;const start=clip.startMs,end=start+clip.durationSec*1000,cuts=[a,b].map(storedMs).filter(cut=>cut>start&&cut<end);if(!cuts.length)continue;
    const model=(w.getProject().audioClips||[]).find(row=>(row.cloudId||row.id)===clip.id);if(!model||model.offsetKnown!==true||w.envelopeView?.waveformState?.(model)?.status!=='ready'||w.envelopeView.waveformState(model).envelope?.persisted!==false)return null;
    const timing={start_ms:start,duration_sec:clip.durationSec,audio_offset_sec:clip.audioOffsetSec};ops.push({op:'update',id:clip.id,start_ms:start,duration_sec:(cuts[0]-start)/1000,audio_offset_sec:clip.audioOffsetSec,expected:timing});
    cuts.forEach((cut,index)=>{const next=cuts[index+1]??end;ops.push({op:'insert',id:crypto.randomUUID().replace(/-/g,''),source_id:clip.id,start_ms:cut,duration_sec:(next-cut)/1000,audio_offset_sec:clip.audioOffsetSec+(cut-start)/1000});});}
   return ops.length?ops:null;
  }
  async batchSplit(selection,ops){
-  const w=this.w,id=scope(w);return this.lock(async()=>{const entry={label:'Split',opsEntry:true,context:this.captureContext(),selectionBefore:clone(selection),selectionAfter:clone(selection),forwardOps:ops,undoOps:null,redoOps:null};await this.historyOps(entry,'edit');entry.redoOps=clone(ops);this.stack(this.past,id).push(entry);this.stack(this.future,id).length=0;w.selection=clone(selection);w.paintSelection?.();w.engine.onStatus?.('Split.');return {record:{status:'applied',applied:'edit',receipt:{noOp:false}},entry};},'Split');
+  const w=this.w,id=scope(w),entry={label:'Split',opsEntry:true,context:this.captureContext(),selectionBefore:clone(selection),selectionAfter:clone(selection),forwardOps:ops,undoOps:null,redoOps:null};await this.historyOps(entry,'edit');entry.redoOps=clone(ops);this.stack(this.past,id).push(entry);this.stack(this.future,id).length=0;w.engine.onStatus?.('Split.');return {record:{status:'applied',applied:'edit',receipt:{noOp:false}},entry};
+ }
+ /** A second copy of a clip right after it, as one step of Undo. Null when its saved gain curve has to be copied too: a batch does not do that. */
+ async duplicate(clip){
+  const w=this.w,raw=w.engine.session?.rawProject,source=raw?.clips?.find(row=>row.id===(clip.cloudId||clip.id)),wave=w.envelopeView?.waveformState?.(clip);
+  if(!source||this.ackMode===false||clip.offsetKnown!==true||wave?.status!=='ready'||wave.envelope?.persisted!==false)return null;
+  const id=scope(w),range=clone(w.selection),ops=[{op:'insert',id:crypto.randomUUID().replace(/-/g,''),source_id:source.id,start_ms:storedMs(source.startMs+source.durationSec*1000),duration_sec:source.durationSec,audio_offset_sec:source.audioOffsetSec}];
+  const entry={label:'Duplicate',opsEntry:true,context:this.captureContext(),selectionBefore:range,selectionAfter:clone(range),forwardOps:ops,undoOps:null,redoOps:null};
+  await this.historyOps(entry,'edit');entry.redoOps=clone(ops);this.stack(this.past,id).push(entry);this.stack(this.future,id).length=0;w.engine.onStatus?.('Duplicate.');return entry;
  }
  /** Audacity Join for the case Freestyle can express exactly: clips on the selected tracks that touch on the timeline
   * AND continue the same source audio (start B = end A, source offset B = source end A) — i.e. the pieces of a Split —
   * become one clip again in ONE apply_clip_batch (update the first, remove the rest). A join across a gap would need
   * rendered silence, which Freestyle has no operation for. */
- joinOps(selection){
-  const w=this.w,raw=w.engine.session?.rawProject;if(!raw)return null;const from=exactRangeMilliseconds(selection.start),to=exactRangeMilliseconds(Math.max(selection.end,selection.start)),lanes=new Set([...w.selectedTracks].map(index=>w.tracks.find(track=>track.index===index)?.laneId).filter(Boolean));if(!lanes.size)return null;
+ joinOps(selection,laneIds){
+  const w=this.w,raw=w.engine.session?.rawProject;if(!raw)return null;const from=exactRangeMilliseconds(selection.start),to=exactRangeMilliseconds(Math.max(selection.end,selection.start)),lanes=new Set(laneIds);if(!lanes.size)return null;
   const model=id=>(w.getProject().audioClips||[]).find(row=>(row.cloudId||row.id)===id),implicit=id=>{const row=model(id);return !!row&&row.offsetKnown===true&&w.envelopeView?.waveformState?.(row)?.status==='ready'&&w.envelopeView.waveformState(row).envelope?.persisted===false;};
   const sameSource=(a,b)=>{const view=w.waveformView;return !!view?.sourceOf&&view.sourceOf(a.id)===view.sourceOf(b.id);},timing=clip=>({start_ms:clip.startMs,duration_sec:clip.durationSec,audio_offset_sec:clip.audioOffsetSec}),ops=[];
   for(const lane of lanes){
@@ -201,9 +215,12 @@ export class AudacityRangeEdits {
   return ops.length?ops:null;
  }
  async join(){
-  const w=this.w,selection=clone(w.selection),ops=this.joinOps(selection);
-  if(!ops)throw new Error('Join needs clips that touch and continue the same audio (for example the two sides of a Split) on the selected tracks. Joining across a gap needs an engine operation that does not exist yet.');
-  const id=scope(w);return this.lock(async()=>{const entry={label:'Join',opsEntry:true,context:this.captureContext(),selectionBefore:clone(selection),selectionAfter:clone(selection),forwardOps:ops,undoOps:null,redoOps:null};await this.historyOps(entry,'edit');entry.redoOps=clone(ops);this.stack(this.past,id).push(entry);this.stack(this.future,id).length=0;w.selection=clone(selection);w.paintSelection?.();w.engine.onStatus?.('Joined clips.');return {record:{status:'applied',applied:'edit',receipt:{noOp:false}},entry};},'Join');
+  const w=this.w,selection=clone(w.selection),at=selectionNow(w),laneIds=()=>[...w.selectedTracks].map(index=>w.tracks.find(track=>track.index===index)?.laneId).filter(Boolean),seen=onScreen(w,laneIds),beat=(project,sec)=>sec*project.bpm/60;
+  return this.lock(async()=>{
+   const id=scope(w),ops=this.joinOps(selection,at(laneIds));
+   if(!ops)throw new Error('Join needs clips that touch and continue the same audio (for example the two sides of a Split) on the selected tracks. Joining across a gap needs an engine operation that does not exist yet.');
+   const entry={label:'Join',opsEntry:true,context:this.captureContext(),selectionBefore:clone(selection),selectionAfter:clone(selection),forwardOps:ops,undoOps:null,redoOps:null};await this.historyOps(entry,'edit');entry.redoOps=clone(ops);this.stack(this.past,id).push(entry);this.stack(this.future,id).length=0;w.engine.onStatus?.('Joined clips.');return {record:{status:'applied',applied:'edit',receipt:{noOp:false}},entry};
+  },'Join',{step:'range',show:project=>joinPicture(project,{laneIds:seen,from:beat(project,selection.start),to:beat(project,Math.max(selection.start,selection.end))})});
  }
  /** One range history step for one cut (also used for each part of a grouped Split). */
  async applyHistory(entry,direction,moved=()=>{}){
@@ -223,8 +240,8 @@ export class AudacityRangeEdits {
   return this.lock(async()=>{const entry=controller.rangeEntry??this.prepared.get(projectId);if(entry)this.assertContext(entry.context);const result=await controller.reconcile();if(entry&&['applied','undone'].includes(result.record.status)){
    if(entry.historyPending)this.finishReconciledHistory(entry);
    else if(result.record.applied==='edit'&&!result.record.receipt.noOp&&!this.stack(this.past,projectId).includes(entry)){if(result.record.request.operation==='delete'&&result.record.request.ripple){const actual=result.record.receipt.cuts?.find(cut=>cut.boundary==='start'&&Number.isFinite(cut.actual_ms))?.actual_ms,start=actual===undefined?result.record.request.selection.startSec:actual/1000;entry.selectionAfter={start,end:start};}this.stack(this.past,projectId).push(entry);this.stack(this.future,projectId).length=0;this.w.recordOwnedHistory?.('range',projectId);}
-   this.prepared.delete(projectId);this.pending.delete(projectId);this.w.selection=clone(result.record.applied==='undone'?entry.selectionBefore:entry.selectionAfter);this.w.paintSelection?.();
-  }return result;});
+   this.prepared.delete(projectId);this.pending.delete(projectId);settleSelection(this.w,result.record.applied==='undone'?entry.selectionBefore:entry.selectionAfter);
+  }return result;},'Verify',{within:true});
  }
- can(direction){const projectId=scope(this.w),entry=this.stack(direction==='undo'?this.past:this.future,projectId).at(-1);if(!entry?.checkpoint||this.w.busy||this.uncertain(projectId))return false;try{this.assertContext(entry.context);return !!entry.controller.snapshot()[direction==='undo'?'canUndo':'canRedo'];}catch{return false;}}
+ can(direction){const projectId=scope(this.w),entry=this.stack(direction==='undo'?this.past:this.future,projectId).at(-1);if(!entry?.checkpoint||this.uncertain(projectId))return false;try{this.assertContext(entry.context);return !!entry.controller.snapshot()[direction==='undo'?'canUndo':'canRedo'];}catch{return false;}}
 }

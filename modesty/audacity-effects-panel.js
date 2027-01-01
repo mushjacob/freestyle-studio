@@ -8,6 +8,7 @@
  * All processing runs in Freestyle: this is a control surface over the public lane / bus plug-in
  * operations (see MixerToolsController). Nothing is processed in the browser.
  */
+import {takeTurn} from './audacity-turns.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const identity=plugin=>plugin?.instance_id||plugin?.instanceId||plugin?.id||'';
 const POWER='<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 1.5v6M4.3 3.8a5.3 5.3 0 1 0 7.4 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
@@ -27,16 +28,19 @@ export function shownEffects(plugins,changes=[]){
  let rows=[...plugins||[]];
  for(const change of changes){
   if(change.kind==='bypass')rows=rows.map(row=>identity(row)===change.id?{...row,bypassed:change.value}:row);
-  else if(change.kind==='remove')rows=rows.filter(row=>identity(row)!==change.id);
+  else if(change.kind==='remove')rows=rows.filter(row=>identity(row)!==change.id&&!(row.comesBackAs&&row.comesBackAs===change.id));
   else if(change.kind==='order'){const place=row=>{const at=change.order.indexOf(identity(row));return at<0?change.order.length:at;};rows=rows.slice().sort((a,b)=>place(a)-place(b));}
-  else if(change.kind==='add'&&!(change.before&&rows.some(row=>!row.pending&&!change.before.has(identity(row)))))rows.push({name:change.name,pending:true});
+  else if(change.kind==='add'&&!(change.before&&rows.some(row=>!row.pending&&!change.before.has(identity(row)))))rows.push({name:change.name,pending:true,made:change.made,comesBackAs:change.id});
+  // Undo of an added effect, and of a removed one.
+  else if(change.kind==='unmake')rows=rows.filter(row=>!(row.made&&row.made===change.made)&&identity(row)!==change.made.id);
+  else if(change.kind==='back'&&!rows.some(row=>identity(row)===identity(change.row)))rows.splice(Math.min(change.at,rows.length),0,{...change.row});
  }
  return rows;
 }
 
 export class AudacityEffectsPanel{
  constructor(workspace,{createController,openEditor,openParameters,history=null,onError=()=>{},now=()=>performance.now()}={}){
-  Object.assign(this,{w:workspace,createController,openEditor,openParameters,onError,now});
+  Object.assign(this,{w:workspace,createController,openEditor,openParameters,onError,now,history});
   // Undo / Redo of a removed effect (lane or master) changes the chain outside a panel click: show it.
   history?.addEventListener?.('applied',()=>{if(this.open)this.render();});
   this.open=false;this.track=null;this.sections={track:null,master:null};this.status='';this.timings={};this.generation=0;this.left=new Map();
@@ -103,16 +107,22 @@ export class AudacityEffectsPanel{
   this.el.innerHTML=`<header class="au-fx-head"><strong>Realtime effects</strong><button type="button" class="au-fx-close" data-fx="close" aria-label="Close effects panel" title="Close">×</button></header><div class="au-fx-body">${this.sectionHtml(this.sections.track,this.track?.name||'Track effects')}${this.sectionHtml(this.sections.master,'Master effects')}</div><footer class="au-fx-status" role="status">${esc(this.status)}</footer>`;
  }
  setStatus(text){this.status=text;const footer=this.el?.querySelector('.au-fx-status');if(footer)footer.textContent=text;}
- /** Shows `change` at once and sends it behind the changes of this chain that are still on their way. Nothing is locked or
-  * refused meanwhile. A change Freestyle refuses disappears from the list again and says why. */
- change(section,change,task){
+ /** Lays `change` over the list; the function it returns takes it away. */
+ lay(section,change){
   (section.changes||=[]).push(change);this.status='';this.render();
-  const sent=(section.queue||Promise.resolve()).then(async()=>{
-   const started=this.now(),{controller}=section;change.sent=true;change.before=new Set((controller.plugins||[]).map(identity));
-   try{const result=await task(controller);this.timings.lastMs=Math.round(this.now()-started);if(controller.statusMessage&&/pending|needs/.test(controller.statusMessage))this.status=controller.statusMessage;return result;}
-   catch(error){this.status=this.errorText(section,error);this.onError(error);try{await controller.refreshPlugins?.();}catch{}return null;}
-   finally{section.changes=section.changes.filter(item=>item!==change);this.render();}
-  });
+  return()=>{section.changes=section.changes.filter(item=>item!==change);this.render();};
+ }
+ /** Shows `change` at once and sends it in its turn, behind the edits before it. Nothing is locked or refused meanwhile. A change
+  * Freestyle refuses disappears from the list again and says why. It is a step of Undo: `back()` is the change that shows Undo, `forth()`
+  * the one that shows Redo; `task` resolves to the calls for both ({undo,redo}), or to nothing when there is no step. */
+ change(section,change,task,{label,back,forth=()=>change}){
+  const drop=this.lay(section,change),{controller}=section;
+  const sent=takeTurn(this.w,label,async()=>{
+   const started=this.now();change.sent=true;change.before=new Set((controller.plugins||[]).map(identity));
+   const calls=await task(controller);this.timings.lastMs=Math.round(this.now()-started);if(controller.statusMessage&&/pending|needs/.test(controller.statusMessage))this.status=controller.statusMessage;
+   if(calls?.undo)this.history?.record?.({projectId:section.projectId??this.projectId(),label,...calls});return calls??null;
+  },{step:'plugins',alone:true,settled:false,chain:{undo:()=>this.lay(section,back()),redo:()=>this.lay(section,forth())}})
+   .catch(async error=>{this.status=this.errorText(section,error);this.onError(error);try{await controller.refreshPlugins?.();}catch{}return null;}).finally(drop);
   section.queue=sent;return sent;
  }
  /** The slot of an effect when its change is sent: an earlier change may have moved it. */
@@ -120,9 +130,12 @@ export class AudacityEffectsPanel{
  bypass(section,plugin,value){
   const id=identity(plugin),waiting=(section.changes||[]).filter(change=>change.id===id&&change.kind==='bypass').at(-1);
   if(waiting&&!waiting.sent){waiting.value=value;this.render();return section.queue;}
-  const change={kind:'bypass',id,value};
-  return this.change(section,change,async controller=>{const now=this.current(section,id,plugin.name);if(!!now.bypassed!==change.value)return controller.bypass(now);});
+  const change={kind:'bypass',id,value},set=async value=>{const now=this.current(section,id,plugin.name);if(!!now.bypassed===value)return false;await section.controller.bypass(now);return true;};
+  return this.change(section,change,async()=>{const value=change.value;return await set(value)?{undo:()=>this.fresh(section,()=>set(!value)),redo:()=>this.fresh(section,()=>set(value))}:null;},
+   {label:plugin.name+' on/off',back:()=>({kind:'bypass',id,value:!change.value}),forth:()=>({kind:'bypass',id,value:change.value})});
  }
+ /** Undo and Redo start from the chain as it is now. */
+ async fresh(section,task){await section.controller.refreshPlugins?.();return task();}
  errorText(section,error){
   const code=error?.code||error?.result?.error?.code;
   if(section.kind==='master'&&(code==='master_effects_not_supported'||Number(error?.status)===404||code==='not_found'||/Bus not found/i.test(error?.message||'')))return 'This project’s Freestyle engine does not run master effects yet.';
@@ -171,10 +184,23 @@ export class AudacityEffectsPanel{
  move(sectionKey,from,to){
   const section=this.sections[sectionKey];if(!section)return null;const plugins=shownEffects(section.controller.plugins,section.changes).filter(plugin=>!plugin.pending),at=plugins.findIndex(item=>item.index===from),target=moveIndex(plugins.length,at,plugins.findIndex(item=>item.index===to));
   if(target===null)return null;const plugin=plugins[at],order=plugins.map(identity);order.splice(target,0,order.splice(at,1)[0]);
-  return this.change(section,{kind:'order',order},controller=>{const now=this.current(section,identity(plugin),plugin.name),slot=(controller.plugins||[]).map(item=>item.index).sort((a,b)=>a-b)[target];if(slot!==undefined&&slot!==now.index)return controller.move(now,slot);});
+  const id=identity(plugin),was=plugins.map(identity),put=async position=>{const {controller}=section,now=this.current(section,id,plugin.name),slot=(controller.plugins||[]).map(item=>item.index).sort((a,b)=>a-b)[position];if(slot===undefined||slot===now.index)return false;await controller.move(now,slot);return true;};
+  return this.change(section,{kind:'order',order},async()=>await put(target)?{undo:()=>this.fresh(section,()=>put(at)),redo:()=>this.fresh(section,()=>put(target))}:null,{label:'Move '+plugin.name,back:()=>({kind:'order',order:was}),forth:()=>({kind:'order',order})});
  }
- add(section,item){return this.change(section,{kind:'add',name:item.name},controller=>controller.loadPlugin(item.id));}
- remove(section,plugin){return this.change(section,{kind:'remove',id:identity(plugin)},controller=>controller.remove(this.current(section,identity(plugin),plugin.name)));}
+ add(section,item){
+  const {controller}=section,made={id:null},change={kind:'add',name:item.name,made};let removal=null;
+  const load=async before=>{await controller.loadPlugin(item.id);made.id=(controller.plugins||[]).map(identity).find(id=>id&&!before.has(id))??null;};
+  return this.change(section,change,async()=>{await load(change.before);return made.id?{
+   undo:()=>this.fresh(section,async()=>{await controller.remove(this.current(section,made.id,item.name),{record:false});removal=controller.lastRemoval;}),
+   // With the settings it had, when Freestyle handed them out.
+   redo:()=>this.fresh(section,async()=>{if(!removal)return load(new Set((controller.plugins||[]).map(identity)));await removal.undo();made.id=removal.instanceId||made.id;})}:null;
+  },{label:'Add '+item.name,back:()=>({kind:'unmake',made}),forth:()=>({kind:'add',name:item.name,made:{},id:made.id,before:new Set((controller.plugins||[]).map(identity))})});
+ }
+ remove(section,plugin){
+  const id=identity(plugin),at=shownEffects(section.controller.plugins,section.changes).findIndex(item=>identity(item)===id),{pending,...row}=plugin;
+  // The step comes from the controller: Freestyle's answer says how to bring the effect back.
+  return this.change(section,{kind:'remove',id},async controller=>{await controller.remove(this.current(section,id,plugin.name));return null;},{label:'Remove '+plugin.name,back:()=>({kind:'back',row,at:Math.max(0,at)}),forth:()=>({kind:'remove',id})});
+ }
  closeMenu(){this.menuEl?.remove();this.menuEl=null;if(this.menuDismiss){document.removeEventListener('pointerdown',this.menuDismiss,true);document.removeEventListener('keydown',this.menuKey,true);this.menuDismiss=null;}}
  popup(anchor,html,onPick){
   this.closeMenu();const menu=document.createElement('div');menu.className='au-fx-menu';menu.setAttribute('role','menu');menu.innerHTML=html;document.body.append(menu);this.menuEl=menu;

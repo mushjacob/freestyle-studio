@@ -150,8 +150,12 @@ export class CloudLibraryBrowser{
    record.status='completed';record.error=null;this.onProgress(`${materialized.source.name} added.`);return payload;
   }finally{this.writeBusy=false;try{this.onWriteState(false);}finally{this.render();}}
  }
- async applyPattern(asset,{mode='pattern_and_sounds',targetPatternId,channelIds}={}){
-  if(this.writeBusy)return null;if(!asset?.id)throw new Error('Choose a pattern returned by Freestyle.');if(!['pattern','sounds','pattern_and_sounds'].includes(mode))throw new Error('Choose a supported pattern import mode.');if(targetPatternId==='empty'||typeof targetPatternId==='string'&&targetPatternId.startsWith('local-'))throw new Error('Save and select a persisted cloud pattern before targeting it.');
+ async applyPattern(asset,options={}){
+  const run=async()=>{for(const end=Date.now()+30000;this.writeBusy&&Date.now()<end;)await new Promise(done=>setTimeout(done,40));return this.applyPatternNow(asset,options);};
+  const added=(this.soundAdds||Promise.resolve()).then(run,run);this.soundAdds=added.catch(()=>{});return added;
+ }
+ async applyPatternNow(asset,{mode='pattern_and_sounds',targetPatternId,channelIds}={}){
+  if(!asset?.id)throw new Error('Choose a pattern returned by Freestyle.');if(!['pattern','sounds','pattern_and_sounds'].includes(mode))throw new Error('Choose a supported pattern import mode.');if(targetPatternId==='empty'||typeof targetPatternId==='string'&&targetPatternId.startsWith('local-'))throw new Error('Save and select a persisted cloud pattern before targeting it.');
   this.writeBusy=true;this.error=null;
   try{this.onWriteState(true);this.render();const {projectId}=await this.projectContext();this.onStatus(`Applying ${asset.name||'pattern'} in Freestyle…`);const args={project_id:projectId,asset_id:asset.id,mode};if(targetPatternId&&targetPatternId!=='empty')args.target_pattern_id=targetPatternId;if(channelIds?.length)args.channel_ids=channelIds.slice(0,64);
    const result=await this.request('apply_marketplace_pattern',args),payload={projectId,asset,mode,targetPatternId,result};await this.onPatternApply?.(payload);this.onStatus('Pattern applied in the cloud project.');return payload;
@@ -201,7 +205,7 @@ export class CloudLibraryBrowser{
  render(){
   if(!this.mounted||!this.container)return;
   const shell=node('div',null,'library-shell');
-  const tabs=node('div',null,'library-tabs');for(const [view,label]of [['sounds','Sounds'],['packs','Packs'],['patterns','MIDI'],['audio','Files']]){const b=button(label,`Browse cloud ${view}`,()=>this.execute(()=>this.open(view)),this.view===view||this.view==='pack'&&view==='packs'?'active':'');b.disabled=this.writeBusy;tabs.append(b);}shell.append(tabs);
+  const tabs=node('div',null,'library-tabs');for(const [view,label]of [['sounds','Sounds'],['packs','Packs'],['patterns','MIDI'],['audio','Files']]){const b=button(label,`Browse cloud ${view}`,()=>this.execute(()=>this.open(view)),this.view===view||this.view==='pack'&&view==='packs'?'active':'');tabs.append(b);}shell.append(tabs);
   const filters=node('details',null,'library-filter-panel'),summary=node('summary','Search filters');filters.append(summary);const row=node('div',null,'library-filters');for(const [key,label]of [['category','Category'],['tag','Tag']]){const input=node('input');input.placeholder=label;input.setAttribute('aria-label',`Library ${label.toLowerCase()}`);input.maxLength=64;input.value=this[key];input.onchange=()=>this.execute(()=>this.setFilters({[key]:input.value}));row.append(input);}filters.append(row);shell.append(filters);
   const heading=node('div',null,'library-heading');if(this.view==='pack')heading.append(button('‹','Back to sound packs',()=>this.execute(()=>this.open('packs'))));heading.append(node('strong',this.pack?.name||({sounds:'All sounds',packs:'Sound packs',patterns:'Pattern library',audio:'Audio library',kits:'Beat kits',plugins:'Plugins',effects:'Effects'}[this.view]||'Library')));heading.append(button('↻','Refresh cloud library',()=>this.execute(()=>this.refresh())));shell.append(heading);
   const count=node('div',this.busy?'Reading Freestyle…':`${this.rows.length}${this.total!=null?` / ${this.total}`:''} ${ASSET_TYPES[this.view]?'assets':'sounds'}`,'library-count');count.setAttribute('role','status');shell.append(count);
@@ -227,7 +231,7 @@ export class CloudLibraryBrowser{
   row.append(button(isPattern?'♬':'▸',asset.name||'Cloud asset',()=>this.execute(()=>isPack?this.openPack(asset):this.inspectAsset(asset)),'library-folder-icon'));
   row.append(button(asset.name||'Unnamed asset',isPack?'Open this sound pack':'Inspect this asset',()=>this.execute(()=>isPack?this.openPack(asset):this.inspectAsset(asset)),'library-asset-name'));
   const count=asset.soundPack?.itemCount??asset.capabilities?.soundCount;if(count!=null)row.append(node('small',String(count)));
-  if(isPattern){const add=button('+','Create a cloud pattern with its sounds',()=>this.execute(()=>this.applyPattern(asset)),'library-add');add.disabled=this.writeBusy||asset.capabilities?.importPattern===false;row.append(add);}else row.append(button('i','Read asset details',()=>this.execute(()=>this.inspectAsset(asset)),'library-info'));
+  if(isPattern){const add=button('+','Create a cloud pattern with its sounds',()=>this.execute(()=>this.applyPattern(asset)),'library-add');add.disabled=asset.capabilities?.importPattern===false;row.append(add);}else row.append(button('i','Read asset details',()=>this.execute(()=>this.inspectAsset(asset)),'library-info'));
   return row;
  }
  assetDetail(asset){
@@ -235,7 +239,7 @@ export class CloudLibraryBrowser{
   if(asset.assetType==='pattern'){
    const mode=node('select');mode.setAttribute('aria-label','Pattern import mode');for(const [value,label]of [['pattern_and_sounds','Pattern + sounds'],['pattern','Pattern events only'],['sounds','Sounds only']]){const option=node('option',label);option.value=value;mode.append(option);}details.append(mode);
    const target=node('label',null,'library-current-target'),check=node('input');check.type='checkbox';target.append(check,document.createTextNode(' Use selected pattern'));details.append(target);
-   const apply=button('Apply in Freestyle','Apply this asset with the selected mode',()=>this.execute(async()=>{const {project}=await this.projectContext();let id;if(check.checked){id=project.selectedPattern;if(!id||id==='empty')throw new Error('Select a persisted cloud pattern first.');}return this.applyPattern(asset,{mode:mode.value,targetPatternId:id});}),'library-apply');apply.disabled=this.writeBusy||asset.capabilities?.importPattern===false;details.append(apply);
+   const apply=button('Apply in Freestyle','Apply this asset with the selected mode',()=>this.execute(async()=>{const {project}=await this.projectContext();let id;if(check.checked){id=project.selectedPattern;if(!id||id==='empty')throw new Error('Select a persisted cloud pattern first.');}return this.applyPattern(asset,{mode:mode.value,targetPatternId:id});}),'library-apply');apply.disabled=asset.capabilities?.importPattern===false;details.append(apply);
   }
   const url=libraryMediaUrl(asset.url);if(url){const link=node('a','Open in Freestyle ↗');link.href=url;link.target='_blank';link.rel='noopener noreferrer';details.append(link);}return details;
  }

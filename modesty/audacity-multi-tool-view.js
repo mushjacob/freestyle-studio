@@ -62,7 +62,7 @@ export class AudacityMultiToolView{
  }
  editBlock(hit,event,lane,track){
   if(!['move','envelope','sample','sample-unavailable'].includes(hit.action))return '';
-  if(this.w.busy||this.w.engine.applying||this.w.engine.playing||this.w.paused||this.w.engine.recorder?.recording||this.w.engine.playAttempt)return 'Stop cloud audio and finish pending edits before using this edit handle.';
+  if(this.w.engine.playing||this.w.paused||this.w.engine.recorder?.recording||this.w.engine.playAttempt)return 'Stop cloud audio before using this edit handle.';
   if(hit.action==='sample-unavailable')return 'Drawing individual audio samples needs a cloud engine sample-write API. The displayed sample is read-only.';
   if(hit.action==='move'){const motion=this.movement(hit.clip,event,lane,track);if(!motion.allowed)return motion.reason;}
   if(hit.action==='envelope'&&typeof this.beginEnvelope!=='function')return 'The gain-envelope gesture controller is unavailable.';

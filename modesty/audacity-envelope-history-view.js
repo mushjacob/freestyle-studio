@@ -1,3 +1,4 @@
+import {takeTurn} from './audacity-turns.js';
 import {retainInProgress,isIdempotencyInProgress,replayKnownBusyWrite} from './cloud-errors.js';
 import {EnvelopeHistoryController,envelopeHistoryMatches} from './audacity-envelope-history.js';
 import {canonicalEnvelopeClipId} from './audacity-envelope.js';
@@ -27,12 +28,17 @@ export class AudacityEnvelopeHistory{
  clearFuture(id=scope(this.w)){this.controller.clearFuture(id);}
  register(receipt){const {entry,added}=this.controller.register(receipt);if(added)this.w.registerEnvelopeHistory?.(entry);return entry;}
  assertSettled(){if(this.uncertain()||this.unverified())throw new Error('Verify the previous envelope save or history receipt before another gain edit.');}
- async lock(fn){const w=this.w,e=w.engine;if(w.busy||e.interacting||e.applying||e.playing||w.paused||e.recorder?.recording||w.clipGesture||w.selectionGesture?.active||this.view.active||w.loopRegion?.active||w.trackLayout?.active||w.amplitudeView?.active||w.multiToolView?.active||w.groupMoves?.active||w.panGesture||w.viewport?.pinDrag)throw new Error('Stop audio and finish the current edit before restoring a gain envelope.');w.busy=true;w.root?.ownerDocument?.body.classList.add('au-cloud-busy');try{await this.view.controller.saveQueue;return await fn();}finally{w.busy=false;w.root?.ownerDocument?.body.classList.remove('au-cloud-busy');}}
+ /** Undo, Redo and Verify run inside the turn that called them. */
+ async lock(fn){return takeTurn(this.w,'Gain envelope',async()=>{await this.view.controller.saveQueue;return fn();},{within:true});}
  async refresh(clipId,record){
   try{const clip=this.clip(clipId);if(clip){await this.view.controller.load(clip,{force:true});this.view.paint(clip);}this.w.engine.onStatus?.('Envelope history saved and verified.');}
   catch(error){if(record)record.refreshError=error.message;this.w.onError(new Error('Envelope history was verified, but refreshing its visible gain envelope failed: '+error.message));}
  }
- async history(direction){return this.lock(async()=>{this.assertSettled();const record=await this.controller.history(direction);if(!record)return false;await this.refresh(record.entry.clipId,record);return true;});}
+ async history(direction){return this.lock(async()=>{
+  this.assertSettled();const entry=(direction==='undo'?this.past:this.future).get(scope(this.w))?.at(-1),clip=entry&&this.clip(entry.clipId);let back=()=>{};
+  try{if(clip)back=this.view.controller.show(clip,this.controller.desired(entry,direction)?.points);}catch{}
+  try{const record=await this.controller.history(direction);if(!record){back();return false;}await this.refresh(record.entry.clipId,record);return true;}catch(error){back();throw error;}
+ });}
  async reconcile(){return this.lock(async()=>{
   const id=scope(this.w);
   if(this.controller.pending.has(id)){const result=await this.controller.reconcile({beforeFinish:record=>this.w.envelopeHistoryReconciled?.(record)});if(result.applied)await this.refresh(result.record.entry.clipId,result.record);return result;}

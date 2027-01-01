@@ -1,4 +1,4 @@
-import {engineNotLoaded} from './cloud-waveform-recovery.js';
+import {PLACEMENT_DIFFERS,sameLength,waveformLater} from './cloud-waveform-recovery.js';
 import {WaveformTiles,createClipWaveformTransport,planWaveformWindow,WAVEFORM_READ_BUCKET_LIMIT,isTransientWaveformReadError,waveformTileCovers} from './cloud-waveform.js';
 import {sourceWaveformSvg} from './audacity-timeline.js';
 import {PeakPyramid} from './waveform-pyramid.js';
@@ -19,7 +19,7 @@ export class AudacityWaveformView{
  }
  context(){const w=this.w,p=w.getProject();return {projectId:p.cloud?.projectId||p.id,trackId:w.engine.session?.trackId,loadVersion:w.engine.loadVersion??0,contextVersion:w.engine.session?.contextVersion??0};}
  independent(){return this.w.waveformIndependentOfNative===true;}
- canReadClip(clip){return clip.engineLoaded!==false||this.independent();}
+ canReadClip(clip){return !clip.pending&&(clip.engineLoaded!==false||this.independent());}
  /** Independent (source-frame) reads: the record is the SOURCE PCM, keyed by
   * root source clip id; placement comes from the canonical clip at render
   * time, so move/trim/split/paste and their Undo never invalidate it. */
@@ -56,9 +56,9 @@ export class AudacityWaveformView{
   const trackId=record.id==='backing'?this.context().trackId:record.id;record.metaPromise=this.tiles.request({clipId:record.id,...(trackId?{trackId}:{}),buckets:this.overviewBuckets()}).then(sourceTile=>{
    if(!this.current(record,clip,generation))throw abortError();const tile=this.placement(clip,sourceTile);
    const start=this.w.seconds(clip.start),duration=this.w.seconds(clip.length),tolerance=1/tile.sampleRate+1e-9;
-   if(Math.abs(tile.startMs/1000-start)>1e-6||Math.abs(sourceTile.clipFrameCount/tile.sampleRate-duration)>tolerance&&!this.sourceTail(sourceTile,duration)||clip.offsetKnown===true&&Math.abs(this.w.seconds(clip.offset)-sourceTile.clipOffsetFrames/tile.sampleRate)>tolerance||this.independent()&&typeof clip.volume==='number'&&Number.isFinite(clip.volume)&&Math.abs(clip.volume-sourceTile.gain)>1e-7)throw new Error('The cloud waveform placement differs from the current clip. Refresh the project before loading it.');
+   if(Math.abs(tile.startMs/1000-start)>1e-6||Math.abs(sourceTile.clipFrameCount/tile.sampleRate-duration)>tolerance&&!(this.independent()&&sameLength(sourceTile.clipFrameCount/tile.sampleRate,duration))&&!this.sourceTail(sourceTile,duration)||clip.offsetKnown===true&&Math.abs(this.w.seconds(clip.offset)-sourceTile.clipOffsetFrames/tile.sampleRate)>tolerance||this.independent()&&typeof clip.volume==='number'&&Number.isFinite(clip.volume)&&Math.abs(clip.volume-sourceTile.gain)>1e-7)throw Object.assign(new Error('The cloud waveform placement differs from the current clip. Refresh the project before loading it.'),{code:PLACEMENT_DIFFERS});
    if(this.independent()){record.source=sourceTile;this.adoptSource(record,sourceTile);}record.metadata=tile;record.resolveReady?.(tile);this.onMetadata(clip,tile);this.paint(clip);return tile;
-  }).catch(error=>{if(this.current(record,clip,generation)&&error.name!=='AbortError'){record.error=error;record.rejectReady?.(error);if(engineNotLoaded(error))this.w.waveformRecovery?.wait(clip);}throw error;});return record.metaPromise;
+  }).catch(error=>{if(this.current(record,clip,generation)&&error.name!=='AbortError'){record.error=error;record.rejectReady?.(error);if(waveformLater(error))this.w.waveformRecovery?.wait(clip);}throw error;});return record.metaPromise;
  }
  coveringTile(want,records){for(const candidate of records){if(!candidate)continue;for(const state of candidate.windows.values()){const tile=state.status==='ready'?state.source:null;if(tile&&waveformTileCovers(tile,{...want,clipId:tile.clipId}))return tile;}}return null;}
  descriptorKey(options){return JSON.stringify([options.startSec,options.endSec,Math.ceil(options.width)]);}
@@ -73,7 +73,7 @@ export class AudacityWaveformView{
    const readId=this.independent()&&root!==record.id&&(this.w.getProject().audioClips||[]).some(row=>clipIdentity(row)===root)?root:record.id,trackId=readId==='backing'?this.context().trackId:readId,sourceTile=this.independent()?await this.pyramidWindow(record,metadata,plan,readId,()=>this.current(record,clip,generation)&&record.desiredKey===key):await this.tiles.request({clipId:readId,revision:metadata.revision,...(trackId?{trackId}:{}),startFrame:plan.startFrame,endFrame:plan.endFrame,buckets:plan.buckets});
    if(!this.current(record,clip,generation)||record.desiredKey!==key)throw abortError();const tile=this.placement(clip,sourceTile);if(tile.sampleRate!==metadata.sampleRate||tile.frameCount!==metadata.frameCount||String(tile.revision)!==String(metadata.revision)||!this.independent()&&(tile.clipOffsetFrames!==metadata.clipOffsetFrames||tile.clipFrameCount!==metadata.clipFrameCount||tile.startMs!==metadata.startMs||tile.gain!==metadata.gain))throw new Error('The cloud waveform source or placement changed during its range read. Reload it.');
    state.status='ready';state.tile=tile;state.source=this.independent()?sourceTile:null;record.fallback=null;this.paint(clip);return state;
-  }).catch(error=>{if(this.current(record,clip,generation)&&record.desiredKey===key&&error.name!=='AbortError'){state.status='error';state.error=error;if(engineNotLoaded(error))this.w.waveformRecovery?.wait(clip);this.paint(clip);}else state.status='stale';return state;}).finally(()=>{while(record.windows.size>6){const old=[...record.windows].find(([oldKey,value])=>oldKey!==record.desiredKey&&value.status!=='loading');if(!old)break;record.windows.delete(old[0]);}});return state.promise;
+  }).catch(error=>{if(this.current(record,clip,generation)&&record.desiredKey===key&&error.name!=='AbortError'){state.status='error';state.error=error;if(waveformLater(error))this.w.waveformRecovery?.wait(clip);this.paint(clip);}else state.status='stale';return state;}).finally(()=>{while(record.windows.size>6){const old=[...record.windows].find(([oldKey,value])=>oldKey!==record.desiredKey&&value.status!=='loading');if(!old)break;record.windows.delete(old[0]);}});return state.promise;
  }
  coveringReadyWindow(record,clip,options){
   let best=null,bestDensity=-1;
@@ -89,7 +89,7 @@ export class AudacityWaveformView{
   return best;
  }
  html(clip,options){
-  if(!this.available()||clip.patternId||!clipIdentity(clip))return null;if(!this.canReadClip(clip))return this.unavailableHtml(clip,'Loading audio in cloud engine…');let record=this.scope()===this.scopeKey?this.records.get(clipIdentity(clip)):null;const current=record?.version===this.version(clip);let state=current?record.windows.get(this.descriptorKey(options)):null;
+  if(!this.available()||clip.patternId||!clipIdentity(clip))return null;if(!clip.pending&&!this.canReadClip(clip))return this.unavailableHtml(clip,'Loading audio in cloud engine…');let record=this.scope()===this.scopeKey?this.records.get(clipIdentity(clip)):null;const current=record?.version===this.version(clip);let state=current?record.windows.get(this.descriptorKey(options)):null;
   // A refreshed source keeps its previous (or drawn) body until the new one is ready: never blank.
   if(current&&record.fallback&&state?.status!=='ready'){const fallback=record.fallback,previous=fallback.windows.get(this.descriptorKey(options))??[...fallback.windows.values()].find(row=>row.status==='ready');if(previous?.status==='ready'){record=fallback;state=previous;}else if(fallback.metadata){record=fallback;state=null;}}
   // Zooming / scrolling: while the new window loads, keep drawing the sharpest
@@ -115,7 +115,7 @@ export class AudacityWaveformView{
     const message=envelopeState?.status==='pending'?'Loading cloud gain envelope…':'Cloud waveform unavailable: '+(envelopeState?.reason||'The cloud gain envelope is unavailable.');
     return this.unavailableHtml(clip,message,envelopeState?.status!=='pending');
    }
-   const tile=composed?this.placement(clip,composed.tile):overview?this.currentMeta(record,clip):state.optimistic?this.placement(clip,state.optimistic):state.source?this.placement(clip,state.source):state.tile,startFrame=tile.clipOffsetFrames+options.startSec*tile.sampleRate,endFrame=tile.clipOffsetFrames+options.endSec*tile.sampleRate,envelope=hasWaveformState?(envelopePending?null:envelopeState.envelope):envelopeView?.controller?.get?.(clip)?.envelope,visualOptions=this.w.waveformOptions?.(clip);
+   const tile=composed?this.placement(clip,composed.tile):overview?this.currentMeta(record,clip):state.optimistic?this.placement(clip,state.optimistic):state.source?this.placement(clip,state.source):state.tile,startFrame=tile.clipOffsetFrames+options.startSec*tile.sampleRate,endFrame=tile.clipOffsetFrames+options.endSec*tile.sampleRate,envelope=hasWaveformState?(envelopePending?envelopeState.last??null:envelopeState.envelope):envelopeView?.controller?.get?.(clip)?.envelope,visualOptions=this.w.waveformOptions?.(clip);
    const svg=sourceWaveformSvg(tile,{width:options.width,height:options.height,startFrame,endFrame,envelope,displayForChannel:channel=>this.w.amplitudeView?.displayForClip(clip,channel),channelLayout:this.channelLayout(clip)??options.channelLayout,showClipping:!overview&&!(composed&&!composed.complete)&&!envelopePending&&(visualOptions?.showClipping??(this.w.displayPreferences?.get?.()?.showClipping===true)),clippingMuted:visualOptions?.clippingMuted??this.clippingMuted(clip),fillWide:!!composed||state?.status==='ready'&&this.independent()});
    const badge=clip.engineLoaded===false?'<span class="au-waveform-unavailable au-waveform-live-pending" role="status">Saved audio; live playback needs verification</span>':'';
    let marked=envelopePending?svg.replace('<svg ','<svg data-envelope-pending="true" aria-busy="true" '):svg;
@@ -126,7 +126,7 @@ export class AudacityWaveformView{
   const error=state?.error??record?.error;if(error&&this.w.waveformRecovery?.pending(clip,error))return this.unavailableHtml(clip,'Loading cloud waveform…');return this.unavailableHtml(clip,error?'Cloud waveform unavailable: '+error.message:state?.status==='empty'?'No source frames in view':'Loading cloud waveform…',!!error);
  }
  unavailableHtml(clip,message,retry=false){return `<span class="au-waveform-unavailable" role="status">${retry?`<button type="button" class="au-waveform-retry" data-waveform-retry="${esc(clipIdentity(clip))}" aria-label="Retry waveform and gain envelope"${this.retries.has(JSON.stringify([this.scope(),clipIdentity(clip)]))?' disabled':''}>Retry</button> `:''}${esc(message)}</span>`;}
- retryBlocked(){const w=this.w;return !!(w.busy||w.engine.applying||w.engine.interacting||w.engine.session?.closed||w.clipGesture||w.selectionGesture?.active||w.envelopeView?.active||w.trackLayout?.active||w.amplitudeView?.active||w.multiToolView?.active||w.loopRegion?.active||w.panGesture||w.viewport?.pinDrag);}
+ retryBlocked(){return !!this.w.engine.session?.closed;}
  /** Explicit read-only retry. Wait for an existing envelope save before
   * invalidating this clip; neither another clip nor an audio write is retried.
   */

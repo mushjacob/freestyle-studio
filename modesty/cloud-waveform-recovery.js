@@ -21,6 +21,15 @@ export function engineNotLoaded(error){
   return codes.some(code=>NOT_LOADED.has(code));
 }
 
+/** The waveform belongs to other values of the clip than the project has now. After a take that is so for some seconds: Freestyle saves its
+ * length roughly first and exactly when it has finished it. An edit on its way does the same. */
+export const PLACEMENT_DIFFERS='waveform_placement_differs';
+/** Read again by itself; anything else is shown with Retry. */
+export const waveformLater=error=>engineNotLoaded(error)||error?.code===PLACEMENT_DIFFERS;
+
+/** Freestyle can keep a take's length rounded to the millisecond while its audio has some samples more or less. */
+export const sameLength=(aSec,bSec)=>Math.abs(aSec-bSec)<=.001+1e-6;
+
 export class WaveformRecovery{
   constructor(workspace,{delays=[1000,2000,4000,8000,15000],timerFactory=(fn,ms)=>setTimeout(fn,ms),timerCancel=id=>clearTimeout(id)}={}){
     Object.assign(this,{w:workspace,delays,timerFactory,timerCancel});
@@ -39,7 +48,7 @@ export class WaveformRecovery{
   }
   /** Neutral loading state while a not-loaded clip is still being recovered. */
   pending(clip,error){
-    if(error&&!engineNotLoaded(error))return false;
+    if(error&&!waveformLater(error))return false;
     if(this.scopeKey!==this.scope())return false;
     const entry=this.waiting.get(this.key(clip));return !!entry&&!entry.exhausted;
   }
@@ -62,12 +71,13 @@ export class WaveformRecovery{
         try{await this.view.retry(clip);results.push([entry.key,'ok']);}
         catch(error){
           if(this.scope()!==scope)return results;
-          if(engineNotLoaded(error)){if(!this.waiting.has(entry.key))this.waiting.set(entry.key,{key:entry.key,clipId:entry.clipId,exhausted:false});results.push([entry.key,'waiting']);}
+          if(waveformLater(error)){if(!this.waiting.has(entry.key))this.waiting.set(entry.key,{key:entry.key,clipId:entry.clipId,exhausted:false});results.push([entry.key,'waiting']);}
           else results.push([entry.key,'error']);
         }
       }
       if(this.scope()!==scope)return results;
       const still=[...this.waiting.values()].filter(entry=>!entry.exhausted);
+      if(!this.waiting.size&&this.timer==null)this.step=0;// the next take gets all pauses again
       if(still.length&&this.timer==null){
         if(this.step<this.delays.length)this.schedule();
         else if(reason==='backoff'){for(const entry of still)entry.exhausted=true;for(const clip of this.w.getProject?.()?.audioClips||[])if(this.waiting.get(this.key(clip))?.exhausted)this.view?.paint?.(clip);}

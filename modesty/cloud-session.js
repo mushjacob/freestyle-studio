@@ -1,5 +1,6 @@
 import {isIdempotencyInProgress,definiteCloudRejection,retainInProgress} from './cloud-errors.js';
 import {completeCanonicalPlacements} from './audacity-canonical-placements.js';
+import {repeatPlacement} from './placement-again.js';
 /** Authoritative Freestyle cloud DAW session; no local instruments or audio rendering. */
 import {patternLengthBeats} from './pattern-preview.js';
 import {placementTiming} from './playlist-edits.js';
@@ -166,10 +167,12 @@ function orderedCanonicalLanes(project,takes,projectId){
 export function normalizeCloudProject(project,state={},context={}) {
   if(project.id&&context.projectId&&String(project.id)!==String(context.projectId))throw new Error('The canonical project belongs to another cloud context.');
   const projectId=project.id||context.projectId,bpm=numeric(project.bpm || state.transport?.bpm || state.clock?.bpm,120),takes=array(project.clips),lanes=orderedCanonicalLanes(project,takes,projectId),liveTracks=array(state.tracks?.tracks || state.tracks).filter(row=>belongsToProject(row,projectId));
+  // The engine reports the tracks that another one's Solo silences as muted; their own Mute is the saved one.
+  const anySolo=liveTracks.some(row=>row.soloed===true);
   const channels=lanes.map((lane,index)=>{
     const exact=liveTracks.filter(t=>persistedId(t.db_track_id)===String(lane.id)),sourceTracks=liveTracks.filter(t=>takes.some(take=>String(take.laneId)===String(lane.id)&&persistedId(t.db_track_id)===String(take.id)));
     const live=exact.length===1?exact[0]:exact.length===0&&sourceTracks.length===1?sourceTracks[0]:{};
-    return {id:String(lane.id),laneId:String(lane.id),cloudTrackId:String(lane.id),engineTrackId:live.id,name:lane.name || live.label || `Lane ${index+1}`,cloudName:lane.name || live.label,type:lane.kind || live.kind || 'cloud',volume:numeric(live.gain ?? lane.volume,1),pan:numeric(lane.pan ?? live.pan,0),mute:!!(live.muted ?? lane.muted),solo:!!(live.soloed ?? lane.solo),effects:{},plugins:array(live.plugins || lane.pluginChain),cloudRaw:lane};
+    return {id:String(lane.id),laneId:String(lane.id),cloudTrackId:String(lane.id),engineTrackId:live.id,name:lane.name || live.label || `Lane ${index+1}`,cloudName:lane.name || live.label,type:lane.kind || live.kind || 'cloud',volume:numeric(live.gain ?? lane.volume,1),pan:numeric(lane.pan ?? live.pan,0),mute:!!(anySolo&&live.muted===true&&live.soloed!==true?lane.muted:live.muted ?? lane.muted),solo:!!(live.soloed ?? lane.solo),effects:{},plugins:array(live.plugins || lane.pluginChain),cloudRaw:lane};
   });
   // Runtime sessions can contain tracks/patterns from other projects. They
   // enrich proven canonical members; labels and numeric ids create no lanes.
@@ -230,9 +233,14 @@ export function createClockDeliveryEstimator({windowMs=20000,bucketMs=2000,maxEx
   };
 }
 function performanceUnixMs(at){const origin=Number(globalThis.performance?.timeOrigin);return Number.isFinite(origin)&&origin>0?origin+Number(at):Date.now();}
+/** Does this call change the saved project? What is only heard while a control moves, and the transport, does not. */
+export function changesProject(name,args={}){
+ if(args?.persist===false||args?.arguments?.persist===false)return false;
+ return !/^(get|list|read|find|search|wait|check|validate|preview|sample|listen|play|stop|pause|seek|set_transport|transport)/i.test(name==='execute_pro_action'?String(args?.action||''):String(name));
+}
 export class CloudSession extends EventTarget {
   constructor({call=defaultCall,pollInterval=3500,now=()=>performance.now(),toUnixTime=performanceUnixMs}={}) {
-    super();this.call=call;this.now=now;this.toUnixTime=toUnixTime;this.clockDelivery=createClockDeliveryEstimator();this.clockSource='none';this.liveClock=null;this.playRange=null;this.loopIterations=0;this.loopEnabled=false;this.loopStartSec=0;this.loopEndSec=0;this.producerLagSec=null;this.polling=false;this.transportVersion=0;this.lastTransportAppliedAt=-Infinity;this.transportGuard=null;this.pollInterval=Math.max(2500,pollInterval);this.projectId='';this.trackId='';this.project=null;this.rawProject=null;this.rawState=null;this.playing=false;this.positionSeconds=0;this.positionObserved=this.now();this.queue=Promise.resolve();this.pendingInProgress=new Map();this.pollTimer=null;this.tickTimer=null;this.closed=false;this.streamAudio=null;this.streamInfo=null;
+    super();this.projectWrites=0;this.projectReads=0;this.projectShown=0;this.call=(name,args,options)=>{const task=call(name,args,options);if(changesProject(name,args))Promise.resolve(task).then(()=>{this.projectWrites++;},()=>{});return task;};this.now=now;this.toUnixTime=toUnixTime;this.clockDelivery=createClockDeliveryEstimator();this.clockSource='none';this.liveClock=null;this.playRange=null;this.loopIterations=0;this.loopEnabled=false;this.loopStartSec=0;this.loopEndSec=0;this.producerLagSec=null;this.polling=false;this.transportVersion=0;this.lastTransportAppliedAt=-Infinity;this.transportGuard=null;this.pollInterval=Math.max(2500,pollInterval);this.projectId='';this.trackId='';this.project=null;this.rawProject=null;this.rawState=null;this.playing=false;this.positionSeconds=0;this.positionObserved=this.now();this.queue=Promise.resolve();this.pendingInProgress=new Map();this.pollTimer=null;this.tickTimer=null;this.closed=false;this.streamAudio=null;this.streamInfo=null;
   }
   async load(projectId,trackId,{onCanonicalAudio,onCanonicalProject}={}) {
     this.contextVersion=(this.contextVersion||0)+1;this.closed=false;this.playing=false;this.positionSeconds=0;this.positionObserved=this.now();this.loopEnabled=undefined;this.loopStartSec=undefined;this.loopEndSec=undefined;this.transportBpm=undefined;this.producerLagSec=null;this.liveClock=null;this.playRange=null;this.explicitClock=null;this.rawState=null;this.project=null;this.clockDelivery.reset();this.loopIterations=0;this.clockSource='none';this.transportGuard=null;this.lastTransportAppliedAt=-Infinity;this.projectId=projectId;this.trackId=trackId || '';
@@ -293,17 +301,26 @@ export class CloudSession extends EventTarget {
   }
   /** `cachedNative`: re-read only the canonical project and reuse the last engine snapshot (get_pro_state takes
    *  ~2.5 s on stage). Used right after a placed recording; a full refresh follows in the background. */
-  async refresh({project=true,initialProject,allowUnavailableNative=false,cachedNative=false}={}) {
+  async refresh({project=true,initialProject,allowUnavailableNative=false,cachedNative=false,retried=0}={}) {
     if(!this.projectId || !this.trackId)return null;
     const id=this.projectId,trackId=this.trackId,contextVersion=this.contextVersion||0,placementVersion=this.placementReceiptVersion||0,startedAt=this.now(),transportVersion=this.transportVersion,observationVersion=this.transportObservationVersion||0;
     if(initialProject&&(!project||initialProject.projectId!==id||initialProject.trackId!==trackId||initialProject.contextVersion!==contextVersion||initialProject.project?.id!==id))throw Object.assign(new Error('The initial canonical project no longer matches this refresh.'),{name:'AbortError',code:'cloud_load_scope_changed'});
     let unavailable=null;
     const nativeTrackId=this.clockContextTrackId();
     const readNative=async()=>{try{return await this.call('get_pro_state',{project_id:id,track_id:nativeTrackId});}catch(error){if(allowUnavailableNative===true&&initialProject&&nativeUnavailableError(error)){unavailable=error;return null;}throw error;}};
+    let writes=this.projectWrites||0,order=project&&!initialProject?this.projectReads=(this.projectReads||0)+1:0;
     const requests=[cachedNative&&this.rawState&&project&&!initialProject?Promise.resolve(this.rawState):readNative()];
     if(project&&!initialProject)requests.push(this.call('get_project',{project_id:id}));
     const results=await Promise.all(requests);if(id!==this.projectId||trackId!==this.trackId||contextVersion!==(this.contextVersion||0))return this.project;
     let rawProject=project?(initialProject?initialProject.project:body(results[1])):this.rawProject;
+    // The engine's answer can take seconds. An edit that was saved meanwhile is missing in the project that was read with it, and would
+    // vanish from the screen until the next read: read the project once more.
+    for(let again=0;order&&again<3&&writes!==(this.projectWrites||0);again++){
+      writes=this.projectWrites||0;order=this.projectReads=(this.projectReads||0)+1;rawProject=body(await this.call('get_project',{project_id:id}));
+      if(id!==this.projectId||trackId!==this.trackId||contextVersion!==(this.contextVersion||0))return this.project;
+    }
+    // A read that was asked for later is here already.
+    if(order&&order<(this.projectShown||0)&&this.rawProject?.id===id)rawProject=this.rawProject;
     if(unavailable){
       assertCompleteCanonicalData(rawProject,'canonical project');
       if(rawProject?.id!==id||!belongsToProject(rawProject,id)||!Array.isArray(rawProject.lanes)||!Array.isArray(rawProject.clips))throw new Error('The unavailable live engine needs a complete canonical project before it can be displayed.');
@@ -322,7 +339,9 @@ export class CloudSession extends EventTarget {
       if(Array.isArray(this.rawState.placements))state.placements=this.rawState.placements;
       rawProject={...rawProject,placements:this.rawProject.placements};
     }
-    const currentTransport=this.rawState?.transport;this.rawState=state;if(project)this.rawProject=rawProject;
+    // Saved while patterns and placements were being read: the same again, with the engine's answer that is here now.
+    if(order&&writes!==(this.projectWrites||0)&&retried<3){this.rawState=state;return this.refresh({project,allowUnavailableNative,cachedNative:true,retried:retried+1});}
+    const currentTransport=this.rawState?.transport;this.rawState=state;if(project){this.rawProject=rawProject;this.projectShown=Math.max(this.projectShown||0,order);}
     // get_pro_state can omit loop fields even after a successful loop write.
     // Sparse snapshots cannot erase previously observed authoritative bounds.
     for(const key of ['loop_enabled','loop_start_sec','loop_end_sec'])if(this.rawState.transport?.[key]==null&&currentTransport?.[key]!=null){this.rawState.transport||={};this.rawState.transport[key]=currentTransport[key];}
@@ -386,8 +405,10 @@ export class CloudSession extends EventTarget {
   }
   async hydrateCanonicalPlacements(state,project,{projectId=this.projectId,trackId=this.trackId,contextVersion=this.contextVersion||0,forceCanonical=false}={}){
     const container=state?.patternPlacements??state?.placements,current=array(container?.placements??container),summaries=array(project?.placements);
-    const canonical=completeCanonicalPlacements(project,projectId);if(canonical!==null){if(this.closed||this.projectId!==projectId||this.trackId!==trackId||(this.contextVersion||0)!==contextVersion)throw Object.assign(new Error('The cloud project changed while its canonical placements were loading.'),{name:'AbortError',code:'canonical_placement_scope_changed'});return {...state,patternPlacements:{placements:canonical},...(Array.isArray(state?.placements)?{placements:canonical}:{})};}
-    const needsHydration=forceCanonical||!Array.isArray(container?.placements??container)||container?.ok===false||container?.error||container?.isError||hasCanonicalTruncation(container)||current.some(entry=>{try{assertCompletePlacement(entry);return false;}catch{return true;}})||(!current.length&&summaries.length>0);
+    // A project read while a clip was being saved can count one more or less than it lists: then the list of its own is read.
+    let canonical=null,halfway=false;try{canonical=completeCanonicalPlacements(project,projectId);}catch(error){if(error.code!=='placement_count_differs')throw error;halfway=true;}
+    if(canonical!==null){if(this.closed||this.projectId!==projectId||this.trackId!==trackId||(this.contextVersion||0)!==contextVersion)throw Object.assign(new Error('The cloud project changed while its canonical placements were loading.'),{name:'AbortError',code:'canonical_placement_scope_changed'});return {...state,patternPlacements:{placements:canonical},...(Array.isArray(state?.placements)?{placements:canonical}:{})};}
+    const needsHydration=forceCanonical||halfway||!Array.isArray(container?.placements??container)||container?.ok===false||container?.error||container?.isError||hasCanonicalTruncation(container)||current.some(entry=>{try{assertCompletePlacement(entry);return false;}catch{return true;}})||(!current.length&&summaries.length>0);
     if(!needsHydration)return state;
     const check=()=>{if(this.closed||this.projectId!==projectId||this.trackId!==trackId||(this.contextVersion||0)!==contextVersion)throw Object.assign(new Error('The cloud project changed while its canonical placements were loading.'),{name:'AbortError',code:'canonical_placement_scope_changed'});};
     check();const result=body(await this.call('execute_pro_action',{project_id:projectId,track_id:trackId,action:'list_pattern_placements',arguments:{}}));check();
@@ -489,12 +510,17 @@ export class CloudSession extends EventTarget {
       try{await this.refresh();check();}catch(error){record.refreshError=error.message;}return record;
     }catch(error){record.recoveryError=error.message;throw error;}finally{delete record.verifying;}})();record.verifying=task;return task;
   }
+  /** A write about an instrument clip is sent again when only something else had changed (placement-again.js). */
+  placementWrite(name,args,send){const projectId=this.projectId;return repeatPlacement(name,args,{was:()=>this.rawState?.patternPlacements?.placements??this.rawProject?.placements,known:this.writtenPlacements??=new Map(),send,read:async()=>{
+    // The project gives the new revision, but lists its clips without their loop, offset, window and buses: the list has everything.
+    await this.call('get_project',{project_id:projectId});return body(await this.call('execute_pro_action',{project_id:projectId,track_id:this.trackId,action:'list_pattern_placements',arguments:{}}));}});}
   action(name,args={},options={}) {
     try{assertCompleteCanonicalData(args,'cloud action payload');if(['preview_pattern','update_pattern','create_pattern'].includes(name)&&args.pattern)assertCompletePattern(args.pattern.pattern?args.pattern:{pattern:args.pattern});}catch(error){return Promise.reject(error);}
     const task=async()=>{
       if(!this.projectId || !this.trackId)throw new Error('Load a Freestyle cloud project first.');
       if(!['stop_all_pattern_previews','stop_pattern_preview'].includes(name))this.assertNoInProgressWrites();const idempotencyKey=options.idempotencyKey??args.idempotency_key??uid(),request={project_id:this.projectId,track_id:this.trackId,action:name,arguments:args,idempotency_key:idempotencyKey,...(options.confirmedDestructive?{confirmed_destructive:true}:{})},record={callName:'execute_pro_action',projectId:this.projectId,trackId:this.trackId,idempotencyKey,request:structuredClone(request),status:'sending'};let result;
-      try{result=await this.call('execute_pro_action',request);}catch(error){this.retainInProgressWrite(record,error);throw error;}
+      const send=more=>{Object.assign(request,more);if(more.idempotency_key){record.idempotencyKey=more.idempotency_key;record.request=structuredClone(request);}return this.call('execute_pro_action',request);};
+      try{result=await this.placementWrite(name,args,send);}catch(error){if(record.idempotencyKey!==idempotencyKey)error.idempotencyKey=record.idempotencyKey;this.retainInProgressWrite(record,error);throw error;}
       const response=body(result);emit(this,'action',{name,args,result:response});
       if(options.refresh!==false)await this.refresh();return response;
     };

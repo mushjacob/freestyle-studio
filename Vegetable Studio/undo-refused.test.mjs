@@ -7,7 +7,7 @@ const cut=(text,start,end)=>{const from=text.indexOf(start);assert.ok(from>=0,st
 function queue(view,{refuse=[],now={project:1},effects={busy:false},reserve=()=>null}={}){
  const text=source(view),plain=cut(text,'let historyQueue=Promise.resolve()','\nconst slowTakes=')+cut(text,'function queueHistoryStep(direction){','\n// A Mixer gesture, pattern slice');
  const log=[],waiting=[...refuse],held={any:false,clock:0,last:0,undone(){},undo(){if(!waiting.length)return null;const refused=waiting.shift();const end=()=>{};end.refused=()=>refused;return end;}};
- const names={HISTORY_QUEUE_LIMIT:32,rackEditsQueued:[],engine:{held,flush:async()=>{log.push('flush');await now.saving;},patternHistory:{reserved:[]}},clientLog(){},paintHistoryFeedback(){},effectEdits:{hideLast:()=>false,...effects},fileImportScope:()=>now.project,sameFileScope:scope=>scope===JSON.stringify(now.project),reserveHistoryPress:direction=>reserve(direction),
+ const names={HISTORY_QUEUE_LIMIT:32,rackEditsQueued:[],engine:{held,flush:async()=>{log.push('flush');await now.saving;},patternHistory:{reserved:[]}},clientLog(){},paintHistoryFeedback(){},effectEdits:{hideLast:()=>false,...effects},mixerSendsController:{busy:false},fileImportScope:()=>now.project,sameFileScope:scope=>scope===JSON.stringify(now.project),reserveHistoryPress:direction=>reserve(direction),
   document:{},$:()=>null,workspaceBusy:()=>false,historyStepWaits:()=>false,waitForMixerSaves:async()=>{},historyRouteOwner:()=>'journal',historyRouteApplied(){},undoStep:async()=>{log.push('undo');},redoStep:async()=>{log.push('redo');},fail(){},slowTakes:{press:()=>false,any:false},tempoAdaptBlocked:()=>false,historyFeedbackBusy:()=>true};
  const press=new Function(...Object.keys(names),'let lastOperationError=null,lastHistoryPress=null;'+plain+'\nreturn queueHistoryStep;')(...Object.values(names));return{press,log,steps:()=>log.filter(item=>item!=='flush')};
 }
@@ -89,14 +89,14 @@ for(const view of views)test(`${view}: a rack edit waits for the Undo presses be
  const text=source(view),queue=cut(text,'function rackHistorySaving(){','function fillRackChannel('),waits=cut(text,'function historyStepWaits(){','\n');
  const order=[],tick=()=>new Promise(resolve=>setTimeout(resolve,5));
  const at=new Function('order',`let historyQueue=Promise.resolve(),historyQueueDepth=0,historyPressCount=0,historyPressNow=0,historyPressesDone=0,rackEditQueue=Promise.resolve(),rackEditQueueDepth=0;
-  const engine={patternHistory:{}},effectEdits={busyBefore:()=>false},toast=text=>order.push('message '+text),historyEditSettled=()=>{},nextHistorySettle=()=>new Promise(()=>{}),sliceBusy=()=>false,historyEditInFlight=()=>false,mixerQueue=null,restMixer=null,laneMoveBusy=false,laneCreate=null,laneCreateDialog=null,fileDrop=null,audioImportBusy=false,importEditQueue=[],playlistClonePending=false;
+  const engine={patternHistory:{}},effectEdits={busyBefore:()=>false},mixerSendsController=effectEdits,toast=text=>order.push('message '+text),historyEditSettled=()=>{},nextHistorySettle=()=>new Promise(()=>{}),sliceBusy=()=>false,historyEditInFlight=()=>false,mixerQueue=null,restMixer=null,laneMoveBusy=false,laneCreate=null,laneCreateDialog=null,fileDrop=null,audioImportBusy=false,importEditQueue=[],playlistClonePending=false;
   ${queue}\n${waits}
   const wait=()=>new Promise(resolve=>setTimeout(resolve,5));
   return{edit:name=>queueRackEdit(async()=>{order.push(name);await wait();}),
    undo(name){const press=++historyPressCount;historyQueueDepth++;historyQueue=historyQueue.then(async()=>{historyPressNow=press;const end=Date.now()+400;while(historyStepWaits()&&Date.now()<end)await wait();order.push(name);await wait();}).finally(()=>{historyQueueDepth--;historyPressNow=0;historyPressesDone=press;});return historyQueue;}};`)(order);
  const all=[at.undo('undo 1'),at.edit('fill'),at.undo('undo 2'),at.edit('rotate'),at.undo('undo 3')];await Promise.all(all);await tick();
  assert.deepEqual(order,['undo 1','fill','undo 2','rotate','undo 3']);
- assert.match(text,/token=waiting\|\|effectEdits\.busy\|\|rackEditsQueued\.length\?null:/);
+ assert.match(text,/token=waiting\|\|effectEdits\.busy\|\|(mixerSendsController\.busy\|\|)?rackEditsQueued\.length\?null:/);
 });
 test('an instrument the engine refuses leaves the Undo list usable and says why',()=>{
  const refused=new Function(cut(source('Vegetable Studio'),'function refusedByEngine(','\nasync function replaceChannelInstrumentNow(')+'\nreturn refusedByEngine;')();
