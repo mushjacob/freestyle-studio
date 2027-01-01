@@ -22,3 +22,10 @@ test('a drawn curve is written to the copy, as a new one',async()=>{
 test('the curve cannot be saved: the copy stays, with its Undo, and it is said',async()=>{
  const t=rig({write:()=>{throw new Error('No.');}});await t.edits.duplicate(clip);assert.equal(t.steps().length,1);assert.match(t.warnings[0],/without its volume curve \(No\.\)/);
 });
+test('Freestyle gave the copy its curve already: that is no failure, and the curve is read',async()=>{
+ const t=rig({write:()=>{throw Object.assign(new Error('There is one.'),{code:'automation_exists',status:409});}});let reads=0;t.edits.w.envelopeView.reload=async()=>{reads+=1;};
+ await t.edits.duplicate(clip);assert.deepEqual(t.warnings,[]);assert.equal(reads,1);assert.equal(t.steps().length,1);
+});
+test('another conflict is still said',async()=>{
+ const t=rig({write:()=>{throw Object.assign(new Error('Changed.'),{code:'revision_conflict',status:409});}});await t.edits.duplicate(clip);assert.match(t.warnings[0],/without its volume curve/);
+});

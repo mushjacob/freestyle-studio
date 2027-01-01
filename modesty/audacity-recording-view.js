@@ -15,11 +15,13 @@ const LEVEL_HZ=20;
 
 /** Where Record puts the take: at the cursor, on the chosen audio track never before the end of its audio, or a new track at the cursor. `landing`: takes that were just recorded
  * ({laneId,endSec}) and whose clips are not in the project yet; the next one begins behind them. `own`: the track the last take made for itself while no audio track
- * was chosen; the next one goes on there, also while that track is not in the project yet. */
-export function planRecordTarget({tracks=[],focusedTrack=null,selectedTracks=new Set(),cursorSec=0,seconds=value=>value,newTrack=false,landing=[],own=null}={}){
+ * was chosen; the next one goes on there, also while that track is not in the project yet,
+ * Freestyle takes nothing on a muted track (`mutedTracks`: their numbers): one is used only when it was selected, not because it has the focus. */
+export function planRecordTarget({tracks=[],focusedTrack=null,selectedTracks=new Set(),cursorSec=0,seconds=value=>value,newTrack=false,landing=[],own=null,mutedTracks=[]}={}){
  const audio=track=>!!track?.laneId&&!(track.clips||[]).some(clip=>clip.patternId)&&!['instrument','pattern','midi'].includes(String(track.channel?.type||''));
+ const open=track=>audio(track)&&!track.channel?.mute&&!mutedTracks.includes(track.index),made=own?tracks.find(track=>track.laneId===own):null;if(made&&!open(made))own=null;
  if(newTrack)return {newTrack:true,startSec:Math.max(0,Number(cursorSec)||0)};
- const chosen=tracks.find(track=>selectedTracks.has?.(track.index)&&audio(track))??tracks.find(track=>track.index===focusedTrack&&audio(track))??tracks.find(track=>own&&track.laneId===own&&audio(track))??null;
+ const chosen=tracks.find(track=>selectedTracks.has?.(track.index)&&audio(track))??tracks.find(track=>track.index===focusedTrack&&open(track))??(own?made:null)??null;
  if(!chosen){const coming=own?landing.filter(take=>take.laneId===own):[],startSec=coming.reduce((max,take)=>Math.max(max,take.endSec),Math.max(0,Number(cursorSec)||0));return coming.length?{newTrack:false,laneId:own,trackIndex:null,startSec}:{newTrack:true,startSec};}
  const end=(chosen.clips||[]).reduce((max,clip)=>Math.max(max,seconds(clip.start+clip.length)),Math.max(0,Number(cursorSec)||0));
  return {newTrack:false,laneId:chosen.laneId,trackIndex:chosen.index,startSec:landing.reduce((max,take)=>take.laneId===chosen.laneId?Math.max(max,take.endSec):max,end)};
@@ -81,19 +83,19 @@ export class AudacityRecordingView{
  get ending(){return !!this.next||this.take?.phase==='arming'||this.take?.phase==='recording';}
  /** Where the takes that are not in the project yet end. Freestyle's own answer to Stop is exact; until then the time it was heard. */
  landing(){
-  const last=this.engine.lastTake;
-  return[...this.earlier].filter(take=>!take.seen).map(take=>{
+  const {lastTake,projectId}=this.engine,last=lastTake?.projectId&&lastTake.projectId!==projectId?null:lastTake;
+  return[...this.earlier].filter(take=>!take.seen&&take.projectId===projectId).map(take=>{
    // A take on a new track: Freestyle names that track only in its answer to Stop.
    const own=last?.laneId&&(!take.laneId||String(last.laneId)===String(take.laneId))&&Math.abs((last.startSec??0)-take.startSec)<.5;if(own&&!take.laneId){take.laneId=last.laneId;this.made(take);}
    return{laneId:take.laneId,endSec:own&&Number.isFinite(last.durationSec)?last.startSec+last.durationSec:take.startSec+take.duration};}).filter(take=>take.laneId);
  }
  /** Keeps the track a take made for itself, once its id is known. */
- made(take){if(take.fresh&&take.laneId)this.own={laneId:take.laneId,focus:take.fresh.focus};}
+ made(take){if(take.fresh&&take.laneId)this.own={laneId:take.laneId,focus:take.fresh.focus,projectId:take.projectId};}
  async start({newTrack=false}={}){
   const w=this.w,engine=this.engine;if(!engine.ready)throw new Error('Open a Freestyle project before recording.');
   this.attach();const clicked=this.now(),focus=w.tracks.find(track=>track.index===w.focusedTrack)?.laneId??null,landing=this.landing();
-  const plan=planRecordTarget({tracks:w.tracks,focusedTrack:w.focusedTrack,selectedTracks:w.selectedTracks,cursorSec:w.selection?.start,seconds:value=>w.seconds(value),newTrack,landing,own:this.own?.focus===focus?this.own.laneId:null});
-  const take=this.take={phase:'arming',laneId:plan.laneId??null,startSec:plan.startSec,levels:[],clicked,duration:0,name:'Recording'};
+  const plan=planRecordTarget({tracks:w.tracks,focusedTrack:w.focusedTrack,selectedTracks:w.selectedTracks,cursorSec:w.selection?.start,seconds:value=>w.seconds(value),newTrack,landing,mutedTracks:onScreen(w,()=>w.getProject?.()?.mutedTracks)||[],own:this.own?.projectId===engine.projectId&&this.own.focus===focus?this.own.laneId:null});
+  const take=this.take={phase:'arming',projectId:engine.projectId,laneId:plan.laneId??null,startSec:plan.startSec,levels:[],clicked,duration:0,name:'Recording'};
   this.mark();this.status('Starting the microphone…');this.sync();
   try{
    if(engine.playing)await engine.stop();

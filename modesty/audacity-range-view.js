@@ -205,9 +205,10 @@ export class AudacityRangeEdits {
   const w=this.w,state=w.envelopeView?.waveformState?.(clip);if(state?.status==='ready')return state.envelope?.persisted===true?clone(state.envelope):null;
   const data=body(await w.engine.session.call('list_automation',{project_id:scope(w),clip_id:id}));return clone((data?.envelopes||[]).find(row=>(row.clipId??row.clip_id)===id&&row.target?.kind==='clip_gain'&&row.persisted===true))??null;
  }
+ /** Freestyle may have given the copy its curve itself: then it is there already. */
  async writeCurve(curve,clipId,context){
   const w=this.w,base={...clone(curve),clipId,persisted:false};for(const key of ['id','revision','clip_id','targetKey'])delete base[key];const write=automationWrite(base,curve.points,context.projectId);
-  this.assertContext(context);await w.engine.session.call(write.name,write.arguments);await w.envelopeView?.reload?.();
+  this.assertContext(context);try{await w.engine.session.call(write.name,write.arguments);}catch(error){if(error?.code!=='automation_exists')throw error;}await w.envelopeView?.reload?.();
  }
  /** Audacity Join for the case Freestyle can express exactly: clips on the selected tracks that touch on the timeline
   * AND continue the same source audio (start B = end A, source offset B = source end A) — i.e. the pieces of a Split —
