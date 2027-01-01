@@ -113,6 +113,17 @@ for(const view of views){
   await r.history.applyAudioImport('redo',r.history.entries[0],r.history.capture());assert.equal(r.history.blocked,null);
   for(const side of[entry.before,entry.after])assert.deepEqual([side.metadata.audioSourceId,side.metadata.sourceDurationSec,side.geometry.duration_sec],['src',7.0004,7.0004]);assert.equal(audioSideSaved(audioHistorySide(r.engine.project,'take'),entry.before),true);assert.equal(entry.after.geometry.start_ms,4000);
  });
+ test(`${view}: the pattern clips follow one after another, with a read in between`,async()=>{
+  const follow=(r,at,from,bpm)=>{r.raw.placements=r.raw.placements.map((row,index)=>index===at?{...row,durationMs:Math.round(row.durationMs*from/bpm),loopDurationMs:Math.round(row.loopDurationMs*from/bpm),timingBpm:bpm}:row);};
+  for(const order of[[0,1],[1,0]]){
+   const r=rig(view);r.raw.placements[1].startMs=5000;r.refresh();r.step('fader');const own=await r.take();r.raw.clips.push(clip('take'));await own.commit('take');r.tempo(118);r.refresh();
+   for(const at of order){follow(r,at,120,118);r.refresh();assert.equal(r.history.blocked,null,'clip '+at);}
+   // Then a tempo typed by hand: Freestyle forgets the tempo of the clips until they have followed it.
+   const typed=rig(view);typed.raw.bpmSource='set';typed.raw.placements[1].startMs=5000;typed.refresh();typed.step('fader');
+   for(const [from,bpm]of[[120,97],[97,140]]){typed.tempo(bpm);typed.raw.placements=typed.raw.placements.map(row=>({...row,timingBpm:null}));const now=structuredClone(typed.raw);typed.engine.project=typed.engine.session.project=kits.get(view).normalizeCloudProject(now,{studioApi:true},{projectId:'p1',trackId:'vocal'});typed.engine.session.rawProject=now;assert.equal(typed.step('tempo '+bpm),true);
+    for(const at of order){follow(typed,at,from,bpm);typed.refresh();assert.equal(typed.history.blocked,null,from+' to '+bpm+', clip '+at);}}
+  }
+ });
  test(`${view}: a tempo changed as a step of its own: the pattern clips follow it later, and the list stays usable`,()=>{
   const r=rig(view);r.raw.bpmSource='set';r.raw.placements[1].startMs=5000;r.refresh();r.step('fader');
   for(const [from,bpm]of[[120,97],[97,140]]){r.tempo(bpm);const now=structuredClone(r.raw);r.engine.project=r.engine.session.project=kits.get(view).normalizeCloudProject(now,{studioApi:true},{projectId:'p1',trackId:'vocal'});r.engine.session.rawProject=now;assert.equal(r.step('tempo '+bpm),true);
