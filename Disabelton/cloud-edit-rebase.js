@@ -166,6 +166,24 @@ function completedMeanwhile(kind,row,wanted,saved,base,fresh){
  // What the view shows in beats follows from that.
  return changed(stripVolatile(row),stripVolatile(saved)).every(key=>near(row[key],saved[key])||near(row[key]*fresh.bpm/base.bpm,saved[key])||finished&&finishingChange(key,row[key],saved[key]));
 }
+/** A typed tempo is saved first, then the pattern clips, which stay on their beats. The Freestyle page writes the same clips at that moment, so
+ * ours can be refused when the tempo is saved already. What is left of the edit on the project read since (`fresh`): each clip on the beats it was
+ * meant to be on. Nothing is left where the page has put it there. Null when more than the tempo was edited or somebody else changed a clip. */
+const TIMES=['startMs','durationMs','loopDurationMs','loopPhaseMs','offsetMs','windowMs','repeatCount'];
+export function restOfTempoEdit(base,next,fresh){
+ if(!object(base)||!object(next)||!object(fresh)||next.bpm===base.bpm||fresh.bpm!==next.bpm)return null;
+ const places=row=>{const {start,length,cloudRaw,...own}=stripVolatile(row);return{...own,raw:Object.fromEntries(Object.entries(stripVolatile(cloudRaw||{})).filter(([key])=>!TIMES.includes(key)&&key!=='timingBpm'&&key!=='notes'))};};
+ for(const key of Object.keys(next))if(!['bpm','bpmSource','clips','cloud','selectedPattern','loop'].includes(key)&&!same(stripVolatile(next[key]),stripVolatile(base[key])))return null;
+ const rows=list=>new Map((Array.isArray(list)?list:[]).map(row=>[row?.id,row])),was=rows(base.clips),saved=rows(fresh.clips),near=(a,b)=>Math.abs(a-b)<=1;if(!Array.isArray(next.clips)||next.clips.length!==was.size||saved.size!==was.size)return null;
+ const rest=clone(fresh),out=rows(rest.clips),ratio=base.bpm/next.bpm;
+ for(const wanted of next.clips){
+  const before=was.get(wanted.id),now=out.get(wanted.id);if(!before?.cloudRaw||!now?.cloudRaw||!same(places(wanted),places(before))||!same(places(now),places(before)))return null;
+  const a=before.cloudRaw,b=now.cloudRaw;if(!near(b.startMs,a.startMs)&&!near(b.startMs,a.startMs*ratio))return null;
+  const kept=TIMES.slice(1).every(key=>same(a[key]??null,b[key]??null)),followed=tempoFactor({...a,startMs:0},{...b,startMs:0},next.bpm,base.bpm)!==null;if(!kept&&!followed)return null;
+  now.start=wanted.start;now.length=wanted.length;if(kept)for(const key of TIMES.slice(1))if(key in(wanted.cloudRaw||{}))now.cloudRaw[key]=wanted.cloudRaw[key];
+ }
+ return rest;
+}
 export function editTargetsUnchanged(base,next,fresh){
  if(!object(base)||!object(next)||!object(fresh))return{ok:false,ids:[],label:'The project'};
  const changedIds=[];let label=null;

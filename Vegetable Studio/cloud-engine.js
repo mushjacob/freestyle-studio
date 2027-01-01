@@ -16,7 +16,7 @@ import {CloudRecordingPersistence} from './cloud-recording-persistence.js';
 import {placeTake,confirmSaved} from './recording-finalize.js';
 import {CloudInteractiveSession,releaseSessionOnLeave} from './cloud-interactive-session.js';
 import {CloudPatternHistory} from './cloud-pattern-history.js';
-import {rebaseLocalEdits,rebaseQueuedEdits,rebaseOntoSaved,editTargetsUnchanged,isScoreEdit,rebaseProjectedSamplerEdit,rebaseRackStepEdit} from './cloud-edit-rebase.js';
+import {rebaseLocalEdits,rebaseQueuedEdits,rebaseOntoSaved,restOfTempoEdit,editTargetsUnchanged,isScoreEdit,rebaseProjectedSamplerEdit,rebaseRackStepEdit} from './cloud-edit-rebase.js';
 import {CloudInstrumentAudition} from './cloud-instrument-audition.js';
 import {assertStudioApiFeature} from './studio-api-features.js';
 import {studioCompatibleRequest} from './studio-api-bridge.js';
@@ -364,13 +364,16 @@ export class CloudEngine{
   * note identified by its projected FL key); otherwise null and
   * the refusal names what changed. */
  async retryAfterTimelineConflict(error,{base,next,requests,wait=0}){
-  if(Number(error?.status)!==412||error?.operationUncertain===true||error?.operationCommitted===true||requests.length>0)return null;
+  if(Number(error?.status)!==412||error?.operationUncertain===true||error?.operationCommitted===true)return null;
+  // Only the tempo of this edit is saved so far: its pattern clips are still to be written, or the page has done that meanwhile.
+  const sent=requests.length,tempoSaved=sent>0&&requests.every(request=>request.name==='set_project_tempo');if(sent>0&&!tempoSaved)return null;
   // Steps and notes alone (isScoreEdit): the retry is cell by cell and note by note on the fresh read, so edits queued
   // meanwhile do not forbid it (they are rebased on its result like any edit queued behind a save) and it may be repeated.
   let stepsOnly=false,scoreOnly=false;try{stepsOnly=!!rebaseRackStepEdit(base,next,base);scoreOnly=stepsOnly||isScoreEdit(base,next);}catch{}
   const blockedBefore=this.patternHistory.blocked,scope=cloudScope(this);if(wait)await new Promise(resolve=>setTimeout(resolve,wait));if(!currentCloudScope(this,scope))return null;
   try{await this.session.refresh();}catch{return null;}
-  const fresh=this.session.project;if(!fresh||requests.length||this.session.closed||!currentCloudScope(this,scope))return null;
+  const fresh=this.session.project;if(!fresh||requests.length!==sent||this.session.closed||!currentCloudScope(this,scope))return null;
+  if(tempoSaved){const rest=restOfTempoEdit(base,next,fresh);clientLog('edit-conflict-retry',{retried:!!rest,after:'tempo'});return rest&&{base:clone(fresh),next:rest,historyPlan:{kind:'unsupported',scope:this.patternHistory.context(),reason:'The tempo was changed.'}};}
   // The read is not an edit: a baseline that moved only by it does not block history.
   if(!blockedBefore&&this.patternHistory.blocked)this.patternHistory.adoptAfterRefusal?.(fresh);
   const targets=editTargetsUnchanged(base,next,fresh);
