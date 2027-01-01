@@ -5,10 +5,12 @@ const finite=value=>typeof value==='number'&&Number.isFinite(value),object=value
 const LENGTHS=['durationSec','sourceDurationSec','audioFullDurationSec'],WITHIN_SEC=.002;
 const near=(a,b,within=WITHIN_SEC)=>finite(a)&&finite(b)&&Math.abs(a-b)<=within;
 
-/** Is `after` the same saved clip as `before`, only finished? */
+/** Is `after` the same saved clip as `before`, only finished? A take that was trimmed before its source arrived gets a source of the trimmed
+ * length, at once or a second later (the rest of the recording is still there). One that arrives with any other length is another recording. */
 export function finishedClip(before,after){
- if(!before||!after||before.id!==after.id||!LENGTHS.every(key=>before[key]===after[key]||before[key]==null||near(before[key],after[key])))return false;
- const arrived=!before.audioSourceId&&typeof after.audioSourceId==='string'&&!!after.audioSourceId;
+ if(!before||!after||before.id!==after.id)return false;
+ const arrived=!before.audioSourceId&&typeof after.audioSourceId==='string'&&!!after.audioSourceId,same=!!before.audioSourceId&&before.audioSourceId===after.audioSourceId;
+ if(!LENGTHS.every(key=>before[key]===after[key]||before[key]==null||near(before[key],after[key])||key!=='durationSec'&&(same||arrived&&near(after[key],after.durationSec))))return false;
  return arrived||(before.audioSourceId||null)===(after.audioSourceId||null)&&LENGTHS.some(key=>before[key]!==after[key]);
 }
 /** The clips Freestyle finished between two saved projects: id → {from,to}. */
@@ -16,8 +18,9 @@ export function finishedClips(before,after){
  const rows=new Map((after?.clips||[]).map(clip=>[clip.id,clip])),found=new Map();
  for(const clip of before?.clips||[])if(finishedClip(clip,rows.get(clip.id)))found.set(clip.id,{from:clip,to:rows.get(clip.id)});return found;
 }
-/** One difference between two views of a project (path from the clip on): does it come from finishing that clip? */
-export function finishingChange(path,before,after){return /(?:^|\/)audioSourceId$/.test(path)?!before&&typeof after==='string':near(before,after,/Ms$/.test(path)?2:.01);}
+/** One difference between two views of a project (path from the clip on): does it come from finishing that clip (`finishedClip` has looked at
+ * its source and that source's length already)? */
+export function finishingChange(path,before,after){return /(?:^|\/)audioSourceId$/.test(path)?!before&&typeof after==='string':/(?:^|\/)(?:sourceDurationSec|audioFullDurationSec|sourceLength)$/.test(path)?finite(after):near(before,after,/Ms$/.test(path)?2:.01);}
 /** Puts the finished values into everything that was retained of these clips: saved rows and Undo sides. */
 export function carryFinished(value,clips,depth=0){
  if(!clips.size||!object(value)||depth>12)return value;

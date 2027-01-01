@@ -22,3 +22,10 @@ test('a project Freestyle does not open is said at once, in its words when it ha
  await assert.rejects(studio({},()=>{throw new Error('This project does not exist.');}).engine.openProject('gone'),/^Error: This project does not exist\.$/);
  await studio({},()=>undefined).engine.openProject('b');
 });
+test('the project picker stays shut while a take runs, in this view or on the page, and opens after it',async()=>{
+ globalThis.window??=new EventTarget();const {openProjectPicker,pickerCheck}=await import('./cloud-panel.js'),{engine}=studio();let opened=0,phase='idle';globalThis.__freestyleStudioHost={version:1,showProjectPicker:()=>++opened,recording:{state:()=>({phase})}};pickerCheck(()=>engine.assertNoTake());
+ await openProjectPicker();assert.equal(opened,1);
+ for(phase of ['arming','recording','saving'])await assert.rejects(openProjectPicker(),/Stop recording and finish saving the take/,phase);phase='idle';
+ for(const more of Object.values(TAKES)){const was={recorder:engine.recorder,recordingContext:engine.recordingContext};Object.assign(engine,more);await assert.rejects(openProjectPicker(),/Stop recording/);Object.assign(engine,was);}
+ assert.equal(opened,1);globalThis.__freestyleStudioHost={version:1,showProjectPicker:()=>++opened};await openProjectPicker();assert.equal(opened,2,'a page without recording');
+});
