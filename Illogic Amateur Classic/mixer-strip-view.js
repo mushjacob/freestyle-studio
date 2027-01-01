@@ -11,6 +11,7 @@
  */
 import {mixerGainDb} from './mixer-model.js';
 import {attachMixerPanKnob} from './mixer-pan-knob.js';
+import {mixValuesEqual} from './mix-revision.js';
 import {paintMixerMeter} from './mixer-meter-frame.js';
 /** FL 2026 shows inserts 1-16 (plus Master and the "C" peak column) even when unassigned. */
 export const MIXER_BANK_SIZE=16;
@@ -27,6 +28,9 @@ const rowState=(row,control)=>({key:row.key,kind:row.kind,id:row.id,runtime:row.
 // read bookkeeping around it: a canonical refresh or queued save confirming the
 // value already shown (optimistic -> saved) must not cancel a drag or click.
 const gestureState=(row,control)=>{const {value,...state}=rowState(row,control);return {...state,known:value?.known===true,value:value?.value};};
+/** Freestyle's engine keeps levels as 32-bit numbers, so a saved one comes back a hair different. That is no change: nothing is drawn again for it,
+ * and a fader that took it for one refused every drag from then on. */
+const sameGesture=(a,b)=>{const {value:x,...p}=a,{value:y,...q}=b;return mixValuesEqual(x,y)&&same(p,q);};
 // M/S clicks toggle the control's *current* value, so a click on a strip rendered
 // before the previous click's optimistic update still counts (identity only).
 const identityState=(row,control)=>{const {value,known,...state}=gestureState(row,control);return state;};
@@ -79,7 +83,7 @@ export class MixerStripView{
   rail.replaceChildren(fragment);
  }
  validUI(input,bounds=input._mixerUIBounds){return !!bounds&&Number(input.min)===bounds.min&&Number(input.max)===bounds.max&&Number(input.step)===bounds.step;}
- typeEnabled(row,scope,{shown=false}={}){try{const current=this.currentRow(row.key);return typeof this.onTypeLevel==='function'&&(shown||!this.active&&!!current&&same(rowState(current,'gain'),rowState(row,'gain')))&&same(scope,this.scope())&&!!current&&this.enabled(current,'gain');}catch{return false;}}
+ typeEnabled(row,scope,{shown=false}={}){try{const current=this.currentRow(row.key);return typeof this.onTypeLevel==='function'&&(shown||!this.active&&!!current&&sameGesture(gestureState(current,'gain'),gestureState(row,'gain')))&&same(scope,this.scope())&&!!current&&this.enabled(current,'gain');}catch{return false;}}
  syncTypeControls(){for(const item of this.typeControls)item.display.disabled=!item.display.isConnected||!this.typeEnabled(item.row,item.scope,{shown:true});}
  typeLevel(row,input,display,renderScope){
   try{if(!input.isConnected||!this.typeEnabled(row,renderScope)||!this.validUI(input))return;this.select(row);if(!this.typeEnabled(row,renderScope))return;const current=this.currentRow(row.key),bounds=levelBounds(current,this.getLevelBounds),before=current.values.gain.value;if(!finite(before)||before<bounds.min||before>bounds.max)return;this.invoke(this.onTypeLevel,{row:clone(current),before,scope:this.scope(),bounds});}catch(error){this.status(error);}finally{this.syncTypeControls();}
@@ -190,7 +194,7 @@ export class MixerStripView{
  begin(row,input,display,{kind,pointerId=null,reset=false}={}){
   if(this.active||input.disabled||!input.isConnected)return false;
   try{
-   const current=this.currentRow(row.key),bounds=levelBounds(current,this.getLevelBounds);if(!current||!same(input._mixerRenderScope,this.scope())||!this.enabled(current,'gain')||!same(gestureState(current,'gain'),gestureState(row,'gain'))||reset&&(bounds.min>1||bounds.max<1))return false;
+   const current=this.currentRow(row.key),bounds=levelBounds(current,this.getLevelBounds);if(!current||!same(input._mixerRenderScope,this.scope())||!this.enabled(current,'gain')||!sameGesture(gestureState(current,'gain'),gestureState(row,'gain'))||reset&&(bounds.min>1||bounds.max<1))return false;
    this.suppressed.delete(input);this.gesture={row:clone(current),state:clone(gestureState(current,'gain')),scope:this.scope(),bounds,levelScale:this.levelScale,uiBounds:clone(input._mixerUIBounds),before:current.values.gain.value,domBefore:value(input),input,display,kind,pointerId,reset,keys:new Set()};this.syncTypeControls();this.onInteraction(true);if(!this.valid()){this.cancel();return false;}
    if(reset)this.previewReset();
    if(kind==='pointer')try{input.setPointerCapture?.(pointerId);}catch{}return true;
@@ -199,7 +203,7 @@ export class MixerStripView{
  previewReset(){const gesture=this.gesture;if(!gesture?.reset)return;const position=this.position(1);if(position<gesture.uiBounds.min||position>gesture.uiBounds.max)throw new Error('Unity is outside this fader’s display bounds.');gesture.input.value=String(position);gesture.display.textContent=this.levelText(1);gesture.input.setAttribute('aria-valuetext',db(1));}
  valid(){
   const gesture=this.gesture;if(!gesture||!gesture.input.isConnected||gesture.input.disabled)return false;
-  try{const row=this.currentRow(gesture.row.key);return this.levelScale===gesture.levelScale&&same(this.scope(),gesture.scope)&&this.enabled(row,'gain')&&same(gestureState(row,'gain'),gesture.state)&&same(levelBounds(row,this.getLevelBounds),gesture.bounds)&&this.validUI(gesture.input,gesture.uiBounds);}catch{return false;}
+  try{const row=this.currentRow(gesture.row.key);return this.levelScale===gesture.levelScale&&same(this.scope(),gesture.scope)&&this.enabled(row,'gain')&&sameGesture(gestureState(row,'gain'),gesture.state)&&same(levelBounds(row,this.getLevelBounds),gesture.bounds)&&this.validUI(gesture.input,gesture.uiBounds);}catch{return false;}
  }
  preview(row,input,display){
   if(this.suppressed.has(input)){this.restoreControl(row,input,display);return;}
@@ -221,14 +225,14 @@ export class MixerStripView{
   this.restoreControl(gesture.row,gesture.input,gesture.display);
   let failed=false;try{this.onInteraction(false);}catch(error){failed=true;this.status(error);}
   const result={cancelled:cancel,changed:!cancel&&!failed&&amount!==gesture.before&&position!==gesture.domBefore,row:clone(gesture.row),before:gesture.before,value:amount,scope:clone(gesture.scope),bounds:clone(gesture.bounds),...gesture.reset?{reset:true}:{}};
-  try{const current=this.currentRow(gesture.row.key);if(result.changed&&(!same(this.scope(),gesture.scope)||!this.enabled(current,'gain')||!same(gestureState(current,'gain'),gesture.state)))result.changed=false,result.cancelled=true;}catch{result.changed=false;result.cancelled=true;}
+  try{const current=this.currentRow(gesture.row.key);if(result.changed&&(!same(this.scope(),gesture.scope)||!this.enabled(current,'gain')||!sameGesture(gestureState(current,'gain'),gesture.state)))result.changed=false,result.cancelled=true;}catch{result.changed=false;result.cancelled=true;}
   if(!result.changed&&gesture.liveSent)this.live(gesture,gesture.before,{restore:true});if(result.changed)this.invoke(this.onLevel,{...result,liveSent:!!gesture.liveSent});this.syncTypeControls();return result;
  }
  /** Optional realtime preview of a drag (one call per frame); persistence stays with onLevel. */
  live(gesture,value,{restore=false}={}){if(!this.onLevelLive||!gesture||!finite(value))return;try{const sent=this.onLevelLive({row:clone(gesture.row),value,before:gesture.before,scope:clone(gesture.scope),restore});if(sent)gesture.liveSent=true;}catch(error){this.status(error);}}
  cancel(){const result=this.finish({cancel:true});for(const knob of this.panKnobs)knob.cancel();return result;}
  immediate(row,input,display){
-  if(input.disabled||!input.isConnected){this.restoreControl(row,input,display);return;}try{const current=this.currentRow(row.key);if(!current||!same(input._mixerRenderScope,this.scope())||!this.enabled(current,'gain')||!same(rowState(current,'gain'),rowState(row,'gain'))){this.restoreControl(row,input,display);return;}
+  if(input.disabled||!input.isConnected){this.restoreControl(row,input,display);return;}try{const current=this.currentRow(row.key);if(!current||!same(input._mixerRenderScope,this.scope())||!this.enabled(current,'gain')||!sameGesture(gestureState(current,'gain'),gestureState(row,'gain'))){this.restoreControl(row,input,display);return;}
    const position=value(input),amount=this.validUI(input)?this.gain(input):null,bounds=levelBounds(current,this.getLevelBounds),before=current.values.gain.value;this.restoreControl(current,input,display);if(amount===null||amount<bounds.min||amount>bounds.max||amount===before||position===input._mixerDOMBefore)return;
    this.invoke(this.onLevel,{row:clone(current),before,value:amount,scope:this.scope(),bounds});
   }catch(error){this.restoreControl(row,input,display);this.status(error);}
