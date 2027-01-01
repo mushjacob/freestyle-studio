@@ -4800,7 +4800,7 @@ let takeHistory=null;
 function recordingTakeHistory(){
  try{const scope=fileImportScope(),assert=()=>{if(JSON.stringify(scope)!==JSON.stringify(fileImportScope())||!engine.ready||engine.loading)throw Object.assign(new Error('The project changed during recording.'),{name:'AbortError'});};
   const read=async()=>{assert();const result=await engine.session.call('get_project',{project_id:scope.projectId});assert();const saved=projectPlaylistCloneRead(engine,result,scope,{newTempo:true});engine.session.rawProject=saved.rawProject;engine.session.rawState=saved.rawState;engine.session.project=saved.project;engine.accept(saved.project);};
-  return new RecordingTakeHistory({history:()=>engine.patternHistory,getProject:()=>engine.project,log:clientLog,createController:async()=>{await read();assert();return new AudioImportHistoryController({before:engine.project,getProject:()=>engine.project,getSaved:()=>engine.session.project,getScope:fileImportScope,read,call:(...args)=>engine.session.call(...args),flush:()=>engine.flush(),onChange:()=>mixerView?.render()});}});
+  return new RecordingTakeHistory({history:()=>engine.patternHistory,getProject:()=>engine.project,log:clientLog,saved:()=>engine.readTakeAgain(),createController:async()=>{await read();assert();return new AudioImportHistoryController({before:engine.project,getProject:()=>engine.project,getSaved:()=>engine.session.project,getScope:fileImportScope,read,call:(...args)=>engine.session.call(...args),flush:()=>engine.flush(),onChange:()=>mixerView?.render()});}});
  }catch{return null;}
 }
 /** Before a microphone take (clip-follow.js): saves the tempo, once. Null: there is nothing to save. A tempo that cannot be saved, or not
