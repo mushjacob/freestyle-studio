@@ -107,8 +107,7 @@ export function serializeCloudPlacement(clip,project,patternIdMap={}) {
   const movedLane=clip.cloudTrackIndex!=null && numeric(clip.track)!==numeric(clip.cloudTrackIndex);
   const laneId=movedLane?(project.cloud?.timelineLaneIds?.[clip.track] || ''):(old.laneId || old.lane_id || clip.laneId || project.cloud?.timelineLaneIds?.[clip.track] || '');
   // The Studio API stores whole milliseconds and refuses fractions ("has the wrong type"); a beat at 97 BPM is not a whole number of them.
-  const wire=project.cloud?.rawState?.studioApi===true?wholePlacementMs:value=>value;
-  return wire({patternId:pId,laneId,name:clip.name ?? old.name ?? pattern?.name ?? 'Pattern',startMs:Math.max(0,numeric(clip.start))*spb*1000,...placementTiming(clip,project),displayOrder:numeric(clip.track,0),busId:old.busId || old.bus_id || 'master',sourceBusOverrides:old.sourceBusOverrides || {},muted:!!old.muted,soloed:!!old.soloed});
+  return wholePlacementMs({patternId:pId,laneId,name:clip.name ?? old.name ?? pattern?.name ?? 'Pattern',startMs:Math.max(0,numeric(clip.start))*spb*1000,...placementTiming(clip,project),displayOrder:numeric(clip.track,0),busId:old.busId || old.bus_id || 'master',sourceBusOverrides:old.sourceBusOverrides || {},muted:!!old.muted,soloed:!!old.soloed});
 }
 const knownNumber=value=>value!==null&&value!==undefined&&value!==''&&Number.isFinite(Number(value));
 const persistedId=value=>value!==null&&value!==undefined&&value!==''?String(value):null;

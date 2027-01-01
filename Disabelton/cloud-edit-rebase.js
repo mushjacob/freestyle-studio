@@ -166,21 +166,22 @@ function completedMeanwhile(kind,row,wanted,saved,base,fresh){
  // What the view shows in beats follows from that.
  return changed(stripVolatile(row),stripVolatile(saved)).every(key=>near(row[key],saved[key])||near(row[key]*fresh.bpm/base.bpm,saved[key])||finished&&finishingChange(key,row[key],saved[key]));
 }
-/** A typed tempo is saved first, then the pattern clips, which stay on their beats. The Freestyle page writes the same clips at that moment, so
- * ours can be refused when the tempo is saved already. What is left of the edit on the project read since (`fresh`): each clip on the beats it was
- * meant to be on. Nothing is left where the page has put it there. Null when more than the tempo was edited or somebody else changed a clip. */
-const TIMES=['startMs','durationMs','loopDurationMs','loopPhaseMs','offsetMs','windowMs','repeatCount'];
+/** A typed tempo is saved first, then the pattern clips, which stay on their beats. The Freestyle page writes the same clips at that moment (their
+ * lengths for the new tempo), so ours can be refused when the tempo is saved already. What is left of the edit on the project read since
+ * (`fresh`): each clip starts on the beat it was meant to start on, and has the lengths that are saved by now. A clip that somebody else moved
+ * meanwhile stays there. Null when more than the tempo and places of clips was edited. */
+const LENGTHS=['durationMs','loopDurationMs','loopPhaseMs','offsetMs','windowMs','repeatCount'];
 export function restOfTempoEdit(base,next,fresh){
  if(!object(base)||!object(next)||!object(fresh)||next.bpm===base.bpm||fresh.bpm!==next.bpm)return null;
- const places=row=>{const {start,length,cloudRaw,...own}=stripVolatile(row);return{...own,raw:Object.fromEntries(Object.entries(stripVolatile(cloudRaw||{})).filter(([key])=>!TIMES.includes(key)&&key!=='timingBpm'&&key!=='notes'))};};
- for(const key of Object.keys(next))if(!['bpm','bpmSource','clips','cloud','selectedPattern','loop'].includes(key)&&!same(stripVolatile(next[key]),stripVolatile(base[key])))return null;
- const rows=list=>new Map((Array.isArray(list)?list:[]).map(row=>[row?.id,row])),was=rows(base.clips),saved=rows(fresh.clips),near=(a,b)=>Math.abs(a-b)<=1;if(!Array.isArray(next.clips)||next.clips.length!==was.size||saved.size!==was.size)return null;
- const rest=clone(fresh),out=rows(rest.clips),ratio=base.bpm/next.bpm;
+ // What the view works out for showing a pattern is no edit of it.
+ const shown=value=>Array.isArray(value)?value.map(row=>{if(!object(row))return row;const {cloudStepPiano,...own}=row;return own;}):value,own=row=>{const {start,length,cloudRaw,...rest}=stripVolatile(row),{startMs,timingBpm,notes,...raw}=stripVolatile(cloudRaw||{});for(const key of LENGTHS)delete raw[key];return{rest,raw};};
+ for(const key of Object.keys(next))if(!['bpm','bpmSource','clips','cloud','selectedPattern','loop'].includes(key)&&!same(stripVolatile(shown(next[key])),stripVolatile(shown(base[key]))))return null;
+ const rows=list=>new Map((Array.isArray(list)?list:[]).map(row=>[row?.id,row])),was=rows(base.clips),rest=clone(fresh),out=rows(rest.clips),near=(a,b)=>Math.abs(a-b)<=1;if(!Array.isArray(next.clips)||next.clips.length!==was.size)return null;
  for(const wanted of next.clips){
-  const before=was.get(wanted.id),now=out.get(wanted.id);if(!before?.cloudRaw||!now?.cloudRaw||!same(places(wanted),places(before))||!same(places(now),places(before)))return null;
-  const a=before.cloudRaw,b=now.cloudRaw;if(!near(b.startMs,a.startMs)&&!near(b.startMs,a.startMs*ratio))return null;
-  const kept=TIMES.slice(1).every(key=>same(a[key]??null,b[key]??null)),followed=tempoFactor({...a,startMs:0},{...b,startMs:0},next.bpm,base.bpm)!==null;if(!kept&&!followed)return null;
-  now.start=wanted.start;now.length=wanted.length;if(kept)for(const key of TIMES.slice(1))if(key in(wanted.cloudRaw||{}))now.cloudRaw[key]=wanted.cloudRaw[key];
+  const before=was.get(wanted.id),now=out.get(wanted.id);if(!before?.cloudRaw||!same(own(wanted),own(before)))return null;if(!now?.cloudRaw)continue;
+  const a=before.cloudRaw,b=now.cloudRaw;if(near(b.startMs,a.startMs)||near(b.startMs,a.startMs*base.bpm/next.bpm))now.start=wanted.start;
+  // Not followed yet, and this view scales the lengths itself.
+  if(LENGTHS.every(key=>same(a[key]??null,b[key]??null))&&LENGTHS.some(key=>!same(wanted.cloudRaw?.[key]??null,a[key]??null))){now.length=wanted.length;for(const key of LENGTHS)if(key in wanted.cloudRaw)now.cloudRaw[key]=wanted.cloudRaw[key];}
  }
  return rest;
 }

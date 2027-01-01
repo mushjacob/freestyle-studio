@@ -5269,7 +5269,7 @@ const logicTempoAdapt=installTempoAdapt({document,storage:(()=>{try{return windo
  studioClient:()=>restMixer?.isRestMode===true?restMixer.client:null,getProject:()=>project,menu,toast,fail,status:text=>{if(text||/^(Adapting audio|Restoring the audio)/.test($('#hint').textContent)){$('#hint').textContent=text;$('#status-message').textContent=text;}},
  controller:new TempoAdaptController({client:()=>restMixer?.isRestMode===true?restMixer.client:null,scope:()=>{const projectId=engine.ready&&!engine.loading?engine.projectId:null;return projectId?{projectId}:null;},history:()=>engine.patternHistory,log:clientLog,prepare:()=>engine.flush?.(),
   // The stretch swapped clip audio, starts and lengths: re-read the project and every waveform.
-  refresh:async()=>{await engine.refresh();clipWaveforms.invalidate();queueCloudWaveforms();},onChange:()=>window.vegetableStudio?.tempoAdapt?.paint()})});
+  refresh:async()=>{await engine.refresh();clipWaveforms.invalidate();queueCloudWaveforms();engine.readTempoAgain();},onChange:()=>window.vegetableStudio?.tempoAdapt?.paint()})});
 window.vegetableStudio.tempoAdapt=logicTempoAdapt;
 /* Studio API extras (logic-freestyle-extras.js): Import ▸ Audio from URL… (one import Undo step), Export History…,
  * Share ▸ Collaborators…, Assistant job status / Undo Last Assistant Action, Listen reusing a current cloud mix. */

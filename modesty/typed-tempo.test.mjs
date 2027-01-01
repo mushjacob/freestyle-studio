@@ -5,7 +5,7 @@ import {CloudSession,normalizeCloudProject} from './cloud-session.js';
 const placement=(id,extra={})=>({id,patternId:'beat',laneId:'drums',name:'Pattern 1',busId:'master',startMs:4000,durationMs:2000,loopDurationMs:2000,loopPhaseMs:0,offsetMs:0,repeatCount:1,windowMs:null,muted:false,soloed:false,displayOrder:1,sourceBusOverrides:{},...extra});
 function rig(one){
  const raw={id:'p1',title:'T',bpm:120,bpmSource:'set',lanes:[{id:'drums',name:'drums',kind:'pattern'}],clips:[],patterns:[{id:'beat',name:'Pattern 1',bars:1,lengthTicks:384,pattern:{events:[],sources:[]}}],placements:[placement('one',one)]};
- const session=new CloudSession({call:async()=>({})}),sent=[];Object.assign(session,{projectId:'p1',trackId:'t',rawProject:raw,project:normalizeCloudProject(raw,{studioApi:true},{projectId:'p1',trackId:'t'}),action:async(name,args)=>{sent.push([name,structuredClone(args)]);return{ok:true};},refresh:async()=>{}});return{session,sent};
+ const session=new CloudSession({call:async()=>({})}),sent=[];Object.assign(session,{projectId:'p1',trackId:'t',rawProject:raw,project:normalizeCloudProject(raw,{},{projectId:'p1',trackId:'t'}),action:async(name,args)=>{sent.push([name,structuredClone(args)]);return{ok:true};},refresh:async()=>{}});return{session,sent};
 }
 test('a typed tempo is saved with its pattern clips, in whole milliseconds',async()=>{
  for(const bpm of[97,118,140,173.5,60]){

@@ -19,9 +19,18 @@ for(const view of views){
  });
  test(`${view}: what somebody else did is not written over, and other edits are not repeated this way`,()=>{
   const base=project(view),next=typed(base,97);
-  for(const two of[{startMs:5500},followed(97,{startMs:7000}),followed(97,{name:'Other'}),followed(97,{durationMs:4000}),followed(97,{muted:true})])assert.equal(restOfTempoEdit(base,next,project(view,{bpm:97,one:followed(97),two})),null,JSON.stringify(two));
-  assert.equal(restOfTempoEdit(base,next,project(view,{bpm:120})),null,'the tempo is not saved');const more=typed(base,97);more.patterns[0].name='Beat';assert.equal(restOfTempoEdit(base,more,project(view,{bpm:97})),null);
+  for(const two of[{startMs:5500},followed(97,{startMs:7000}),followed(97,{startMs:5100,muted:true})]){const fresh=project(view,{bpm:97,one:followed(97),two});assert.deepEqual(writes(fresh,restOfTempoEdit(base,next,fresh)),[],JSON.stringify(two));}
+  const renamed=project(view,{bpm:97,one:followed(97),two:followed(97,{name:'Other',durationMs:4000,loopDurationMs:4000})}),left=writes(renamed,restOfTempoEdit(base,next,renamed));assert.deepEqual(left.map(([id,body])=>[id,body.name,body.durationMs]),[['two','Other',4000]],'only its place');
+  assert.equal(restOfTempoEdit(base,next,project(view,{bpm:120})),null,'the tempo is not saved');const more=typed(base,97);more.patterns[0].name='Beat';assert.equal(restOfTempoEdit(base,more,project(view,{bpm:97})),null);const muted=typed(base,97);muted.clips[0].cloudRaw.muted=true;assert.equal(restOfTempoEdit(base,muted,project(view,{bpm:97})),null);
   const moved=typed(base,97);moved.clips.pop();assert.equal(restOfTempoEdit(base,moved,project(view,{bpm:97})),null);assert.equal(restOfTempoEdit(base,structuredClone(base),base),null);
+ });
+ test(`${view}: a second tempo right after the first, when the view has not seen the new lengths yet`,()=>{
+  const base=project(view,{bpm:97}),next=typed(base,140,true);next.patterns[0].cloudStepPiano=[{channelId:'kick',sourceId:'kick',entries:[]}];const fresh=project(view,{bpm:140,one:followed(97),two:followed(97)}),left=writes(fresh,restOfTempoEdit(base,next,fresh));
+  assert.deepEqual(left.map(([id,body])=>[id,body.startMs,body.durationMs]),[['two',Math.round(5000*97/140),2474]],'the lengths are the page\'s, the outdated ones are not written');
+ });
+ test(`${view}: after a new tempo the project is read again`,async()=>{
+  const {CloudEngine}=kits.get(view),asked=[],session=Object.assign(new EventTarget(),{call:async()=>({})});let engine;try{engine=new CloudEngine({session});}catch{engine=null;}
+  assert.ok(engine);engine.readTakeAgain=after=>{asked.push([...after]);};session.dispatchEvent(new CustomEvent('action',{detail:{name:'rename_track'}}));assert.equal(asked.length,0);session.dispatchEvent(new CustomEvent('action',{detail:{name:'set_project_tempo'}}));assert.deepEqual(asked,[[1200,3000]]);
  });
  test(`${view}: a clip refused after the tempo was saved is written again, after anything else it is not`,async()=>{
   const base=project(view),next=typed(base,97),fresh=project(view,{bpm:97,one:followed(97),two:followed(97)}),run=(requests,error={status:412})=>{const session={projectId:'p1',trackId:'vocal',contextVersion:1,rawProject:fresh.cloud?.rawProject,refresh:async()=>{session.project=fresh;}},history={blocked:null,context:()=>({projectId:'p1'}),captureEdit:()=>({kind:'x'}),adoptAfterRefusal(){}},engine=Object.assign(Object.create(CloudEngine.prototype),{ready:true,projectId:'p1',loadVersion:1,session,patternHistory:history,pending:null});return engine.retryAfterTimelineConflict(Object.assign(new Error('refused'),error),{base,next,requests});};
