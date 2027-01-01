@@ -23,9 +23,18 @@ function setProject(id, track = trackId) {
 export function setCloudPanelProject(id) { setProject(id || '', id === projectId ? trackId : ''); }
 /** There is no cloud tool panel. Standalone: the project picker. Embedded (or no picker): the host owns the
  * project, so this only announces that the engine is not ready yet (`vegetable-cloud-connect`). */
+/** A take ends in the project it was recorded in: the picker stays shut until it is saved. `check` throws while the view itself records. */
+let check = () => {};
+export function pickerCheck(fn) { check = fn; }
+function assertNoTake(host) {
+  check();
+  let phase = 'idle'; try { phase = host?.recording?.state?.()?.phase ?? 'idle'; } catch { /* no recording here */ }
+  if (phase !== 'idle') throw new Error('Stop recording and finish saving the take before changing cloud projects.');
+}
 /** File ▸ Open…: the host's project picker (Freestyle Home when embedded, the project list standalone). */
 export async function openProjectPicker() {
   const host = (globalThis.parent !== globalThis ? globalThis.parent?.__freestyleStudioHost : null) || globalThis.__freestyleStudioHost;
+  assertNoTake(host);
   if (typeof host?.showProjectPicker === 'function') return host.showProjectPicker();
   return openCloudPanel();
 }

@@ -166,7 +166,7 @@ import {mountMixerEqSection,isTransientEqError} from './mixer-eq-section.js';
 import {eqSupported} from './eq-editor.js';
 import {STUDIO_API_OPERATIONS} from './studio-api-client.js';
 import {resolvePluginEditorBinding,resolveRestPluginEditorBinding} from './plugin-editor-binding.js';
-import {openCloudPanel,openProjectPicker,getCloudStatus} from './cloud-panel.js';
+import {openCloudPanel,openProjectPicker,pickerCheck,getCloudStatus} from './cloud-panel.js';
 import {hostFetch,prepareFreestyleMedia,bridgeDiagnostics} from './freestyle-host-transport.js';
 import {startEmbeddedStudio} from './freestyle-embed.js';
 import {AutomationStore,paintAutomationTracks,createAutomationFromControl,automationHostClip,chooseAutomationHost,laneAutomationWindow,laneVolumeValue,lanePanValue} from './automation-ui.js';
@@ -194,6 +194,7 @@ import {installLiveMixer} from './abl-native-room.js';
 import {installLiveSet} from './abl-live-set.js';
 import {ablLayout} from './abl-layout.js';
 const engine=new CloudEngine();installHostRecording(engine,{host:ablWaveformHost(),mode:'live-ingest',request:options=>({laneId:laneToSend(options.laneId)||undefined,startSec:options.startSec??undefined,countInBeats:options.countInBeats??0}),onHostEnded:()=>toggleRecord().catch(fail)});
+pickerCheck(()=>engine.assertNoTake());
 let liveDaw=null,liveSet=null;
 // Automation envelopes live inside clips ; the Playlist shows them as FL automation clips.
 const automationStore=new AutomationStore({call:(name,args,options)=>engine.session.call(name,args,options),studio:{call:(...args)=>restMixer.client.call(...args)},getProjectId:()=>engine.ready?project?.cloud?.projectId||project?.id||null:null});

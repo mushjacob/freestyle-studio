@@ -15,6 +15,7 @@
  * band still holds the value the step left.
  */
 import {StudioApiClient} from './studio-api-client.js';
+import {restingTurn} from './knob-turns.js';
 
 export const EQ_BAND_TYPES=Object.freeze(['bell','proportional_q','vintage_bell','band_shelf','low_shelf','resonant_low_shelf','vintage_low_shelf','high_shelf','resonant_high_shelf','vintage_high_shelf','low_pass','resonant_low_pass','high_pass','resonant_high_pass','baxandall_bass','baxandall_treble']);
 export const EQ_LIMITS=Object.freeze({bands:8,frequency:[20,20000],gain:[-18,18],q:[.1,18]});
@@ -275,7 +276,7 @@ export function eqShapePath(type){
 }
 const eqHz=value=>value>=10000?String(Math.round(value)):value>=100?String(Math.round(value)):(Math.round(value*10)/10).toFixed(1);
 export class EqEditorView{
- constructor({controller,onError=()=>{},document:doc=globalThis.document,width=560,height=220,fluid=false}={}){Object.assign(this,{controller,onError,document:doc,width,height,fluid});this.selected=0;}
+ constructor({controller,onError=()=>{},document:doc=globalThis.document,width=560,height=220,fluid=false}={}){Object.assign(this,{controller,onError,document:doc,width,height,fluid});this.selected=0;/* the wheel on one band: saved when it rests, before Undo, and when the window closes */this.wheelBand=null;this.wheel=restingTurn(()=>this.commit({},this.wheelBand),250);}
  mount(container){
   const doc=container.ownerDocument||this.document,ns='http://www.w3.org/2000/svg',W=this.width,H=this.height;this.container=container;
   // Pinned size: nothing in the editor (status text, fields) can widen its window while dragging.
@@ -320,7 +321,7 @@ export class EqEditorView{
   });
   const end=event=>{if(this.dragging?.index!==index||event.pointerId!==this.dragging.pointerId)return;this.dragging=null;try{node.releasePointerCapture?.(event.pointerId);}catch{}this.commit({});};
   node.addEventListener('pointerup',end);node.addEventListener('pointercancel',end);
-  node.addEventListener('wheel',event=>{event.preventDefault();const band=this.controller.band(index);if(!band)return;this.selected=index;this.safe(()=>this.controller.preview(index,{q:band.q*(event.deltaY<0?1.1:1/1.1)}));clearTimeout(this.wheelTimer);this.wheelTimer=setTimeout(()=>this.commit({}),250);},{passive:false});
+  node.addEventListener('wheel',event=>{event.preventDefault();const band=this.controller.band(index);if(!band)return;if(this.wheelBand!==index)this.wheel.end();this.selected=this.wheelBand=index;this.safe(()=>this.controller.preview(index,{...(eqBandPristine(band)?{frequency_hz:eqDisplayFrequency(band)}:{}),q:band.q*(event.deltaY<0?1.1:1/1.1)}));this.wheel.step();},{passive:false});
   node.addEventListener('dblclick',event=>{event.preventDefault();const band=this.controller.band(index);if(band){this.selected=index;this.commit({enabled:!band.enabled,...(eqBandPristine(band)?{frequency_hz:eqDisplayFrequency(band)}:{})});}});
   // Right-click cycles the band type; the browser menu never opens here.
   node.addEventListener('contextmenu',event=>{event.preventDefault();event.stopPropagation();const band=this.controller.band(index);if(band){this.selected=index;this.commit({type:nextType(band.type),enabled:true,...(eqBandPristine(band)?{frequency_hz:eqDisplayFrequency(band)}:{})});}});
@@ -328,7 +329,7 @@ export class EqEditorView{
  safe(task){try{return task();}catch(error){this.onError(error);}}
  // The summary line always follows the band state (Undo/Redo, outside changes); a note
  // (sending, or the last refusal) shows until the next change.
- commit(patch){const index=this.selected;this.note='Sending to Freestyle…';this.paintStatus();return this.controller.commit(index,patch).then(()=>{this.note=null;this.render();},error=>{this.note=error.message;this.paintStatus();this.onError(error);});}
+ commit(patch,index=this.selected){if(index!==this.wheelBand||Object.keys(patch).length)this.wheel.end();this.note='Sending to Freestyle…';this.paintStatus();return this.controller.commit(index,patch).then(()=>{this.note=null;this.render();},error=>{this.note=error.message;this.paintStatus();this.onError(error);});}
  paintStatus(){if(!this.status)return;const band=this.controller.band(this.selected);this.status.textContent=this.note??(band?`Band ${this.selected+1}: ${eqBandPristine(band)?`default (off) ${eqTypeLabel(band.type)} ${eqDisplayFrequency(band)} Hz`:describeEqBand(band)}`:'');this.status.title=this.status.textContent;}
  render(){
   if(!this.svg)return;const bands=this.controller.bands,g=eqGeometry(this.width,this.height),zero=g.y(0).toFixed(1);
@@ -348,5 +349,5 @@ export class EqEditorView{
   for(const [selector,value]of [['.eq-frequency',Math.round(eqDisplayFrequency(band))],['.eq-gain',round(band.gain_db,1)],['.eq-q',round(band.q,2)]]){const input=$(selector);if(this.container.ownerDocument?.activeElement!==input)input.value=String(value);input.style.opacity=pristine?'.55':'';input.title=pristine?'Default — this band has not been edited yet':'';}
   this.container.querySelector('.eq-editor').dataset.bandDefault=String(pristine);
  }
- destroy(){if(this.onChange)this.controller.removeEventListener('change',this.onChange);clearTimeout(this.wheelTimer);}
+ destroy(){if(this.onChange)this.controller.removeEventListener('change',this.onChange);this.wheel.end();}
 }

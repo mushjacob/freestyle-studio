@@ -226,7 +226,8 @@ export class PatternRackController extends EventTarget {
     let restore=null;
     try{await this.write('delete_pattern_placement',{placement_id:placementId},{label,destructive:true,onResult:r=>{restore=restoreOf(r);}});}
     catch(error){if(before&&definiteCloudRejection(error))this.project({upsert:[before]});throw error;}
-    if(!before)this.projectionMissed=true;return restore;
+    // A read that came in before Freestyle had removed it has put the clip back.
+    if(before)this.project({remove:[placementId]});else this.projectionMissed=true;return restore;
   }
   async restorePlacement(placementId,restore,label='Restore pattern clip'){
     const optimistic=completePlacement(restore.before,{id:placementId},this.projectId());if(optimistic)this.project({upsert:[optimistic]});

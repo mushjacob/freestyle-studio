@@ -12,13 +12,13 @@ const sourceKey=v=>key(Object.fromEntries(Object.entries(v).filter(([k])=>!['sta
 const timing=c=>({start_ms:c.startMs,duration_sec:c.durationSec,audio_offset_sec:c.audioOffsetSec});
 /** The same recording: unchanged, or finished by Freestyle since the view read it. */
 const sameSource=(old,row)=>sourceKey(old)===sourceKey(row)||finishedClip(old,row)&&sourceKey(carryFinished(clone(old),new Map([[row.id,{from:old,to:row}]])))===sourceKey(row);
-/** `state` with the clips `ids` as they are in `target`. */
-function withClips(state,target,ids){const own=new Set(ids),next=clone(state);next.project.clips=[...next.project.clips.filter(clip=>!own.has(clip.id)),...clone(target.project.clips.filter(clip=>own.has(clip.id)))];if(next.project.counts&&Object.hasOwn(next.project.counts,'clips'))next.project.counts.clips=next.project.clips.length;return next;}
+/** `state` with the clips `ids` where they are in `target`. The rest of a clip stays as it is now: its source may have arrived since. */
+function withClips(state,target,ids){const own=new Set(ids),next=clone(state),now=new Map(next.project.clips.map(clip=>[clip.id,clip])),placed=clip=>{const row=now.get(clip.id);return row?{...row,laneId:clip.laneId,startMs:clip.startMs,durationSec:clip.durationSec,audioOffsetSec:clip.audioOffsetSec}:clone(clip);};next.project.clips=[...next.project.clips.filter(clip=>!own.has(clip.id)),...target.project.clips.filter(clip=>own.has(clip.id)).map(placed)];if(next.project.counts&&Object.hasOwn(next.project.counts,'clips'))next.project.counts.clips=next.project.clips.length;return next;}
 const sameLength=(row,seconds)=>close(row.durationSec,seconds)||Math.abs(row.durationSec-seconds)<=.002;
 const sameGeometry=(actual,expected,ids)=>sameHistoryState({...actual,envelopes:[]},{...expected,envelopes:[]},{ids});
 const close=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=1e-7;
-/** The project without what a move or trim changes and without the mixer: a level is read back rounded (0.63 as 0.6299999952), which is nobody's edit. */
-function geometryModel(p){const n=clone(p);delete n.cloud;delete n.selectedPattern;delete n.mutedTracks;for(const c of n.channels??[])for(const k of ['volume','pan','mute','solo','muted','soloed','cloudRaw','cloudRuntime'])delete c[k];for(const c of n.audioClips??[]){delete c.cloudRaw;delete c.cloudRuntime;for(const k of ['start','length','offset','engineLoaded','engineTrackId','engineClipId','engineState','cloudTrackIndex'])delete c[k];}return n;}
+/** The project without what a move or trim changes. A level is read back rounded (0.63 as 0.6299999952), which is nobody's edit: with `like`, levels that near count as the ones there. */
+function geometryModel(p,like=null){const n=clone(p);delete n.cloud;delete n.selectedPattern;for(const c of like?n.channels??[]:[]){const was=like.channels?.find(row=>row.id===c.id);for(const k of ['volume','pan'])if(Number.isFinite(was?.[k])&&Math.abs(was[k]-c[k])<=1e-5)c[k]=was[k];}for(const c of n.audioClips??[]){delete c.cloudRaw;delete c.cloudRuntime;for(const k of ['start','length','offset','engineLoaded','engineTrackId','engineClipId','engineState','cloudTrackIndex'])delete c[k];}return n;}
 const moveLane=lane=>lane&&['audio','vocal'].includes(lane.kind)&&!['pattern','instrument','midi','backing'].includes(lane.trackType)&&lane.id!=='backing'&&!lane.id.startsWith('backing:');
 const nativeInventory=(state,projectId)=>{
  if(state?.session?.projectId!==projectId||state.projectId!==undefined&&state.projectId!==projectId||state.transport?.is_playing!==false)throw new Error('Read the stopped original native project before moving its audio.');
@@ -106,7 +106,7 @@ export class AudacityGeometryHistory{
   if(this.active||this.pending.has(c.projectId))throw new Error('Verify the pending clip geometry receipt before another edit.');
   const old=before.audioClips??[],next=after.audioClips??[];
   const routing=old.filter(o=>{const n=next.find(row=>row.id===o.id);return n&&(n.track!==o.track||n.laneId!==o.laneId);});if(routing.length)return this.commitMove(before,after,routing,c);
-  if(key(geometryModel(before))!==key(geometryModel(after)))throw new Error('Finish the clip move or trim separately from other project edits. Cross-track moves require the dedicated Studio route.');
+  if(key(geometryModel(before))!==key(geometryModel(after,before)))throw new Error('Finish the clip move or trim separately from other project edits. Cross-track moves require the dedicated Studio route.');
   if(!Number.isFinite(before.bpm)||before.bpm<=0)throw new Error('A valid project tempo is required for audio geometry.');
   const changes=old.map(o=>({old:o,next:next.find(n=>n.id===o.id)})).filter(({old:o,next:n})=>n&&['start','length','offset'].some(k=>n[k]!==o[k]));
   if(!changes.length)return false;
@@ -164,7 +164,7 @@ export class AudacityGeometryHistory{
   const changed=before.audioClips.filter(o=>{const n=after.audioClips.find(row=>row.id===o.id);return n&&['start','length','offset','track','laneId'].some(field=>o[field]!==n[field]);});
   if(routing.length!==1||changed.length!==1)throw new Error('Move one audio clip between tracks; vertical group moves need an atomic engine operation.');
   const old=routing[0],next=after.audioClips.find(row=>row.id===old.id),comparison=clone(after),comparable=comparison.audioClips.find(row=>row.id===old.id);Object.assign(comparable,{track:old.track,laneId:old.laneId});
-  if(key(geometryModel(before))!==key(geometryModel(comparison))||next.length!==old.length||next.offset!==old.offset)throw new Error('Finish the cross-track move separately from trims, gain or other edits.');
+  if(key(geometryModel(before))!==key(geometryModel(comparison,before))||next.length!==old.length||next.offset!==old.offset)throw new Error('Finish the cross-track move separately from trims, gain or other edits.');
   if(!Number.isFinite(before.bpm)||before.bpm<=0||!Number.isFinite(next.start)||next.start<0||old.offsetKnown!==true)throw new Error('A known source window and finite timeline position are required for cross-track movement.');
   const initial=await this.baseline(context);const row=initial.project.clips.find(clip=>clip.id===(old.cloudId||old.id));
   if(!row||row.laneId!==old.laneId||old.cloudRaw&&!sameSource(old.cloudRaw,row)||!close(row.startMs,old.start*60000/before.bpm)||!sameLength(row,old.length*60/before.bpm)||!close(row.audioOffsetSec,old.offset*60/before.bpm))throw new Error('The imported clip source or geometry changed during the cross-track gesture.');

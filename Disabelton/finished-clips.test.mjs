@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {carryFinished,carryKey,finishedClip,finishedClips,finishingChange} from './finished-clips.js';
-import {savedLater} from './cloud-pattern-history.js';
+import {finishedMeanwhile,savedLater} from './cloud-pattern-history.js';
 
 const take=(extra={})=>({id:'take-1',laneId:'lane-1',startMs:0,durationSec:3.387,sourceDurationSec:3.387,audioSourceId:null,...extra}),done=extra=>take({durationSec:3.386667,sourceDurationSec:3.386667,audioSourceId:'src-1',...extra});
 
@@ -36,4 +36,11 @@ test('the key Freestyle finds in the first take is no edit; a key someone change
  const view=key=>({savedMetadata:{key,scale:key&&'major'},outside:{bpm:120},patterns:[]});
  assert.ok(savedLater(view(null),view('C')));assert.ok(savedLater(view('C'),view(null)));assert.equal(savedLater(view('C'),view('D')),null);
  assert.deepEqual(carryKey({key:null,scale:null,bpm:1},{key:'C',scale:'major',bpm:2}),{key:'C',scale:'major',bpm:1});assert.deepEqual(carryKey({key:'A',scale:'minor'},{key:'C',scale:'major'}),{key:'A',scale:'minor'});
+});
+test('a take trimmed before its source arrived: the source says the trimmed length, and Undo keeps working',()=>{
+ const view=raw=>({outside:{audioClips:[{id:raw.id,cloudId:raw.id,start:0,length:raw.durationSec*2,sourceLength:raw.sourceDurationSec*2,cloudRaw:raw}]},patterns:[]}),trimmed=take({durationSec:1.2}),with1=more=>done({durationSec:1.2,...more}),short=with1({sourceDurationSec:1.2});
+ assert.deepEqual([...savedLater(view(trimmed),view(short)).clips.keys()],['take-1']);assert.deepEqual(finishedMeanwhile(view(trimmed),view(short)).baseline,view(short));
+ assert.equal(finishedClip(with1(),short),true,'a second later');assert.equal(finishedClip(short,with1()),true,'and put right again');
+ assert.equal(finishedClip(trimmed,with1({sourceDurationSec:5})),false,'another recording was put in');assert.equal(finishedClip(with1(),with1({audioSourceId:'src-2',sourceDurationSec:1.2})),false,'another source');
+ assert.equal(savedLater(view(trimmed),view(with1({sourceDurationSec:5}))),null);assert.equal(savedLater(view(trimmed),view(done({sourceDurationSec:1.2}))),null,'the trim was taken back elsewhere');
 });

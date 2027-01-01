@@ -5,8 +5,8 @@
 const near=(a,b)=>Math.abs(Number(a)-Number(b))<.02,fields=['start','length','offset','track','laneId','name','cloudRaw'],channelFields=['name','muted','color'],mixFields=[...channelFields,'volume','pan','mute','solo'];
 const same=(a,b)=>a===b||JSON.stringify(a)===JSON.stringify(b),idOf=clip=>clip.cloudId||clip.id;
 const placeOf=clip=>({track:clip.track,laneId:clip.laneId??null,start:clip.start,length:clip.length}),atPlace=(clip,place)=>near(clip.start,place.start)&&near(clip.length,place.length)&&(place.laneId!=null&&clip.laneId!=null?clip.laneId===place.laneId:clip.track===place.track);
-/** A clip by its id; one that had no id of its own yet by its place. */
-const find=(rows,row)=>rows.findIndex(clip=>idOf(clip)===row.id)>=0?rows.findIndex(clip=>idOf(clip)===row.id):row.pending?rows.findIndex(clip=>atPlace(clip,row.place)):-1;
+/** A clip by its id; one that has no id of its own yet, in the edit or in the picture (its Redo waits), by its place. */
+const find=(rows,row)=>{const own=rows.findIndex(clip=>idOf(clip)===row.id);return own>=0?own:rows.findIndex(clip=>(row.pending||clip.pending===true)&&!!row.place&&atPlace(clip,row.place));};
 function difference(before=[],after=[],keys){
  const next=new Map(after.map(row=>[idOf(row),row])),old=new Set(before.map(idOf)),change=[],gone=[];
  for(const row of before){const now=next.get(idOf(row)),key={id:idOf(row),pending:row.pending===true,place:placeOf(row)};if(!now){gone.push(key);continue;}const set={};for(const name of keys)if(!same(row[name],now[name]))set[name]=structuredClone(now[name]);if(Object.keys(set).length)change.push({...key,set});}
@@ -87,12 +87,18 @@ export class ProjectLayers{
  note(layer){const real=this.real();if(!real)return;const taken=new Set(this.lanes.values()),lanes=(real.cloud?.timelineLaneIds||[]).filter(id=>id&&!layer.lanesKnown?.has(id)&&!taken.has(id));for(const id of layer.lanesAdded||[])if(lanes.length)this.lanes.set(id,lanes.shift());for(const kind of ['clips','audioClips'])for(const row of layer[kind].added){const made=(real[kind]||[]).find(clip=>atPlace(clip,placeOf(row)));if(made)this.became.set(idOf(row),made.id);}}
  /** The lane Freestyle made for one that was shown before. */
  lane(id){return this.lanes.get(id)??id;}
- /** The id a clip has now. */
- known(id){return this.became.get(id)??id;}
+ /** The id a clip has now: every Redo makes it anew, with another one. */
+ known(id){for(let left=256;left--;){const next=this.became.get(id);if(next===undefined||next===id)break;id=next;}return id;}
  /** The clip of `project` that a clip on screen stands for. */
  find(shown,project=this.real()){
   const rows=(shown.patternId?project?.clips:project?.audioClips)||[],id=idOf(shown),now=this.known(id);
   return rows.find(clip=>clip.id===shown?.id&&idOf(clip)===id)||rows.find(clip=>idOf(clip)===id)||rows.find(clip=>clip.id===now)||(shown.pending?rows.find(clip=>atPlace(clip,placeOf(shown))):null)||null;
+ }
+ /** The clip of `project` (as it is on screen) that `id` stands for: itself, the one that took the place of a clip shown before Freestyle had
+  * made it, or the one still shown for a clip that is made already (Undo and Redo of it are waiting). */
+ standIn(id,project=this.draw(()=>this.project())){
+  if(!id||!project)return null;const rows=[...project.clips||[],...project.audioClips||[]],now=this.known(id),own=rows.find(clip=>clip.id===id)||rows.find(clip=>clip.id===now)||rows.find(clip=>this.became.has(clip.id)&&this.known(clip.id)===now);if(own)return own;
+  const row=this.coming.find(clip=>clip.id===id);return row&&rows.find(clip=>atPlace(clip,placeOf(row)))||null;
  }
  /** Clips on screen that Freestyle has not made yet. */
  get coming(){return this.list.flatMap(layer=>[...layer.clips.added,...layer.audioClips.added]);}

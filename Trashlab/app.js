@@ -176,7 +176,7 @@ import {STUDIO_API_OPERATIONS,StudioApiClient} from './studio-api-client.js';
 import {replaceLaneInstrument} from './lane-instrument-replace.js';
 import {studioEtag,adoptStudioWrite} from './studio-api-bridge.js';
 import {resolvePluginEditorBinding,resolveRestPluginEditorBinding} from './plugin-editor-binding.js';
-import {openCloudPanel,openProjectPicker,getCloudStatus} from './cloud-panel.js';
+import {openCloudPanel,openProjectPicker,pickerCheck,getCloudStatus} from './cloud-panel.js';
 import {hostFetch,prepareFreestyleMedia,bridgeDiagnostics} from './freestyle-host-transport.js';
 import {startEmbeddedStudio} from './freestyle-embed.js';
 import {RemoteTakes} from './remote-takes.js';
@@ -198,6 +198,7 @@ const uid=()=>crypto.randomUUID().slice(0,8), clone=x=>JSON.parse(JSON.stringify
 document.documentElement.style.setProperty('--playlist-gutter',`${PLAYLIST_GUTTER}px`);
 const colors=['#8fab99','#ae929b','#9aaac1','#b2a783','#98b2b1','#a798bc','#b39a85'];
 const engine=new CloudEngine();installHostRecording(engine,{host:freestyleHost(),request:options=>({laneId:laneToSend(options.laneId)||undefined,startSec:options.songStartSec,countInBeats:logicRegionTools?.countIn?.beats?.($('#lcd-signature')?.textContent)||0}),onHostEnded:()=>toggleRecord().catch(fail)});
+pickerCheck(()=>engine.assertNoTake());
 // Automation envelopes live inside clips ; the Playlist shows them as FL automation clips.
 const automationStore=new AutomationStore({call:(name,args,options)=>engine.session.call(name,args,options),studio:{call:(...args)=>restMixer.client.call(...args)},getProjectId:()=>engine.ready?project?.cloud?.projectId||project?.id||null:null});
 let selectedAutomationKey=null,automationLoadScope='',logicAutomation=null;const logicPluginParams=new Map();
