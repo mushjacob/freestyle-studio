@@ -16,7 +16,7 @@ function studio({line='open',opensIn=600,http=true,httpMs=400}={}){
   addEventListener:(type,run)=>(listeners[type]??=[]).push(run)};
  const engine={ready:true,loading:false,projectId:'p',loadVersion:1,selectedPattern:'one',heldNotes:new Map(),monitor,onStatus:message=>told.push(message),
   project:{channels:[{id:'keys',type:'instrument',laneId:'lane'}],cloud:{projectId:'p',rawProject:{lanes:[{id:'lane',pluginChain:[{position:0,pluginKey:'labs'}]}]}}},
-  session:{projectId:'p',trackId:'t',contextVersion:1,rawState:{studioApi:http},async call(_name,{arguments:body}){const at=now;await later_(httpMs);sent.push({via:'http',at,pitch:body.note,on:body.action==='note_on',lane:body.lane_id});return{response:{events:[{ok:true}]}};}},
+  session:{projectId:'p',trackId:'t',contextVersion:1,rawState:{studioApi:http},async call(_name,{arguments:body}){const at=now;await later_(typeof httpMs==='function'?httpMs(body):httpMs);sent.push({via:'http',at,pitch:body.note,on:body.action==='note_on',lane:body.lane_id});return{response:{events:[{ok:true}]}};}},
   async ensureMonitorReady(){monitor.starts++;if(line==='dead')throw new Error('no route');await later_(opensIn);open();for(const run of listeners.state||[])run();return true;}};
  if(line==='open')open();else away();
  const keys=new CloudInstrumentAudition({engine,setTimeout:later,clearTimeout:cancel,now:()=>now}),channel=engine.project.channels[0];
@@ -52,6 +52,20 @@ test('a connection that takes too long does not hold the notes back',async()=>{
 test('a note that fails on the open channel goes over HTTP; one the page may not send, too',async()=>{
  const s=studio();s.monitor.breaks=true;s.chord(48);await s.pass(1000);assert.deepEqual(s.sent.map(x=>[x.pitch,x.on]),[[48,true]]);
  const listen=studio();listen.monitor.controlGrant=()=>'read';listen.chord(48);await listen.pass(500);assert.equal(listen.sent[0].via,'http');assert.equal(listen.monitor.starts,0);
+});
+test('the answer to an HTTP note gets lost, or its note-off does: the note-off goes again, so nothing keeps sounding',async()=>{
+ const s=studio({line:'dead'}),call=s.engine.session.call,fails=[];s.engine.session.call=async(name,args)=>{const result=await call(name,args);if(fails.shift())throw new Error('network');return result;};
+ fails.push(true);s.chord(48);await s.pass(500);assert.equal(s.list(),'48+');await s.pass(1000);assert.equal(s.list(),'48+ 48-','it may sound: ended');await s.pass(9000);assert.equal(s.list(),'48+ 48-');
+ const up=s.chord(50);await s.pass(600);fails.push(true,true);up();await s.pass(9000);assert.equal(s.list(),'48+ 48- 50+ 50- 50- 50-','sent again until it arrives, then no more');
+ const again=s.chord(52);await s.pass(600);fails.push(true);again();await s.pass(450);const held=s.chord(52);await s.pass(8000);assert.equal(s.list().split(' ').slice(6).join(' '),'52+ 52- 52+','the key is down again: its voice is not ended');held();
+});
+test('a key struck while the note-off goes again is played after it, over the channel and over HTTP',async()=>{
+ const slow=body=>body.action==='note_off'?700:100,lose=s=>{const call=s.engine.session.call;let lost=false;s.engine.session.call=async(name,args)=>{const result=await call(name,args);if(!lost&&args.arguments.action==='note_off'){lost=true;throw new Error('network');}return result;};};
+ for(const back of [true,false]){
+  const s=studio({line:'dead',httpMs:slow});lose(s);const up=s.chord(48);await s.pass(1000);assert.equal(s.list(),'48+');up();await s.pass(700);assert.equal(s.list(),'48+ 48-','its answer got lost');
+  await s.pass(450);if(back){s.setLine('open');s.open();}const held=s.chord(48);await s.pass(1500);assert.equal(s.list(),'48+ 48- 48- 48+',back?'the channel is back':'HTTP only');assert.equal(s.sent.at(-1).via,back?'channel':'http');
+  await s.pass(9000);assert.equal(s.list(),'48+ 48- 48- 48+','the key is held, so its note is');held();await s.pass(1000);assert.equal(s.list(),'48+ 48- 48- 48+ 48-');
+ }
 });
 test('saves, reloads of the project, another pattern and a Stop on its way hold no note back',async()=>{
  for(const change of [s=>s.engine.loading=true,s=>s.engine.loadVersion++,s=>s.engine.session.contextVersion++,s=>s.engine.selectedPattern='two',s=>s.engine.audioPauseBarrier={done:false,promise:new Promise(()=>{})}]){

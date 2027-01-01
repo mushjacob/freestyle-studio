@@ -135,7 +135,7 @@ export class AblDeviceView{
  closeSessions(){for(const session of this.sessions.values())session.close();this.sessions.clear();}
  session(chain,plugin){
   const key=`${this.projectKey}|${this.laneFor(chain,plugin)}|${identity(plugin)}|${plugin.index}`;let session=this.sessions.get(key);
-  if(!session){const c=this.hooks.channelFor?.(this.laneFor(chain,plugin));session=new DeviceParamSession({channel:c,plugin,load:(channel,item)=>this.settled(()=>this.hooks.loadParameters(channel,item)),record:packet=>this.hooks.recordParameterStep?.(packet),historyScope:()=>this.hooks.historyScope?.(),refreshGui:detail=>this.hooks.refreshGui?.({...detail,laneId:this.laneFor(chain,plugin)}),idle:()=>this.hooks.idle?.(),log:(event,data)=>this.log(event,data),onError:error=>this.fail(error)});session.addEventListener('change',()=>this.repaintSession(session));this.sessions.set(key,session);}
+  if(!session){const c=this.hooks.channelFor?.(this.laneFor(chain,plugin));session=new DeviceParamSession({channel:c,plugin,load:(channel,item)=>this.settled(()=>this.hooks.loadParameters(channel,item)),record:packet=>this.hooks.recordParameterStep?.(packet),...this.hooks.knobTurns?{turns:this.hooks.knobTurns,quiet:()=>this.hooks.undoing?.()===true}:{},historyScope:()=>this.hooks.historyScope?.(),refreshGui:detail=>this.hooks.refreshGui?.({...detail,laneId:this.laneFor(chain,plugin)}),idle:()=>this.hooks.idle?.(),log:(event,data)=>this.log(event,data),onError:error=>this.fail(error)});session.addEventListener('change',()=>this.repaintSession(session));this.sessions.set(key,session);}
   else session.plugin=plugin;
   return session;
  }

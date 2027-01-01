@@ -257,7 +257,7 @@ export class AudacityWorkspace {
   // It shows at once and is saved after the edits before it. When the edit it is for was refused, there is nothing to take back: an older
   // one stays as it is.
   const step=this.steps.take(direction),shown=this.layers.lay(step?.[direction]),listed=step?.chain?.[direction]?.(),mark=selectionMark(this);mark.set(step?.selection?.[direction]);
-  return takeTurn(this,direction==='undo'?'Undo':'Redo',async()=>{if(step?.recorded===false)return false;const before=step?this.layers.real():null,result=await this.historyTurn(direction);redrawStep(this,step,direction,before);return result;},{settled:false}).then(result=>{shown();listed?.();return result;},error=>{shown();listed?.();mark.back();this.steps.giveBack(direction,step);throw error;});
+  return takeTurn(this,direction==='undo'?'Undo':'Redo',async()=>{if(step?.recorded===false)return false;const before=step?this.layers.asItIs():null,result=await this.historyTurn(direction);redrawStep(this,step,direction,before);return result;},{settled:false}).then(result=>{shown();listed?.();return result;},error=>{shown();listed?.();mark.back();this.steps.giveBack(direction,step);throw error;});
  }
  async historyTurn(direction){
   const context=this.cloudContext();this.envelopeView?.cancel();if(this.envelopeView)await this.envelopeView.controller.saveQueue;

@@ -110,8 +110,11 @@ export class CloudEngine{
  canonicalReadable(projectId){const s=this.session;if(!projectId||!s||s.closed||typeof s.call!=='function'||(s.projectId&&s.projectId!==projectId))return false;if(this.ready&&!this.loading)return !this.projectId||this.projectId===projectId;return !!this.loading&&this.provisionalProjectId===projectId;}
  canonicalScope(){return this.loading&&this.provisionalProjectId?this.provisionalProjectId:this.projectId;}
  connecting(){return !!this.loading&&!!this.provisionalProjectId;}
- /** Inside Freestyle a new project is opened through the app (host.openProject); this view follows its "project" event. */
- async create(title='Modesty session'){const data=await api('create_project',{title});const id=data?.project?.id||data?.projectId||data?.id;if(typeof id!=='string'||!id)throw new Error('Freestyle did not return the new project id.');await openHostProject(id);return data;}
+ /** A take belongs to the project it is recorded in: until it is saved, no other one is opened or made. */
+ assertNoTake(){if(this.recordingContext||this.recorder.recording||['connecting','stopping'].includes(this.recorder.state))throw new Error('Stop recording and finish saving the take before changing cloud projects.');}
+ /** Another project from a menu goes through the app (host.openProject); this view follows its "project" event. */
+ async openProject(projectId){this.assertNoTake();return openHostProject(projectId);}
+ async create(title='Modesty session'){this.assertNoTake();const data=await api('create_project',{title});const id=data?.project?.id||data?.projectId||data?.id;if(typeof id!=='string'||!id)throw new Error('Freestyle did not return the new project id.');await this.openProject(id);return data;}
  monitorContextTrackId(){const audioClips=(this.project?.audioClips||[]).filter(clip=>typeof clip.cloudId==='string'&&clip.cloudId&&clip.cloudId!=='backing');return (audioClips.find(clip=>clip.cloudId===this.session.trackId||clip.laneId===this.session.trackId)||audioClips[0])?.cloudId||this.session.trackId;}
  transportContextTrackId(){return this.monitor.projectId===this.projectId&&this.monitor.state!=='idle'&&this.monitor.trackId?this.monitor.trackId:this.monitorContextTrackId();}
  async startMonitor(){if(!this.ready||!this.projectId)throw new Error('Select or create a Freestyle cloud project first.');return this.monitor.start(this.projectId,this.monitorContextTrackId());}
@@ -165,6 +168,7 @@ export class CloudEngine{
   return job.promise;
  }
  async duplicate(title='Modesty session copy'){
+  this.assertNoTake();
   if(!this.ready||!this.projectId)throw new Error('Select or create a Freestyle cloud project first.');
   title=String(title).trim();if(!title)throw new Error('Give the project copy a title.');
   const sourceProjectId=this.projectId;
@@ -331,7 +335,7 @@ export class CloudEngine{
  async save(){await this.flush();return api('create_project_save',{project_id:this.projectId});}
  async exportMix(){await this.flush();const job=await this.session.exportMix();const jobId=job.jobId||job.job_id;if(!jobId)return job;this.onStatus('Freestyle is rendering the mix…');for(let i=0;i<60;i++){await new Promise(r=>setTimeout(r,2000));const state=await api('get_export_status',{project_id:this.projectId,job_id:jobId});if(state.status==='complete'||state.status==='completed')return {downloadUrl:state.export?.downloadUrl||state.downloadUrl,...state};if(['failed','error','cancelled'].includes(state.status))throw new Error(state.error||'The cloud render failed.');}return job;}
  async importSample(file,target,options={}){const channel=target?this.project?.channels.find(channel=>channel.id===target||channel.laneId===target||channel.cloudTrackId===target):null;return importCloudAudio(this,file,{...options,laneId:target?(channel?.laneId||channel?.cloudTrackId||target):options.laneId});}
- async importDawProject(file,format){if(file.size>25*1024*1024)throw new Error('Cloud DAW project imports are limited to 25 MB.');const tools=await(await bridgeFetch('modesty-bridge:/tools')).json(),schema=tools.tools.find(t=>t.name==='import_daw_project')?.inputSchema?.properties||{};const args={base64:await fileBase64(file),filename:file.name};if(schema.title)args.title=file.name.replace(/\.[^.]+$/,'');if(schema.format)args.format=format||(/\.flp$/i.test(file.name)?'flp':'logic');const r=await api('import_daw_project',args);const id=r.project?.id||r.projectId;if(id)await openHostProject(id);return r;}
+ async importDawProject(file,format){this.assertNoTake();if(file.size>25*1024*1024)throw new Error('Cloud DAW project imports are limited to 25 MB.');const tools=await(await bridgeFetch('modesty-bridge:/tools')).json(),schema=tools.tools.find(t=>t.name==='import_daw_project')?.inputSchema?.properties||{};const args={base64:await fileBase64(file),filename:file.name};if(schema.title)args.title=file.name.replace(/\.[^.]+$/,'');if(schema.format)args.format=format||(/\.flp$/i.test(file.name)?'flp':'logic');const r=await api('import_daw_project',args);const id=r.project?.id||r.projectId;if(id)await this.openProject(id);return r;}
 
  /** Record like the Freestyle Studio: microphone uplink, engine arm (startRecording), take_start; the take is the
   *  engine's own recording and is saved by finalizeRecording. `laneId` is the record track, `startSec` where it lands. */

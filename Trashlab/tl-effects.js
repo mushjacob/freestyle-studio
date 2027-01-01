@@ -6,6 +6,7 @@
  * SVG. Sound and storage stay in Freestyle: a drag is heard while it moves, its release is one Undo step.
  */
 import {LOOKS,EQ_KNOBS,FOCUSED,PEDAL_COLORS,PATTERN_HEIGHT,ARTS,lookOf,moduleLook,placeControls,patternMarkup} from './tl-effect-looks.js';
+import {createKnobTurns,turnedValue} from './knob-turns.js';
 import {pluginArtImage,watchPluginArt} from './tl-plugin-art.js';
 import {eqCurvePath,eqDisplayFrequency,eqTypeLabel,EQ_BAND_TYPES,EQ_LIMITS} from './eq-editor.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -112,21 +113,15 @@ class Parameter{
  constructor(card,item){this.card=card;this.index=item.index;this.id=item.id;this.name=item.name;this.views=new Set();this.before=null;this.shown=null;this.busy=0;}
  get row(){return this.card.controller?.parameters.find(row=>row.index===this.index)||null;}
  get control(){const row=this.row,control=row&&this.card.controller.parameterControl(row);if(control)this.last=control;return control||this.last;}
- get value(){return this.shown??this.card.controller?.parameterWriteValue?.(this.index)??this.control?.value;}
+ get value(){const controller=this.card.controller;return this.shown??turnedValue(controller,this.index)??controller?.historyPreviewValues?.get(this.index)??controller?.parameterWriteValue?.(this.index)??this.control?.value;}
  get text(){const control=this.control,row=this.row,value=this.value,tuner=this.card.tuner&&tunerText(this.name,value);if(tuner)return tuner;if(control.form!=='physical'&&row?.display){const text=String(row.display).trim();return row.unit&&!text.includes(row.unit)?`${text} ${row.unit}`:text;}return discrete(control)?this.card.choiceLabel(this,value):shortValue(control,value);}
  /** The settings of a pick-one control: [[value, words]]. */
  get choices(){const {min,max}=this.control;return Array.from({length:Math.round(max-min)+1},(_,index)=>[min+index,this.card.choiceLabel(this,min+index)]);}
  paint(){for(const view of this.views)view();}
  /** During a gesture: draw it, and let Freestyle hear it (at most one save in flight; the newest value wins). */
- preview(value){if(this.before===null)this.before=this.control?.value;this.shown=value;this.paint();this.card.editing.add(this);this.card.sendLive(this,value);}
- /** `group` collects this change so that one drag over two settings is one Undo step. */
- async commit(value=this.shown,group=null){
-  if(this.card.tuner&&Number.isFinite(value))value=tunerStop(this.name,value);
-  const before=this.before??this.control?.value;this.before=null;if(!Number.isFinite(value)){this.shown=null;this.card.editing.delete(this);this.paint();return;}
-  this.shown=value;this.paint();this.card.editing.add(this);const token=++this.busy;
-  try{await this.card.save(this,before,value,group);}finally{if(token===this.busy&&this.before===null){this.shown=null;this.card.editing.delete(this);this.card.paint();}}
- }
- set(value){this.before??=this.control?.value;return this.commit(clamp(value,this.control.min,this.control.max));}
+ preview(value){if(this.before===null)this.before=this.value;this.shown=value;this.paint();this.card.editing.add(this);this.card.sendLive(this,value);}
+ commit(value=this.shown){return this.card.commit([[this,value]]);}
+ set(value){this.before??=this.value;return this.commit(clamp(value,this.control.min,this.control.max));}
  get resetValue(){const row=this.row,control=this.control,value=control?.form==='physical'?row?.physicalDefault??row?.range?.rawDefault:row?.default;return Number.isFinite(Number(value))&&value!==null&&value!==undefined?Number(value):null;}
 }
 
@@ -184,22 +179,24 @@ class EffectCard{
  learn(){for(const row of this.controller.parameters){const control=this.controller.parameterControl(row);if(control&&discrete(control)&&named(row.display))this.labels.set(`${row.id}:${control.value}`,named(row.display));}}
  // ── writing
  sendLive(parameter,value){
-  if(this.chainBusy)return;// the slots are moving: the release saves the value
+  if(this.chainBusy||this.panel.deps.undoing?.())return;// the slots are moving, or an Undo is being carried out: the release saves the value
   if(this.controller.liveParameter(this.plugin,parameter.index,value)!=='unavailable')return;
   // No realtime channel for this control: save the newest value every so often while it moves.
   parameter.next=value;if(parameter.timer)return;parameter.timer=setTimeout(()=>{parameter.timer=null;if(parameter.before!==null&&!this.gone)Promise.resolve(this.controller.queueParameter(this.plugin,parameter.index,parameter.next)).catch(()=>{});},160);
  }
- async save(parameter,before,value,group=null){
-  clearTimeout(parameter.timer);parameter.timer=null;const row=parameter.row,form=parameter.control?.form;
+ /** What was turned is saved; `pairs` [[parameter,value]] of one gesture are one Undo step. */
+ async commit(pairs){
+  const changes=[];for(const [parameter,wanted]of pairs){const value=this.tuner&&Number.isFinite(wanted)?tunerStop(parameter.name,wanted):wanted,before=parameter.before??parameter.value;clearTimeout(parameter.timer);parameter.timer=null;parameter.before=null;parameter.shown=null;
+   if(!Number.isFinite(value)){this.editing.delete(parameter);parameter.paint();continue;}const token=++parameter.busy;this.editing.add(parameter);changes.push({parameter,token,index:parameter.index,id:parameter.id,name:parameter.name,form:parameter.control?.form,before,value});}
+  if(!changes.length)return;const {deps}=this.panel;
   try{
-   // An add, move or removal that is still running decides which slot this effect ends up in.
-   await this.panel.deps.settled?.(this);if(this.gone)return;this.controller.renumberSlot?.(this.plugin);
-   this.controller.liveParameter(this.plugin,parameter.index,value,{flush:true});const confirmed=parameter.control?.value;
-   if(!(this.controller.parameterWriteValue?.(parameter.index)===undefined&&confirmed===value))await this.controller.queueParameter(this.plugin,parameter.index,value);
-   if(this.gone)return;const after=parameter.control?.value;this.learn();
-   if(this.controller.parameterWriteValue?.(parameter.index)!==undefined)return;// a newer value is on its way and records the step
-   if(row&&Number.isFinite(before)&&Number.isFinite(after)&&Math.abs(before-after)>1e-9){const change={index:parameter.index,id:parameter.id,name:parameter.name,form,before,after};if(group)group.push(change);else this.panel.deps.record?.(this,[change]);}
-  }catch(error){if(!this.gone)this.panel.deps.fail(error);}
+   await deps.turns.save({controller:this.controller,changes,repaint:()=>this.paint(),send:async()=>{
+    // An add, move or removal that is still running decides which slot this effect ends up in.
+    await deps.settled?.(this);this.controller.renumberSlot?.(this.plugin);
+    await Promise.all(changes.map(({parameter,index,value})=>{this.controller.liveParameter(this.plugin,index,value,{flush:true});if(!(this.controller.parameterWriteValue?.(index)===undefined&&parameter.control?.value===value))return this.controller.queueParameter(this.plugin,index,value);}));this.learn();
+   },record:({changes:steps,place,scope})=>deps.record?.(this,steps.map(({index,id,name,form,before,value})=>({index,id,name,form,before,after:value})),{place,scope})});
+  }catch(error){if(!this.gone&&error?.name!=='AbortError')deps.fail(error);}
+  finally{for(const {parameter,token}of changes)if(token===parameter.busy&&parameter.before===null){this.editing.delete(parameter);}this.paint();}
  }
  // ── drawing
  item(row){const control=this.controller.parameterControl(row);if(!control)return null;let parameter=this.parameters.get(row.index);if(!parameter)this.parameters.set(row.index,parameter=new Parameter(this,row));return{id:isNativeEffect(this.plugin)?row.id:slug(row.name),name:row.name,control,parameter};}
@@ -313,7 +310,7 @@ class EffectCard{
   const write=(index,patch)=>{for(const [field,value]of Object.entries(patch)){const item=eq.bands[index].fields[field];if(!item)continue;const next=field==='enabled'?(value?1:0):value;if(item.parameter.value!==next)item.parameter.preview(next);}},row=this.doc.createElement('div');row.className='tl-bandrow';
   const all=()=>eq.bands.map(read);let paint;
   const select=index=>{this.band=clamp(index,0,eq.bands.length-1);const {fields}=eq.bands[this.band];for(const band of eq.bands)for(const item of Object.values(band.fields)){item.parameter.views.clear();item.parameter.views.add(()=>paint?.());}row.replaceChildren();const title=this.doc.createElement('b');title.className='tl-bandrow-n';title.textContent=String(this.band+1);row.append(title);if(fields.enabled)row.append(this.power(fields.enabled));if(fields.shape)row.append(this.choice(fields.shape,{label:'Shape'}));for(const [key,label]of [['gain_db','Gain'],['frequency_hz','Freq'],['q','Width']])if(fields[key])row.append(this.knob(fields[key],{label}));for(const item of knobs)item.parameter.views.clear();row.append(...knobs.map(item=>this.knob(item)));for(const item of [...Object.values(fields),...knobs])item.parameter.paint();paint?.();};
-  paint=this.eqGraph({bands:all,range:Math.max(18,eq.bands[0].fields.gain_db.control.max),selected:()=>this.band,select,move:(index,patch)=>write(index,patch),commit:async index=>{const changes=[];await Promise.all(Object.values(eq.bands[index].fields).filter(item=>item.parameter.before!==null).map(item=>item.parameter.commit(item.parameter.shown,changes)));if(changes.length&&!this.gone)this.panel.deps.record?.(this,changes);}});this.paintGraph=paint;
+  paint=this.eqGraph({bands:all,range:Math.max(18,eq.bands[0].fields.gain_db.control.max),selected:()=>this.band,select,move:(index,patch)=>write(index,patch),commit:index=>this.commit(Object.values(eq.bands[index].fields).filter(item=>item.parameter.before!==null).map(item=>[item.parameter,item.parameter.shown]))});this.paintGraph=paint;
   this.body.append(row);select(this.band);this.section('tl-fxc-choices',choices.map(item=>this.choice(item)));
  }
  /** The EQ slot keeps its bands outside the parameter list (getLaneEq / setLaneEqBand). */
@@ -360,7 +357,7 @@ class EffectCard{
   const box=this.doc.createElement('div');box.className='tl-rows';box.innerHTML=extra;for(const row of rows){const line=this.doc.createElement('div');line.className='tl-row';line.dataset.count=String(row.length);line.append(...row);box.append(line);}this.body.append(box);this.paintEq=()=>{for(const view of views)view();};this.paintEq();return true;
  }
  renderPlugin(){this.element.dataset.shape='plugin';this.body.innerHTML=`<button type="button" class="tl-fxc-open"><span aria-hidden="true">${esc((this.plugin.name||'?').trim().slice(0,1).toUpperCase())}${pluginArtImage(this.plugin)}</span><b>${esc(this.plugin.name||'Plug-in')}</b><small>Open its window</small></button>`;this.body.firstElementChild.addEventListener('click',event=>{event.stopPropagation();this.panel.run(()=>this.panel.deps.open(this));});}
- destroy(){this.gone=true;for(const parameter of this.parameters.values())clearTimeout(parameter.timer);this.element.remove();}
+ destroy(){this.gone=true;this.leaveViews?.();for(const parameter of this.parameters.values())clearTimeout(parameter.timer);this.element.remove();}
 }
 
 /**
@@ -368,12 +365,13 @@ class EffectCard{
  * controller(card), read(controller,plugin), refresh(controller)   parameter access for one slot
  * eq(card)                                                          LaneEqController for an EQ slot
  * bypass(card), remove(card), open(card), add(event)                slot actions
- * record(card,changes)                                              one Undo step per gesture
+ * turns · undoing()       knob-turns.js, and whether an Undo is being carried out
+ * record(card,changes,{place,scope})                                              one Undo step per gesture
  * parameterMenu(event,card,parameter), slotMenu(event,card)         context menus
  * mixer(row) → {gain,pan} each {value,known,enabled} · mix.preview / mix.commit(row,control,before,value)
  */
 export class EffectsPanel{
- constructor(deps){this.deps={fail:error=>console.error(error),log:()=>{},...deps};this.doc=deps.document||globalThis.document;this.cards=new Map();this.key=null;this.signatures=new Map();this.root=this.doc.createElement('div');this.root.className='tl-fxp';watchPluginArt(this.root);this.root.innerHTML=`<div class="tl-fxp-cards"></div><aside class="tl-fxp-mix"></aside><svg class="tl-fxp-defs" width="0" height="0" aria-hidden="true"><defs><linearGradient id="tl-knob-shade" x1="0" y1="0" x2="0" y2="1"><stop offset=".15" stop-color="#fff"/><stop offset="1" stop-color="#9a9a9a"/></linearGradient></defs></svg>`;this.list=this.root.children[0];this.mixHost=this.root.children[1];this.addButton=this.doc.createElement('button');this.addButton.type='button';this.addButton.className='tl-fxp-add';this.addButton.innerHTML=`${ICON.plus}<span>Add Effect</span>`;this.addButton.addEventListener('click',event=>{const anchor=event.currentTarget;this.run(()=>this.deps.add({currentTarget:anchor}));});}
+ constructor(deps){this.deps={fail:error=>console.error(error),log:()=>{},turns:createKnobTurns(),...deps};this.doc=deps.document||globalThis.document;this.cards=new Map();this.key=null;this.signatures=new Map();this.root=this.doc.createElement('div');this.root.className='tl-fxp';watchPluginArt(this.root);this.root.innerHTML=`<div class="tl-fxp-cards"></div><aside class="tl-fxp-mix"></aside><svg class="tl-fxp-defs" width="0" height="0" aria-hidden="true"><defs><linearGradient id="tl-knob-shade" x1="0" y1="0" x2="0" y2="1"><stop offset=".15" stop-color="#fff"/><stop offset="1" stop-color="#9a9a9a"/></linearGradient></defs></svg>`;this.list=this.root.children[0];this.mixHost=this.root.children[1];this.addButton=this.doc.createElement('button');this.addButton.type='button';this.addButton.className='tl-fxp-add';this.addButton.innerHTML=`${ICON.plus}<span>Add Effect</span>`;this.addButton.addEventListener('click',event=>{const anchor=event.currentTarget;this.run(()=>this.deps.add({currentTarget:anchor}));});}
  run(task){return Promise.resolve().then(task).catch(this.deps.fail);}
  /** The drawer is about to rewrite its HTML: keep the scroll position and the keyboard focus for the next render. */
  hold(){if(!this.root.isConnected)return;const active=this.doc.activeElement;this.held={left:this.list.scrollLeft,focus:this.root.contains(active)?active:null};}

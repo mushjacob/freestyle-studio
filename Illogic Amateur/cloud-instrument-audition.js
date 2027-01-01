@@ -21,6 +21,8 @@ export const LATE_NOTE_MS=140;
 export const STALE_MS=2500;
 /** Without HTTP notes (an older Freestyle) the queue waits this long for the channel. */
 const GIVE_UP_MS=6000,RETRY_MS=3000,HOT_MS=20000,PREVIEW_MS=250,LOOK_MS=15;
+/** A note-off that may not have arrived goes again after these waits. */
+export const OFF_AGAIN_MS=[400,1500,4000];
 const clone=value=>structuredClone(value),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const validId=value=>typeof value==='string'&&value.length>0&&value.length<=64;
 const abort=message=>Object.assign(new Error(message),{name:'AbortError',code:'audition_scope_changed'});
@@ -134,7 +136,19 @@ export class CloudInstrumentAudition{
    const events=result?.response?.events??result?.events??result?.structuredContent?.response?.events;ok=Array.isArray(events)?events.length>0&&events.every(item=>item?.ok!==false):result?.ok!==false;}
   catch(caught){error=caught;}
   this.log({route:'rest',on,laneId,note:note.pitch,velocity:on?note.velocity:0,sentMs:0,ackMs:this.now()-started,acknowledged:ok&&!error,trackId:result?.response?.events?.[0]?.track_id??null,error:error?String(error.message||error).slice(0,160):null});
-  if(!on)return;if(ok&&!error)this.sent(note,'rest');else this.drop(event,error||new Error('Freestyle did not queue the instrument note.'));
+  if(!on){if(!ok||error)this.quiet(note,event.again);return;}
+  if(ok&&!error)return this.sent(note,'rest');
+  this.drop(event,error||new Error('Freestyle did not queue the instrument note.'));
+  // The answer got lost, not the note: it may sound.
+  if(error&&!(error.status>=400&&error.status<500))this.quiet(note);
+ }
+ /** A voice that may still sound though its key is up: its note-off goes again, over the way that is open by then. */
+ quiet(note,again=OFF_AGAIN_MS){
+  if(!again.length)return;
+  this.later(()=>{
+   const event={on:false,note,again:again.slice(1)};if(this.heldNotes.has(note.key)||!this.belongs(event))return;
+   note.state='on';this.put(event);// in its turn: a key that is struck meanwhile comes after it
+  },again[0]);
  }
 
  /* ---- keys ---- */

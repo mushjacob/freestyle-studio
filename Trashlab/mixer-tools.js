@@ -430,6 +430,15 @@ export class MixerToolsController {
     if(hasMore&&(typeof nextCursor!=='string'||!nextCursor||nextCursor.length>512||nextCursor===cursor||!rows.length)||!hasMore&&nextCursor!=null)throw new Error('Studio API returned an invalid parameter continuation.');
     return{cursor:cursor??null,nextCursor:nextCursor??null,hasMore,summary:copyData(summary),rows,stale:false};
   }
+  /** What another reader of this plug-in, an Undo for one, was just told about the settings `indexes`. The next change here names it
+   * as the value it replaces; with an older one Freestyle would refuse that change. A list that is being read anew needs nothing. */
+  learnParameters(reader,indexes){
+    const state=this.parameterState,told=new Map();if(reader===this||state?.status!=='ready'||state.invalid||this.parameterPending)return false;
+    for(const page of reader?.parameterState?.pages||[])if(!page.stale)for(const row of page.rows)if(indexes.includes(row.index))told.set(row.index,row);
+    const knows=row=>told.get(row.index)?.id===row.id;if(!state.pages.some(page=>page.rows.some(knows)))return false;
+    try{this.assertParameterScope(state);}catch{return false;}
+    for(const page of state.pages)page.rows=page.rows.map(row=>knows(row)?copyData(told.get(row.index)):row);this.adoptParameterPages(state);return true;
+  }
   adoptParameterPages(state){
     this.assertParameterScope(state);const seen=new Set(),ids=new Set(),rows=[];
     for(const page of state.pages)for(const row of page.rows){if(seen.has(row.index)||ids.has(row.id))throw new Error('Studio API repeated a parameter across pages. Read the plugin again.');seen.add(row.index);ids.add(row.id);rows.push({...copyData(row),stale:!!page.stale});}
@@ -751,6 +760,9 @@ export class MixerToolsController {
     entry={key,plugin,index,value};entry.promise=new Promise((resolve,reject)=>{entry.resolve=resolve;entry.reject=reject;});pending.set(key,entry);
     this.parameterWrites.chain=this.parameterWrites.chain.then(async()=>{
       if(pending.get(key)!==entry)return;
+      // Another change of this chain is on its way, or its answer got lost: wait for it, and look for ourselves what became of it.
+      for(let i=0;this.pluginMutation?.inFlight&&i<500;i++)await new Promise(resolve=>setTimeout(resolve,40));
+      if(this.pluginMutation?.requiresInspection&&!this.pluginMutation.inFlight)await this.inspectPluginOperation().catch(()=>{});
       if(!this.parametersIdle||this.staleParameter(index))await this.parameterReady(index).catch(()=>{});
       if(pending.get(key)!==entry)return;pending.delete(key);inflight.set(key,entry);
       try{entry.resolve(await this.parameter(entry.plugin,entry.index,entry.value));}catch(error){entry.reject(error);}finally{if(inflight.get(key)===entry)inflight.delete(key);}

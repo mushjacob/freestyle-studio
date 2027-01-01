@@ -66,6 +66,8 @@ export class ProjectLayers{
   if(this.shown?.real!==real||this.shown.version!==this.version){const claimed=new Set(),made=new Map(this.lanes);this.shown={real,version:this.version,project:this.list.reduce((project,layer)=>{const before=new Set(claimed),next=layOver(project,layer,claimed,made);layer.claims=[...claimed].filter(id=>!before.has(id));return next;},real)};}
   return this.shown.project;
  }
+ /** The saved project as it is now: an edit changes its clips in place. */
+ asItIs(){const real=this.real();return real&&copy(real);}
  /** Runs `fn` with the project as it is on screen. */
  draw(fn){this.drawing++;try{return fn();}finally{this.drawing--;}}
  /** `change(project)` changes a copy of what is on screen; its difference shows at once.

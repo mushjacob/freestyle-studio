@@ -1,5 +1,4 @@
 import {turnsDone} from './audacity-turns.js';
-import {openHostProject} from './freestyle-host-transport.js';
 import {ProjectSaveController} from './audacity-project-save.js';
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -14,7 +13,7 @@ export class AudacityProjectSaveDialog {
    flush:async()=>{await turnsDone(workspace);await workspace.envelopeView?.controller.saveQueue;await workspace.engine.flush();},
    cloudCall:(name,args)=>workspace.engine.session.call(name,args),
    // Inside Freestyle the open project belongs to the host Studio: open the copy through the app (the view follows its "project" event).
-   openProject:id=>openHostProject(id),
+   openProject:id=>workspace.engine.openProject(id),
    onChange:()=>this.render()
   });
  }

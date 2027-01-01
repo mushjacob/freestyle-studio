@@ -13,7 +13,7 @@ function setup(on={}){
   if(args.expected_revision!==undefined&&args.expected_revision!==saved.revision)throw Object.assign(new Error('Changed.'),{code:'revision_conflict'});
   saved.points=structuredClone(args.points);saved.revision++;await on.written?.(writes.length,{other});return structuredClone({ok:true,envelope:saved});
  };
- const curve=new InlineEnvelopeController({cloudCall,getProject:()=>project,getClipBinding:()=>'b',prepareWrite:()=>on.hold?new Promise(done=>free.push(done)):Promise.resolve(),onError:error=>errors.push(error.message)});
+ const curve=new InlineEnvelopeController({cloudCall,getProject:()=>project,getClipBinding:()=>'b',prepareWrite:()=>on.hold?new Promise((done,fail)=>free.push(()=>on.refuse?.()?fail(new Error('Not now.')):done())):Promise.resolve(),onError:error=>errors.push(error.message)});
  const edit=(index,value)=>{curve.begin(clip);curve.move(index,{timeSec:saved.points[index].timeSec,value});return curve.commit().then(()=>'saved',error=>error.message);};
  return{curve,clip,saved,other,edit,writes,errors,next:async()=>{while(!free.length)await tick();free.shift()();},values:()=>saved.points.map(row=>row.value),shown:()=>curve.get(clip).points.map(row=>row.value)};
 }
@@ -44,4 +44,14 @@ test('a point in the hand while the change is found is put back, not sent',async
 test('read again by hand while an edit waits or a point is held: the change is still found',async()=>{
  const t=setup({hold:true});await t.curve.load(t.clip);const first=t.edit(1,.2);t.other(3,.1);await t.curve.load(t.clip,{force:true});await t.next();assert.match(await first,/changed meanwhile/);assert.equal(t.writes.length,0);
  const u=setup();await u.curve.load(u.clip);u.curve.begin(u.clip);u.curve.move(2,{timeSec:2,value:.3});u.other(3,.1);await u.curve.load(u.clip,{force:true});await assert.rejects(u.curve.commit(),/changed meanwhile/);assert.deepEqual(u.values(),[1,1,1,.1]);
+});
+test('a curve that arrived while an edit waited is read again when that edit is given up, and can be edited at once',async()=>{
+ let refuse=true;const t=setup({hold:true,refuse:()=>refuse});await t.curve.load(t.clip);const edit=t.edit(1,.2);t.other(3,.1);await t.curve.load(t.clip,{force:true});assert.deepEqual(t.shown(),[1,.2,1,1],'the waiting edit stays on screen');
+ await t.next();assert.equal(await edit,'Not now.');for(let i=0;i<10;i++)await tick();
+ assert.equal(t.writes.length,0);assert.deepEqual(t.shown(),[1,1,1,.1],'what Freestyle holds, without another edit');refuse=false;const again=t.edit(1,.3);await t.next();assert.equal(await again,'saved');assert.deepEqual(t.values(),[1,.3,1,.1]);
+});
+test('the curve read again does not go over an edit begun meanwhile',async()=>{
+ let refuse=true,reads=0;const t=setup({hold:true,refuse:()=>refuse,read:async n=>{reads=n;if(n===3)await new Promise(done=>setTimeout(done,20));}});await t.curve.load(t.clip);const edit=t.edit(1,.2);t.other(3,.1);await t.curve.load(t.clip,{force:true});
+ await t.next();assert.equal(await edit,'Not now.');await tick();assert.equal(reads,3);refuse=false;const next=t.edit(2,.4);assert.deepEqual(t.shown(),[1,1,.4,1]);await new Promise(done=>setTimeout(done,40));assert.deepEqual(t.shown(),[1,1,.4,1],'still in the hand of the person');
+ await t.next();assert.match(await next,/changed meanwhile/);for(let i=0;i<10;i++)await tick();assert.deepEqual(t.values(),[1,1,1,.1]);assert.deepEqual(t.shown(),t.values());
 });

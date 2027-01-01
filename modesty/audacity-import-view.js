@@ -161,7 +161,7 @@ export class AudacityImportView{
   try{for(const job of this.records){
    if(!pendingPhases.has(job.phase))continue;if(held&&held.batch!==job.batch)release();
    try{held??={batch:job.batch,turn:await holdTurn(w,job.kind==='track'?'Add track':'Import audio',{alone:true,settled:false})};}catch(error){job.phase='failed';job.error=error;job.placeholder?.remove();job.layer?.end();if(job.step)w.steps.forget(job.step);w.onError(error);continue;}
-   await job.shown;const step=job.step||this.records.find(other=>other.batch===job.batch&&other.step)?.step||null;if(step){step.before??=w.layers?.real();w.step=step;}
+   await job.shown;const step=job.step||this.records.find(other=>other.batch===job.batch&&other.step)?.step||null;if(step){step.before??=w.layers?.asItIs();w.step=step;}
    try{
    try{w.assertOwnedEditsSettled?.({except:w.importHistory?.owns(job)?'import':undefined});}catch{job.phase='awaiting-gesture';this.status('Verify or recover the pending cloud edit to import the retained audio files.');break;}
    if(this.blocked()||e.playing||w.paused||e.playAttempt||e.recorder?.recording){job.phase='awaiting-gesture';this.status('Stop audio to import the retained audio files.');break;}

@@ -30,7 +30,7 @@ export function takeTurn(w,label,action,{within=false,show=null,mix=false,step=n
  const kept=()=>{try{return w.ownedView?.(step)?.past?.get(project)?.length||0;}catch{return 0;}},logged=()=>(w.ownedHistoryPast?.get(project)||[]).filter(kind=>kind===step).length;
  const task=editQueue(w).enqueue(label,async()=>{
   await free(w);if(project!==scopeOf(w))throw Object.assign(new Error('The project was changed before this edit was saved.'),{name:'AbortError'});
-  if(settled)w.assertOwnedEditsSettled?.();const had=step?kept():0,log=step?logged():0,before=mine&&w.layers?.real();w.step=mine;w.turnMark=mark;
+  if(settled)w.assertOwnedEditsSettled?.();const had=step?kept():0,log=step?logged():0,before=mine&&w.layers?.asItIs();w.step=mine;w.turnMark=mark;
   try{return await own(w,action);}
   finally{
    if(step&&w.recordOwnedHistory)for(let more=kept()-had-(logged()-log);more>0;more--)w.recordOwnedHistory(step,project);
