@@ -107,16 +107,20 @@ export class HeldEdits{
  }
  /** Undo of the newest step that is not saved yet: the screen goes back at once. Returns what ends this, or null when
   * everything is saved (the history shows its own step then). Its `refused()` says that the step this press was for was not saved:
-  * there is nothing to undo then, least of all the step before it. */
- undo(){
+  * there is nothing to undo then, least of all the step before it. `older`: how many saved steps there are to undo. */
+ undo({older=1}={}){
   const {engine}=this,step=this.layers.findLast(layer=>!layer.frozen&&!layer.undone&&layer.step!==false&&(layer.under||layer.base));let frozen=step&&(step.under||step.base);
   // The engine has it already: the edits it still has to send first, then those on their way.
   const batch=step?null:[engine.pending&&(engine.pendingBatch||={}),engine.sending&&(engine.sendingBatch||={})].find(item=>item&&!item.undone)||null;
   let shown=null;if(step){step.undone=true;try{shown=step.hide?.();}catch{}}
   else if(batch){batch.undone=true;frozen=engine.pending&&batch===engine.pendingBatch?engine.sending||engine.localBase||engine.snapshot:engine.snapshot;}
-  if(!frozen)return null;this.undone((step||batch).from);const taken={item:step||batch,after:clone(this.base)},ends=this.freeze(frozen,shown),end=()=>{const at=this.taken.indexOf(taken);if(at>=0)this.taken.splice(at,1);ends();};this.taken.push(taken);
+  if(!frozen){this.passed(older);return null;}this.undone((step||batch).from);const taken={item:step||batch,after:clone(this.base)},ends=this.freeze(frozen,shown),end=()=>{const at=this.taken.indexOf(taken);if(at>=0)this.taken.splice(at,1);if(!this.taken.some(other=>other.item))this.taken=[];ends();};this.taken.push(taken);
   end.refused=()=>!!(step?step.refused||step.batch?.refused||step.later?.():batch?.refused);return end;
  }
+ /** An Undo of something else: the next Redo is for that, and not for what was taken back here before it. */
+ passed(older=1){if(this.taken.length&&older>this.taken.filter(taken=>!taken.item).length)this.taken.push({});}
+ /** A Redo that something else has answered. */
+ answered(){if(this.taken.length&&!this.taken.at(-1).item)this.taken.pop();}
  /** Redo of what Undo took back before it was saved: it is on screen again at once. Returns what ends this, or null. */
  redo(){
   const taken=this.taken.pop(),{item,after}=taken||{};if(!item||!after||item.refused)return null;
