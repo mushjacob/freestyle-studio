@@ -129,9 +129,10 @@ import {collectPatternPreviewEvents,patternPreviewSvg,patternLengthBeats} from '
 import {setPatternLengthBars,growPatternForNotes} from './pattern-length.js';
 import {BAR,GAP,LINKED_STEPS,MAX_STEPS,PITCH,fitRow,gridColumns,gridView,keepFarSteps,lengthAfter} from './rack-grid.js';
 import {NoteRecorder,pruneScoreLog,scoreLogToNotes} from './note-recorder.js';
-import {growingTake,ownTakeClip,takeBars,ClipsFollowPattern,MAX_TAKE_BARS} from './growing-take.js';
+import {growingTake,ownTakeClip,ownTakeStart,takeBars,takeLoop,TakePlace,ClipsFollowPattern,MAX_TAKE_BARS} from './growing-take.js';
 import {OwnTake,placeOwnTake} from './own-take.js';
-import {RecordedTakes,TAKE_DAYS,addTakeWhenPossible,afterRefusal,channelInPattern,hasTake,missingNotes,noteKeys,takeIn} from './recorded-take.js';
+import {historyFree,saveClipLengths,tempoToKeep} from './clip-follow.js';
+import {RecordedTakes,TAKE_DAYS,addTakeWhenPossible,afterRefusal,channelInPattern,channelOfTake,starterOnItsWay,hasTake,missingNotes,noteKeys,takeIn} from './recorded-take.js';
 import {computePlaylistGesture} from './playlist-edits.js';
 import {trimPlaylistClipStart,playlistTrimEdge} from './playlist-trim.js';
 import {slipPlaylistClipContents} from './playlist-slip.js';
@@ -557,32 +558,31 @@ function patternLengthsNow(){return new Map((project?.patterns||[]).map(pattern=
 function followsPatternLength(clip,beats){const raw=clip?.cloudRaw||{},ms=beats*60000/project.bpm;return !!clip?.cloudId&&Math.round(Number(raw.repeatCount??1))===1&&raw.windowMs==null&&!Number(raw.offsetMs)&&!Number(raw.loopPhaseMs)&&Math.abs(Number(raw.durationMs)-ms)<1&&(raw.loopDurationMs==null||Math.abs(Number(raw.loopDurationMs)-Number(raw.durationMs))<1)&&Math.abs(clip.length-beats)<1e-6;}
 function followPatternLengths(before){
  const grown=[...before].map(([id,beats])=>{const pattern=project.patterns.find(row=>row.id===id);return pattern&&{id,before:beats,after:patternLengthBeats(pattern)};}).filter(change=>change&&Math.abs(change.after-change.before)>1e-9);
- const followers=grown.flatMap(change=>(project.clips||[]).filter(clip=>clip.patternId===change.id&&followsPatternLength(clip,change.before)).map(clip=>({placementId:clip.cloudId,patternCloudId:project.patterns.find(row=>row.id===change.id)?.cloudId??change.id,from:Math.round(Number(clip.cloudRaw.durationMs)),to:Math.round(change.after*60000/project.bpm)})));
+ const followers=grown.flatMap(change=>(project.clips||[]).filter(clip=>clip.patternId===change.id&&followsPatternLength(clip,change.before)).map(clip=>({placementId:clip.cloudId,patternCloudId:project.patterns.find(row=>row.id===change.id)?.cloudId??change.id,from:change.before,to:change.after/* beats */})));
  if(!followers.length)return;const scope=JSON.stringify(fileImportScope());
  engine.flush().then(async()=>{
-  if(JSON.stringify(fileImportScope())!==scope||!engine.ready)return;
-  const history=engine.patternHistory,label=followers.length===1?'Fit pattern clip':'Fit pattern clips';let pending=null;
+  const here=()=>JSON.stringify(fileImportScope())===scope&&engine.ready,history=engine.patternHistory;if(!here())return;
+  // A microphone take that ends with these notes keeps its Undo step open until its audio is saved: the clips follow then.
+  const changed=shown=>grown.some(change=>{const pattern=shown?.patterns?.find(row=>row.id===(engine.savedPatternIds?.[change.id]??change.id));return !pattern||Math.abs(patternLengthBeats(pattern)-change.after)>1e-9;});
+  // The notes wait for that, too: the pattern is saved first, then its clips follow.
+  const unsaved=()=>!!(engine.held?.any||engine.pending||engine.inFlight);
+  if(!await historyFree(history,here,{unsaved})||changed(project)||changed(engine.project))return clientLog('pattern-clip-follow',{skipped:true});
+  const label=followers.length===1?'Fit pattern clip':'Fit pattern clips';let pending=null;
   // FL: one step. The fit joins the pattern step it follows; only when that
   // step is not the journal's newest (or spans patterns) is it its own step.
   const patternIds=[...new Set(followers.map(item=>item.patternCloudId))],undo=()=>patchPlacementDurations(followers,'from'),redo=()=>patchPlacementDurations(followers,'to'),detail={clips:followers.length};
   let joined=false;
-  try{pending=patternIds.length===1?history.beginFollow?.(patternIds[0]):null;joined=!!pending;if(!pending)pending=history.beginExternalStep({kind:'pattern_clip_follow',label});await redo();if(joined)history.finishFollow(pending,{undo,redo,detail});else history.finishExternalStep(pending,{detail,undo,redo});pending=null;renderAll();clientLog('pattern-clip-follow',{clips:followers.length,ms:followers[0].to,joined});}
+  try{pending=patternIds.length===1?history.beginFollow?.(patternIds[0]):null;joined=!!pending;if(!pending)pending=history.beginExternalStep({kind:'pattern_clip_follow',label});await redo();if(joined)history.finishFollow(pending,{undo,redo,detail});else history.finishExternalStep(pending,{detail,undo,redo});pending=null;renderAll();clientLog('pattern-clip-follow',{clips:followers.length,beats:followers[0].to,joined});}
   catch(error){if(pending)(joined?history.failFollow(pending,error):history.failExternalStep(pending,error));clientLog('pattern-clip-follow',{failed:true,joined,code:error?.code??null,error:String(error?.message||error).slice(0,200)});}
  }).catch(()=>{});
 }
 /** Guarded saved writes for the follow step: each placement must still have
  * the other side's duration (the step refuses, never overwrites newer data). */
 async function patchPlacementDurations(rows,side){
- const other=side==='to'?'from':'to';let sent=0;
- try{for(const item of rows){
-  const raw=await savedRaw(),row=raw.placements.find(entry=>entry.id===item.placementId);
-  if(!row||Math.abs(Number(row.durationMs)-item[other])>=1||row.windowMs!=null||Number(row.offsetMs)||Math.round(Number(row.repeatCount??1))!==1)throw Object.assign(new Error('The pattern clip changed after its length followed the pattern; it will not be overwritten.'),{dispatched:sent===0,historyNotApplied:sent===0});
-  const scope=fileImportScope(),ms=item[side];sent++;
-  await engine.session.action('update_pattern_placement',{placement_id:item.placementId,placement:{busId:row.busId||'master',durationMs:ms,...row.loopDurationMs!=null?{loopDurationMs:ms}:{}}},{refresh:false,expectedContext:{projectId:scope.projectId,trackId:scope.trackId,contextVersion:engine.session.contextVersion||0},ifMatch:JSON.stringify(raw.timelineRevision),idempotencyKey:laneMoveKey()});
- }
- const saved=(await savedRaw()).placements;if(rows.some(item=>Math.abs(Number(saved.find(entry=>entry.id===item.placementId)?.durationMs)-item[side])>=1))throw Object.assign(new Error('Freestyle has not confirmed the pattern clip length.'),{operationUncertain:true});
- return{clips:rows.length,side};}
- catch(error){if(sent>0&&error.operationUncertain===undefined)error.operationUncertain=error.explicitRejection!==true;throw error;}
+ return saveClipLengths(rows,side,{bpm:project.bpm,read:savedRaw,write:({row,raw,ms})=>{
+  const scope=fileImportScope();
+  return engine.session.action('update_pattern_placement',{placement_id:row.id,placement:{busId:row.busId||'master',durationMs:ms,...row.loopDurationMs!=null?{loopDurationMs:ms}:{}}},{refresh:false,expectedContext:{projectId:scope.projectId,trackId:scope.trackId,contextVersion:engine.session.contextVersion||0},ifMatch:JSON.stringify(raw.timelineRevision),idempotencyKey:laneMoveKey()});
+ }});
 }
 /** clips:batch receipts paint at once: the session projects the sent ops and
  * the returned inserted cards; only an insufficient receipt reads canonically. */
@@ -4353,10 +4353,16 @@ let lastLoopBeats=null;
 
 /** Record pressed while Freestyle saves the last take: the button is lit and the next take starts by itself. Pressed again: it does not. */
 var nextTake=null;
-async function recordingTurn(){const ready=engine.recordingReady?.();if(!ready)return true;const turn=nextTake={},projectId=engine.projectId;paintRecordingButton();await ready;if(nextTake!==turn)return false;nextTake=null;paintRecordingButton();return projectId===engine.projectId;}
+/** Freestyle adds the track and the clip of a new project's first sounds a few seconds after it is opened. A take that began before
+ * would stand beside them. Null: they are there, or nothing is on its way. */
+function starterReady(){
+ const opened=engine.patternHistory?.openedAt||0,waiting=()=>starterOnItsWay(engine.session.rawProject,Date.now()-opened);if(!waiting())return null;
+ return(async()=>{const projectId=engine.projectId,until=Date.now()+8000;while(engine.projectId===projectId&&waiting()&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,50));})();
+}
+async function recordingTurn(ready=engine.recordingReady?.()||starterReady()){if(!ready)return true;const turn=nextTake={},projectId=engine.projectId;paintRecordingButton();await ready;if(nextTake!==turn)return false;nextTake=null;paintRecordingButton();return projectId===engine.projectId;}
 function paintRecordingButton(){
  recording=!!engine.recorder.recording;const button=$('#record'),starting=engine.recordingContext?.state==='starting'||engine.recorder.state==='connecting',saving=engine.recordingContext?.state==='stopping'||engine.recorder.state==='stopping';
- button.classList.toggle('record-armed',flRecord.waiting);button.classList.toggle('recording',recording||!!nextTake||!!noteRec||mirrorUi?.controller?.recorder?.state==='recording');button.disabled=saving&&!engine.recordingReady;button.setAttribute('aria-busy',String(starting||saving||!!nextTake));button.title=nextTake?'Recording starts as soon as the last take is saved (click to cancel)':noteRec?.mirror?'Stop MIDI recording':saving?'Saving microphone take…':starting?'Cancel microphone connection':recording?'Stop and save microphone recording':'Record microphone';button.setAttribute('aria-label',button.title);
+ button.classList.toggle('record-armed',flRecord.waiting);button.classList.toggle('recording',recording||!!nextTake||!!noteRec||mirrorUi?.controller?.recorder?.state==='recording');button.disabled=saving&&!engine.recordingReady;button.setAttribute('aria-busy',String(starting||saving||!!nextTake));button.title=nextTake?'Recording starts in a moment (click to cancel)':noteRec?.mirror?'Stop MIDI recording':saving?'Saving microphone take…':starting?'Cancel microphone connection':recording?'Stop and save microphone recording':'Record microphone';button.setAttribute('aria-label',button.title);
 }
 // FL's recording filter (right-click Record): Audio and/or Notes. Notes are captured from the typing keyboard and Web MIDI, then merged into the selected pattern as one undo step.
 const RECORD_FILTER_KEY='vegetable:record-filter';let noteRec=null;const ownTake=engine.ownTake=new OwnTake();
@@ -4499,23 +4505,23 @@ function noteRecordClock(session){
 }
 /** Record armed while stopped (FL: recording waits for Play): the take's origin is where playback actually starts, not the parked cursor. */
 function anchorNoteRecording(session,clock){
- followSavedTake(session);const own=ownTake.now?.clip,bar=Math.floor(clock.raw/4+1e-6)*4;
+ followSavedTake(session);const loop=takeLoop(clock.tick,clock.raw),own=ownTake.now?.clip,bar=ownTakeStart(clock.raw,loop);
  // The take's own clip is where the song really started.
  if(own&&Math.abs(own.start-bar)>1e-6){own.start=bar;for(const item of [...project.clips,...session.clips||[]])if(item.id===own.id)item.start=bar;renderPlaylist();}
- const p=project.patterns.find(item=>item.id===session.patternId),grow=session.mirror||!p?null:growingTake(project,p,{mode,beat:clock.raw});if(p)growTake(session,grow,p);
+ const p=project.patterns.find(item=>item.id===session.patternId),grow=session.mirror||!p?null:growingTake(project,p,{mode,beat:clock.raw,loop});if(p)growTake(session,grow,p,clock.raw);
  const length=clock.length||session.length||4,phase=grow?grow.startBeat:clock.phase??((clock.raw%length)+length)%length;
  Object.assign(session,{rawStart:clock.raw,phaseStart:phase,lastBeat:phase,lastPhase:phase,loops:0,length,anchored:true});
- session.recorder.start({startBeat:phase,patternLengthBeats:length,loop:!grow});
+ session.recorder.start({startBeat:phase,patternLengthBeats:length,loop:!grow,...grow&&{maxBeat:MAX_TAKE_BARS*4}});
 }
 /** The take's pattern gets longer on screen while it is played (growing-take.js); it is saved with the notes. In pattern mode the
  * engine plays the pattern with room for the longest take, so that it does not start again under it. */
-function growTake(session,grow,p){
- session.grow=grow;session.bars??=patternLengthBeats(p)/4;engine.previewBars=grow&&mode==='pattern'?MAX_TAKE_BARS:0;
+function growTake(session,grow,p,raw){
+ session.grow=grow;session.place=grow?new TakePlace({raw,startBeat:grow.startBeat,round:grow.clipId?0:MAX_TAKE_BARS*4}):null;session.bars??=patternLengthBeats(p)/4;engine.previewBars=grow&&mode==='pattern'?MAX_TAKE_BARS:0;
  // In pattern mode every clip that shows the whole pattern gets longer with it.
  if(grow&&!session.clips)session.clips=project.clips.filter(clip=>grow.clipId?clip.id===grow.clipId:mode==='pattern'&&clip.patternId===p.id&&Math.abs(clip.length-session.bars*4)<.02).map(({id,length,start})=>({id,length,start}));
 }
-function showGrownTake(session,p,beat){
- if(!session.grow)return p;const bars=takeBars(beat,session.bars);
+function showGrownTake(session,p){
+ if(!session.grow)return p;const {place}=session,beat=place.reach,loop=session.grow.clipId?takeLoop(engine.positionAt?.(),place.raw):null,bars=takeBars(beat,Math.max(session.bars,session.shownBars||0),{end:loop?loop.end-place.origin:Infinity});session.shownBars=bars;
  if(patternLengthBeats(p)<bars*4-1e-6)setPatternLengthBars(p,bars);
  for(const own of session.clips||[]){const clip=project.clips.find(item=>item.id===own.id);if(!clip)continue;clip.length=Math.max(own.length,Math.min(bars*4,Math.max(clip.length,beat)));const node=$(`#track-lanes [data-clip="${CSS.escape(clip.id)}"]`);if(node){node.style.width=`calc(${clip.length/4} * var(--bar))`;if(mode==='song')recordingFollow.show(clip.start,clip.length,node);}}
  return p;
@@ -4532,7 +4538,8 @@ function endGrownTake(session){
 function noteRecordBeat(){
  const session=noteRec;if(!session)return null;const clock=noteRecordClock(session);if(!clock)return session.lastBeat;
  if(!session.anchored){if(!clock.tick.playing)return session.lastBeat;anchorNoteRecording(session,clock);return session.lastBeat;}
- if(!session.grow&&clock.phase!==null&&session.length>0){
+ if(session.place){const ended=session.place.move(clock.raw,clock.tick);if(ended!==null)session.recorder.cut(ended);return session.lastBeat=session.place.beat;}
+ if(clock.phase!==null&&session.length>0){
   if(clock.phase+1e-6<session.lastPhase&&session.lastPhase-clock.phase>session.length/2)session.loops++;
   session.lastPhase=clock.phase;return session.lastBeat=Math.max(session.lastBeat,session.loops*session.length+clock.phase);
  }
@@ -4545,7 +4552,7 @@ function paintLiveNotes(){
  if(!session){layer?.remove();liveNotesKey='';return;}
  liveNotesFrame=requestAnimationFrame(paintLiveNotes);followSavedTake(session);
  const p=project.patterns.find(item=>item.id===session.patternId),beat=noteRecordBeat();if(!p||beat===null)return;
- if(session.anchored)showGrownTake(session,p,beat);
+ if(session.anchored)showGrownTake(session,p);
  const notes=session.recorder.preview(beat);
  if(pattern()?.id===session.patternId&&channel()?.id===session.channelId&&!$('#piano').classList.contains('hidden')){
   let host=layer;if(!host){host=document.createElement('div');host.id='piano-note-take';host.style.display='contents';$('#piano-grid').append(host);}
@@ -4596,11 +4603,11 @@ function startNoteRecording(mirror=null){
  // From a stop the take begins where Play begins, not where the song was stopped last; it is anchored when playback runs.
  if(!mirror&&!tick.playing){raw=mode==='song'?stoppedStartBeat():0;tick={...tick,beat:raw};}
  else if(tick.clockAvailable===false||tick.beat==null||!Number.isFinite(raw)){toast('Freestyle has not supplied a playback position for note recording.');return false;}
- const own=mirror?null:ownTakeClip(project,p,{mode,beat:raw});if(own&&p.id!=='empty')p=drawOwnTake(own,p,c);
+ const loop=mirror||mode!=='song'?null:takeLoop(tick,raw),own=mirror?null:ownTakeClip(project,p,{mode,beat:raw,loop});if(own&&p.id!=='empty')p=drawOwnTake(own,p,c);
  // Pattern-space origin: the audible pattern phase (PAT mode, or the clip under the cursor in Song mode), else the engine beat wrapped at the pattern length.
- const length=patternLengthBeats(p),view=patternPlaybackAt(project,p.id,{...tick,playing:true},{mode,previewPatternId:engine.previewPatternId,selectedClipId:selectedClip}),grow=mirror?null:growingTake(project,p,{mode,beat:raw,playing:!!tick.playing}),phase=grow?grow.startBeat:view.active?view.beat:((raw%length)+length)%length,recorder=new NoteRecorder();
- recorder.start({startBeat:phase,patternLengthBeats:length,loop:!grow});
- const session={recorder,mirror,projectId:engine.projectId,patternId:p.id,channelId:c.id,rawStart:raw,phaseStart:phase,lastBeat:phase,lastPhase:phase,loops:0,length,anchored:!!tick.playing,sawPlaying:!!tick.playing,listener:null};session.fromStop=!mirror&&!tick.playing;noteRec=session;growTake(session,grow,p);
+ const length=patternLengthBeats(p),view=patternPlaybackAt(project,p.id,{...tick,playing:true},{mode,previewPatternId:engine.previewPatternId,selectedClipId:selectedClip}),grow=mirror?null:growingTake(project,p,{mode,beat:raw,playing:!!tick.playing,loop}),phase=grow?grow.startBeat:view.active?view.beat:((raw%length)+length)%length,recorder=new NoteRecorder();
+ recorder.start({startBeat:phase,patternLengthBeats:length,loop:!grow,...grow&&{maxBeat:MAX_TAKE_BARS*4}});
+ const session={recorder,mirror,projectId:engine.projectId,patternId:p.id,channelId:c.id,channelName:c.name,rawStart:raw,phaseStart:phase,lastBeat:phase,lastPhase:phase,loops:0,length,anchored:!!tick.playing,sawPlaying:!!tick.playing,listener:null};session.fromStop=!mirror&&!tick.playing;noteRec=session;growTake(session,grow,p,raw);
  if(mirror){
   // WebRTC positions do not emit cloud session ticks. Poll the same
   // interpolated playhead used by the UI between note edges.
@@ -4625,9 +4632,12 @@ function takeNoteRecording(){
   noteRec=null;
   return{patternId:session.patternId,channelId:session.channelId,notes:session.recorder.stop(session.lastBeat)};
  }
+ const tick=engine.positionAt?.()||{},raw=tick.beat==null?NaN:Number(tick.beat),{place}=session;
+ // Stopped, the clock may stand at the start again: that is not a loop.
+ if(place&&session.anchored&&Number.isFinite(raw)&&(tick.playing||raw>=place.raw))session.lastBeat=noteRecordBeat();
  noteRec=null;takeInView.end();endGrownTake(session);const now=ownTake.now,own=now?{own:structuredClone({pattern:now.pattern&&(project.patterns.find(item=>item.id===now.pattern.id)||now.pattern),clip:now.clip})}:{};engine.finishNoteTake?.();engine.session.removeEventListener('tick',session.listener);
- const tick=engine.positionAt?.()||{},raw=Number(tick.beat),end=tick.beat!=null&&Number.isFinite(raw)?session.phaseStart+Math.max(0,raw-session.rawStart):session.lastBeat;
- return{patternId:session.patternId,channelId:session.channelId,notes:session.recorder.stop(end),projectId:session.projectId,...own};
+ const end=!place&&Number.isFinite(raw)?Math.max(session.lastBeat,session.phaseStart+Math.max(0,raw-session.rawStart)):session.lastBeat;
+ return{patternId:session.patternId,channelId:session.channelId,channelName:session.channelName,notes:session.recorder.stop(end),projectId:session.projectId,...own};
 }
 /* Recorded notes only add to a pattern. When Freestyle refuses their save because the project changed meanwhile (412: nothing
    was written), or drops them unsent behind another refused save, they go onto the reloaded project again. After any other
@@ -4677,7 +4687,7 @@ function takeArrived(item){
 function editsBlocked(){return !engine.ready||(project?.cloud?.projectId||project?.id)!==engine.projectId;}
 function commitRecordedNotes(taken){
  if(!taken?.notes.length||taken.projectId&&taken.projectId!==engine.projectId){dropOwnTake();if(taken?.notes.length)toast('The recorded notes could not be saved: their project was closed first.');return;}const notes=taken.notes.map(note=>({id:uid(),...note})),patternName=project.patterns.find(x=>x.id===taken.patternId)?.name||'the pattern';
- placeTake(recordedTakes.begin({id:uid(),at:Date.now(),person:takePerson(),projectId:engine.projectId,sent:false,taken:{patternId:taken.patternId,channelId:taken.channelId,patternName,notes,...taken.own?{own:taken.own}:{}}}));
+ placeTake(recordedTakes.begin({id:uid(),at:Date.now(),person:takePerson(),projectId:engine.projectId,sent:false,taken:{patternId:taken.patternId,channelId:taken.channelId,channelName:project.channels.find(x=>x.id===taken.channelId)?.name||taken.channelName,patternName,notes,...taken.own?{own:taken.own}:{}}}));
 }
 /** Adds the take now, or as soon as edits are possible. */
 function placeTake(item,attempt=0,waits=0){
@@ -4697,12 +4707,17 @@ function freeClipRow(){const used=new Set(allClips().map(clip=>Number(clip.track
 function addRecordedNotes(item,attempt,waits){
  // A new pattern gets its saved id meanwhile. Never by name: "Pattern 2" can be another one by now.
  const {taken}=item,now=engine.savedPatternIds?.[taken.patternId]??item.savedPatternId;if(now&&!project.patterns.some(x=>x.id===taken.patternId)){taken.channelId=channelInPattern(taken.channelId,taken.patternId,now);taken.patternId=now;}
+ // A project that was read again can list the same instrument under another id.
+ taken.channelId=channelOfTake(taken,project.channels)??taken.channelId;
  const p=project.patterns.find(x=>x.id===taken.patternId),id=taken.channelId;
  // The page of a new pattern was closed before the answer: its saved id is not known, but its notes are.
  if(item.sent&&!p&&project.patterns.some(x=>hasTake(taken.notes,x))){recordedTakes.end(item);return true;}
  const placed=ownTake.without(project),ownPattern=!!taken.own?.pattern&&!placed.patterns.some(x=>x.id===taken.patternId);if(ownPattern&&project.channels.some(c=>c.id===id))return addOwnTake(item,attempt,waits);
  if(taken.own&&!ownPattern&&!addOwnClip(taken))return false;
- if(!p||!project.channels.some(c=>c.id===id)){recordedTakes.end(item);dropOwnTake();toast('The recorded notes could not be placed: their pattern or channel no longer exists.');return null;}
+ if(!p||!project.channels.some(c=>c.id===id)){
+  // The project may be just being read: a few seconds before the notes are given up.
+  item.looked=(item.looked||0)+1;if(item.looked<40)return false;
+  clientLog('note-take-gone',{attempt,pattern:!!p,patterns:project.patterns.length,channel:String(id).slice(0,60),channels:project.channels.map(c=>c.id.slice(0,30)+' '+c.name).slice(0,20)});recordedTakes.end(item);dropOwnTake();toast('The recorded notes could not be placed: their pattern or channel no longer exists.');return null;}
  if(!item.sent&&project.cloud?.rawProject?.dawView?.daw==='fl')item.had=noteKeys(p.notes[id]);
  const notes=item.sent?missingNotes(taken.notes,p.notes[id]||[],item.had):taken.notes;if(!notes.length){recordedTakes.end(item);return true;}
  const before=structuredClone(p),seq=engine.editSeq||0;let ok,failure=null;
@@ -4722,13 +4737,13 @@ function addOwnTake(item,attempt,waits){
 }
 /** An empty pattern that was there already gets its clip first, then its notes. False: refused, nothing is changed. */
 function addOwnClip(taken){
- const rest=ownTake.without(project),{clip}=taken.own,there=rest.clips.some(item=>item.patternId===taken.patternId&&Math.abs(item.start-clip.start)<.02),seq=engine.editSeq||0,drawn=ownTake.now;if(there)return true;
+ const rest=ownTake.without(project),{clip}=taken.own,there=rest.clips.some(item=>item.patternId===taken.patternId&&Math.abs(item.start-clip.start)<.02),seq=engine.editSeq||0,drawn=ownTake.now;if(there){if(drawn){Object.assign(project,ownTake.without(project));ownTake.end();}return true;}
  try{edit(()=>{if(drawn){Object.assign(project,ownTake.without(project));ownTake.end();}project.clips=[...project.clips,{...clip,patternId:taken.patternId,length:patternLengthBeats(project.patterns.find(x=>x.id===taken.patternId)||{bars:1})}];});}
  catch(error){clientLog('note-take-refused',{message:String(error?.message||error).slice(0,160)});}
  // The notes that follow are a step of their own: Undo knows a new clip and new notes, not both in one.
  if((engine.editSeq||0)!==seq){if(engine.held)engine.held.action=null;return true;}if(drawn&&!ownTake.now){project.clips=rest.clips;ownTake.now=drawn;ownTake.show(project,project.selectedPattern);}return false;
 }
-function noteRecordTap(startVoice){return(current,pitch,velocity)=>{const voice=startVoice(current,pitch,velocity),session=noteRec;if(!session||current?.id!==session.channelId)return voice;if(session.mirror&&(!voice?.mirror||!session.mirror.positionAt()?.playing))return voice;const beat=noteRecordBeat();if(beat===null||!session.recorder.noteOn(pitch,velocity,beat))return voice;let released=false;return{...voice,ready:voice.ready,release(){if(!released){released=true;if(noteRec===session)session.recorder.noteOff(pitch,noteRecordBeat());}return voice.release();}};};}
+function noteRecordTap(startVoice){return(current,pitch,velocity)=>{const voice=startVoice(current,pitch,velocity),session=noteRec;if(!session||current?.id!==session.channelId)return voice;if(session.mirror&&(!voice?.mirror||!session.mirror.positionAt()?.playing))return voice;const beat=noteRecordBeat();if(beat===null)return voice;if(!session.recorder.noteOn(pitch,velocity,beat,session.place?.at??null)){const early=session.place?.at<0,said=session.said||=new Set();if(session.place&&!said.has(early)){said.add(early);toast(early?'The song is before this take now: notes there are not recorded. Stop and record again to record here.':`A pattern holds ${MAX_TAKE_BARS} bars: notes after that are not recorded. Stop and record again to go on.`);}return voice;}let released=false;return{...voice,ready:voice.ready,release(){if(!released){released=true;if(noteRec===session)session.recorder.noteOff(pitch,noteRecordBeat());}return voice.release();}};};}
 const flRecord=new FlRecord({dialog:(title,content)=>dialog(title,content,{className:'fl-record-dialog'}),listInputs:async()=>await freestyleHost()?.recording?.inputs?.()||[],choice:engine.micChoice,setInput:input=>engine.recorder.setInput?.(input),onChange:()=>{try{paintRecordingButton();mixerView?.render();renderEffects();}catch{}}});
 const recordLaneId=()=>{flRecord.scope(engine.projectId);return(engine.session.rawProject?.lanes||[]).some(lane=>lane.id===flRecord.armed)?flRecord.armed:null;};
 /** One microphone take is one Undo step (recording-take-history.js). */
@@ -4738,6 +4753,18 @@ function recordingTakeHistory(){
   const read=async()=>{assert();const result=await engine.session.call('get_project',{project_id:scope.projectId});assert();const saved=projectPlaylistCloneRead(engine,result,scope);engine.session.rawProject=saved.rawProject;engine.session.rawState=saved.rawState;engine.session.project=saved.project;engine.accept(saved.project);};
   return new RecordingTakeHistory({history:()=>engine.patternHistory,getProject:()=>engine.project,log:clientLog,createController:async()=>{await read();assert();return new AudioImportHistoryController({before:engine.project,getProject:()=>engine.project,getSaved:()=>engine.session.project,getScope:fileImportScope,read,call:(...args)=>engine.session.call(...args),flush:()=>engine.flush(),onChange:()=>mixerView?.render()});}});
  }catch{return null;}
+}
+/** Before a microphone take (clip-follow.js): saves the tempo, once. Null: there is nothing to save. A tempo that cannot be saved, or not
+ * within `TEMPO_WAIT_MS`, never holds up the take, nor the edits after it. */
+const TEMPO_WAIT_MS=1000,TEMPO_SAVE_MS=10000;let tempoSave=null;
+function keepTempo(notes){
+ const bpm=tempoToKeep(engine.session.rawProject,project,{notes}),{projectId}=engine;if(!bpm)return null;
+ if(tempoSave?.projectId!==projectId){
+  const own=tempoSave={projectId};
+  const given=new AbortController(),{signal}=given,late=setTimeout(()=>given.abort(),TEMPO_SAVE_MS);
+  own.done=(async()=>{const at=performance.now();try{await engine.flush();if(signal.aborted||engine.projectId!==projectId)return;await engine.session.setTempoNow(bpm,{signal});if(engine.projectId===projectId)engine.refresh().catch(()=>{});clientLog('take-tempo-kept',{bpm,notes,ms:Math.round(performance.now()-at)});}catch(error){clientLog('take-tempo-kept',{failed:true,message:String(error?.message||error).slice(0,160)});}finally{clearTimeout(late);if(tempoSave===own)tempoSave=null;}})();
+ }
+ return Promise.race([tempoSave.done,new Promise(resolve=>setTimeout(resolve,TEMPO_WAIT_MS))]);
 }
 async function toggleRecord({transportStop=false,punchStop=null,go=false,ask=false}={}){
  if(stopBrowserTake())return;
@@ -4784,7 +4811,7 @@ async function toggleRecord({transportStop=false,punchStop=null,go=false,ask=fal
   if(press==='ask'){const projectId=engine.projectId,choice=await flRecord.ask();if(!choice||projectId!==engine.projectId||engine.recordingContext&&engine.recordingContext.state!=='stopping'||noteRec)return;setRecordFilter(choice,{quiet:true});}
   flRecord.wait(false);go=true;
  }
- if(soon&&!await recordingTurn())return;
+ if((soon||idle)&&!await recordingTurn())return;
  let taken=null,history=null,slow=null;
  try{
   if(engine.recordingContext?.state==='starting'||engine.recorder.state==='connecting'){
@@ -4793,6 +4820,8 @@ async function toggleRecord({transportStop=false,punchStop=null,go=false,ask=fal
   if((noteRec||automationRec)&&!engine.recorder.recording){/* the take started the playback: it ends it, too */const ends=!!noteRec?.fromStop&&!!noteRec.grow;taken=takeNoteRecording();finishAutomationRecording().catch(fail);if(ends)Promise.resolve(stop()).catch(fail);return;}
   if(!engine.recorder.recording){const filter=recordFilter(),wantNotes=filter.notes&&isInstrumentChannel(channel());if(!filter.audio&&!wantNotes&&!filter.automation)return toast(filter.notes?'Select an instrument channel to record notes, or turn on Audio in the recording filter.':'Turn on Audio or Notes in the recording filter (right-click Record).');
    if(filter.audio&&hostRecords&&!await microphoneReady(engine.micChoice,{menu,button:$('#record'),start:()=>toggleRecord({go:true}).catch(fail)}))return;
+   // While this waits, a second press cancels the take, and it never starts in another project.
+   if(filter.audio&&!await recordingTurn(keepTempo(wantNotes)))return;
    if(filter.audio){const loopTakes=await loopRecordingStart(),prep=await recordingPrepare(loopTakes),at=engine.positionAt?.(),fromStop=hostRecords&&!loopTakes&&!at?.playing?stoppedStartBeat()*60/(Number(project.bpm)||120):undefined;
     // The clip is there with the press: on the armed track, or on the row the new track gets.
     showWindow('playlist',true);recordingFollow.begin();liveRecordingClip.start({laneId:recordLaneId(),startSec:prep?.startSec??fromStop??(Number(at?.seconds)||0)});takeInView.begin(recordingGrid(recordLaneId()));

@@ -1666,6 +1666,8 @@ export class CloudSession extends EventTarget {
   setMuted(channel,muted){if(channel?.patternSource)return this.setSourceState(channel,{mute:!!muted});return this.action('set_track_muted',{track_id:channelLane(channel),muted:!!muted});}
   setSolo(channel,soloed){if(channel?.patternSource)return this.setSourceState(channel,{solo:!!soloed});return this.action('set_track_soloed',{track_id:channelLane(channel),soloed:!!soloed});}
   setTempo(bpm){return this.action('set_project_tempo',{bpm:Number(bpm)});}
+  /** Beside the queue: nothing waits for it, and `signal` drops it. */
+  setTempoNow(bpm,{signal}={}){return this.call('execute_pro_action',{project_id:this.projectId,...(this.trackId?{track_id:this.trackId}:{}),action:'set_project_tempo',arguments:{bpm:Number(bpm)}},{signal});}
   setMaster(){return Promise.reject(new Error('Use the Mixer master fader to confirm saved and live master gain.'));}
   setLoop(enabled,startSec,endSec){return this.action('set_transport_loop',{enabled:!!enabled,...(startSec!=null?{start_sec:Number(startSec)}:{}),...(endSec!=null?{end_sec:Number(endSec)}:{})});}
   setPluginParameter(laneId,pluginIndex,parameterIndex,value){return this.action('set_lane_plugin_parameter',{lane_id:laneId,plugin_index:Number(pluginIndex),parameter_index:Number(parameterIndex),value_norm:Number(value)});}
