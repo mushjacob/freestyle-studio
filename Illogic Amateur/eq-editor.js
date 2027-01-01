@@ -15,6 +15,7 @@
  * band still holds the value the step left.
  */
 import {StudioApiClient} from './studio-api-client.js';
+import {restingTurn} from './knob-turns.js';
 
 export const EQ_BAND_TYPES=Object.freeze(['bell','proportional_q','vintage_bell','band_shelf','low_shelf','resonant_low_shelf','vintage_low_shelf','high_shelf','resonant_high_shelf','vintage_high_shelf','low_pass','resonant_low_pass','high_pass','resonant_high_pass','baxandall_bass','baxandall_treble']);
 export const EQ_LIMITS=Object.freeze({bands:8,frequency:[20,20000],gain:[-18,18],q:[.1,18]});
@@ -314,7 +315,7 @@ export const EQ_VIEW_SIZES=Object.freeze([.75,1,1.25,1.5]);
 export class EqEditorView{
  constructor({controller,onError=()=>{},document:doc=globalThis.document,bypass=null,onExtended=null,name='Channel EQ'}={}){
   Object.assign(this,{controller,onError,document:doc,bypass,onExtended,name,width:EQ_VIEW.width,height:EQ_VIEW.height});
-  this.selected=0;this.active=false;this.view=1;this.couple=true;
+  this.selected=0;/* the wheel on one band: saved when it rests, before Undo, and when the window closes */this.wheelBand=null;this.wheel=restingTurn(()=>this.commit({},this.wheelBand),250);this.active=false;this.view=1;this.couple=true;
  }
  mount(container){
   const doc=container.ownerDocument||this.document,ns='http://www.w3.org/2000/svg',W=EQ_VIEW.width,H=EQ_VIEW.height;this.container=container;
@@ -412,7 +413,7 @@ export class EqEditorView{
   });
   const end=event=>{if(this.dragging?.index!==index||event.pointerId!==this.dragging.pointerId)return;this.dragging=null;node.classList.remove('dragging');try{node.releasePointerCapture?.(event.pointerId);}catch{}this.commit({});};
   node.addEventListener('pointerup',end);node.addEventListener('pointercancel',end);
-  node.addEventListener('wheel',event=>{event.preventDefault();const band=this.controller.band(index);if(!band)return;this.select(index);this.safe(()=>this.controller.preview(index,{...adoptSlot(band),q:eqDisplayBand(band).q*(event.deltaY<0?1.1:1/1.1)}));clearTimeout(this.wheelTimer);this.wheelTimer=setTimeout(()=>this.commit({}),250);},{passive:false});
+  node.addEventListener('wheel',event=>{event.preventDefault();const band=this.controller.band(index);if(!band)return;if(this.wheelBand!==index)this.wheel.end();this.wheelBand=index;this.select(index);this.safe(()=>this.controller.preview(index,{...adoptSlot(band),q:eqDisplayBand(band).q*(event.deltaY<0?1.1:1/1.1)}));this.wheel.step();},{passive:false});
   // Double-click: an off band switches on where it is drawn; an on band's gain resets to 0 dB.
   node.addEventListener('dblclick',event=>{event.preventDefault();const band=this.controller.band(index);if(!band)return;this.select(index);if(!band.enabled)this.commit({enabled:true,...adoptSlot(band)});else if(band.gain_db!==0)this.commit({gain_db:0});});
   // Right-click steps to the next filter shape; the browser menu never opens here.
@@ -441,7 +442,7 @@ export class EqEditorView{
  safe(task){try{return task();}catch(error){this.onError(error);}}
  // The summary line always follows the band state (Undo/Redo, outside changes); a note
  // (sending, or the last refusal) shows until the next change.
- commit(patch){const index=this.selected;this.note='Sending to Freestyle…';this.paintStatus();return this.controller.commit(index,patch).then(()=>{this.note=null;this.render();},error=>{this.note=error.message;this.paintStatus();this.onError(error);});}
+ commit(patch,index=this.selected){if(index!==this.wheelBand||Object.keys(patch).length)this.wheel.end();this.note='Sending to Freestyle…';this.paintStatus();return this.controller.commit(index,patch).then(()=>{this.note=null;this.render();},error=>{this.note=error.message;this.paintStatus();this.onError(error);});}
  paintStatus(){if(!this.status)return;const band=this.controller.band(this.selected),shown=band&&eqDisplayBand(band);this.status.textContent=this.note??(band?`Band ${this.selected+1}: ${eqBandPristine(band)?`default (off) ${eqTypeLabel(shown.type)} ${shown.frequency_hz} Hz`:describeEqBand(band)}`:'');this.status.title=this.status.textContent;this.status.classList.toggle('error',!!this.note&&this.note!=='Sending to Freestyle…');}
  render(){
   if(!this.svg)return;const bands=this.controller.bands;
@@ -466,5 +467,5 @@ export class EqEditorView{
   $('.eq-band').value=String(this.selected);$('.eq-type').value=eqDisplayBand(band).type;
   this.root.dataset.bandDefault=String(eqBandPristine(band));
  }
- destroy(){if(this.onChange)this.controller.removeEventListener('change',this.onChange);if(this.onResize)this.win?.removeEventListener?.('resize',this.onResize);clearTimeout(this.wheelTimer);}
+ destroy(){if(this.onChange)this.controller.removeEventListener('change',this.onChange);if(this.onResize)this.win?.removeEventListener?.('resize',this.onResize);this.wheel.end();}
 }

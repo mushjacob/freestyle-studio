@@ -26,6 +26,7 @@
 import {LaneEqController,studioEqSender,eqBandPristine,eqResponse,describeEqBand,EQ_LIMITS} from './eq-editor.js';
 import {mixerEqScale,mixerEqBandLines,mixerEqGainGrid,mixerEqCurvePath,mixerEqFrequencyPos,mixerEqFrequencyAtPos,mixerEqReadout,mixerEqReadoutPlace,formatEqFrequency,formatEqGain} from './mixer-eq-scale.js';
 import {knobMenuItems} from './knob-context-menu.js';
+import {restingTurn} from './knob-turns.js';
 
 export const MIXER_EQ_BANDS=Object.freeze([
  {band:0,key:'low',label:'Low',type:'low_shelf',frequency:90,q:.7,color:'#f0864a'},
@@ -180,9 +181,9 @@ export function mountMixerEqSection({projectId,laneId,trackId=null,laneName='Tra
  const preview=(spec,patch)=>{try{eq.preview(spec.band,patch);}catch(error){onError(error);}};
  const hintFor=(spec,options)=>{const value=viewOf(spec);return value?mixerEqHint(spec,value,options):null;};
 
- // Wheel (no release event): preview each notch, commit once the wheel rests.
- const wheelTimers=new Map();
- const wheelCommit=spec=>{view.clearTimeout(wheelTimers.get(spec.band));wheelTimers.set(spec.band,view.setTimeout(()=>{wheelTimers.delete(spec.band);if(!destroyed&&bandOf(spec.band))commit(spec,patchFrom(spec));},320));};
+ // Wheel (no release event): preview each notch, commit once the wheel rests, before an Undo, or when the section goes.
+ const wheels=new Map(),wheeling=()=>[...wheels.values()].some(wheel=>wheel.waiting);
+ const wheelCommit=spec=>{let wheel=wheels.get(spec.band);if(!wheel)wheels.set(spec.band,wheel=restingTurn(()=>{if(bandOf(spec.band))commit(spec,patchFrom(spec));},320));wheel.step();};
  const nudge=(spec,node,event)=>{if(node.disabled||!event.deltaY)return;event.preventDefault();const min=Number(node.min),max=Number(node.max),stepSize=Number(node.step),amount=(max-min)/(event.shiftKey?200:40)*(event.deltaY<0?1:-1),next=clamp(Math.round((Number(node.value)+amount)/stepSize)*stepSize,min,max);
   if(String(Math.round(next*1e6)/1e6)===node.value)return;node.value=String(Math.round(next*1e6)/1e6);preview(spec,patchFrom(spec));wheelCommit(spec);};
 
@@ -258,9 +259,9 @@ export function mountMixerEqSection({projectId,laneId,trackId=null,laneName='Tra
  return{element:root,controller:eq,ready,laneId:eq?laneId:null,unavailable:unavailable||null,
   /** The scale in use, each band's point and its readout's anchor (CSS px in the graph): for layout checks. */
   geometry:()=>({scale,handles:MIXER_EQ_BANDS.map(spec=>({band:spec.band,...(handlePoint(spec.band)||{})})),readouts:MIXER_EQ_BANDS.map(spec=>({band:spec.band,...(readouts.get(spec.band)||{})}))}),
-  busy:()=>inFlight>0||!!eq?.drag||wheelTimers.size>0,reload:()=>!eq||inFlight||eq.drag||wheelTimers.size?Promise.resolve():eq.load().then(paint,()=>{}),
+  busy:()=>inFlight>0||!!eq?.drag||wheeling(),reload:()=>!eq||inFlight||eq.drag||wheeling()?Promise.resolve():eq.load().then(paint,()=>{}),
   destroy(){
    // A wheel edit still waiting for its rest timer is committed now, not dropped.
-   for(const band of wheelTimers.keys()){const spec=MIXER_EQ_BANDS.find(item=>item.band===band);if(spec&&bandOf(band))eq.commit(band,patchFrom(spec)).catch(onError);}
-   destroyed=true;if(retryTimer!==null)view.clearTimeout(retryTimer);eq?.removeEventListener('change',repaint);observer?.disconnect();for(const timer of wheelTimers.values())view.clearTimeout(timer);wheelTimers.clear();clearHint();root.remove();}};
+   for(const wheel of wheels.values())wheel.end();
+   destroyed=true;if(retryTimer!==null)view.clearTimeout(retryTimer);eq?.removeEventListener('change',repaint);observer?.disconnect();wheels.clear();clearHint();root.remove();}};
 }
