@@ -6,13 +6,14 @@ const PLACES=['startMs','durationMs','loopDurationMs','loopPhaseMs','offsetMs','
 
 /** Is `after` the same saved pattern clip as `before`, only moved to the tempo `bpm`? Null, or how much longer a beat has become. The clip
  * says which tempo its places were for; one that never followed a tempo was made at `was`, the one a new project plays at. Without a
- * change of the tempo no place may differ. Freestyle rounds to whole milliseconds: anything further off is somebody's own move. */
+ * change of the tempo no place may differ. Freestyle rounds to whole milliseconds before and after: half a millisecond of the old tempo, as
+ * long as it is at the new one, and half a millisecond of the new. Anything further off is somebody's own move. */
 export function tempoFactor(before,after,bpm,was=null){
  if(!object(before)||!object(after)||before.id!==after.id||!finite(bpm)||after.timingBpm!==bpm||before.timingBpm===bpm)return null;
- const from=finite(before.timingBpm)?before.timingBpm:finite(was)?was:bpm,factor=from/bpm;
+ const from=finite(before.timingBpm)?before.timingBpm:finite(was)?was:bpm,factor=from/bpm,rounding=.5+.5*factor+.01;
  for(const key of new Set([...Object.keys(before),...Object.keys(after)])){
   if(STAMPS.includes(key))continue;const a=before[key],b=after[key];
-  if(factor!==1&&PLACES.includes(key)&&finite(a)&&finite(b)?Math.abs(b-a*factor)>1:JSON.stringify(a)!==JSON.stringify(b))return null;
+  if(factor!==1&&PLACES.includes(key)&&finite(a)&&finite(b)?Math.abs(b-a*factor)>rounding:JSON.stringify(a)!==JSON.stringify(b))return null;
  }
  return factor;
 }

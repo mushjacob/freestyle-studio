@@ -68,6 +68,20 @@ for(const view of views){
   assert.equal(tempoFactor(first,{...first,timingBpm:118},118),1,'the tempo it was made at is not known: only its note of the tempo may be new');assert.equal(tempoFactor(first,followed(first,118),118),null);
   const again=followed(first,118);assert.equal(tempoFactor(again,followed(again,90,118),90,120),118/90,'a clip says itself which tempo it was for');
  });
+ test(`${view}: both roundings are allowed for at every place of a fine grid, also when the new tempo is slower`,async()=>{
+  const {tempoFactor}=kits.get(view),step=62.5,half={up:value=>Math.floor(value+.5),down:value=>Math.ceil(value-.5)};
+  for(const bpm of[70,93,118,180])for(const [name,whole]of Object.entries(half))for(let i=0;i<=1024;i++){
+   const row=placement('fine',{startMs:whole(i*step)}),now={...row,startMs:whole(i*step*120/bpm),durationMs:whole(2000*120/bpm),loopDurationMs:whole(2000*120/bpm),timingBpm:bpm};
+   if(tempoFactor(row,now,bpm,120)!==120/bpm)assert.fail(`${row.startMs} to ${now.startMs} ms at ${bpm}, rounded ${name}`);
+   for(const ms of[20,-20,3,-3])if(tempoFactor(row,{...now,startMs:now.startMs+ms},bpm,120)!==null)assert.fail(`moved by ${ms} ms at ${i}, ${bpm}`);
+  }
+  // A clip on the second sixteenth: 187.5 ms at 120, saved as 188; 321.43 ms at 70, saved as 321 and not as 322.
+  const song=async(bpm,start,order,foreign=0)=>{const r=rig(view);Object.assign(r.raw.placements[1],{startMs:188});r.refresh();r.step('fader');const own=await r.take();r.raw.clips.push(clip('take'));await own.commit('take');for(const part of order){if(part==='tempo')r.tempo(bpm);else{r.follow(bpm);r.raw.placements[1].startMs=start+foreign;}if(order.apart)r.refresh();}r.refresh();return r;};
+  for(const [bpm,start]of[[70,321],[93,242]])for(const order of[['tempo','follow'],Object.assign(['tempo','follow'],{apart:true})]){
+   const r=await song(bpm,start,order);assert.equal(r.history.blocked,null,`${bpm}, ${order.apart?'one after the other':'together'}`);await r.back();
+   for(const ms of[20,-20])assert.ok((await song(bpm,start,order,ms)).history.blocked,`moved by ${ms} ms at ${bpm}`);
+  }
+ });
  test(`${view}: a pattern clip that somebody else makes longer is an edit when the tempo did not change`,async()=>{
   const r=rig(view);r.step('fader');const own=await r.take();r.raw.clips.push(clip('take'));await own.commit('take');Object.assign(r.raw.placements[0],{durationMs:4000,loopDurationMs:4000,timingBpm:120});r.refresh();assert.ok(r.history.blocked);
   const t=rig(view);t.step('fader');const second=await t.take();t.raw.clips.push(clip('take'));await second.commit('take');for(const row of t.raw.placements)row.timingBpm=120;t.raw.bpmSource='set';t.refresh();assert.equal(t.history.blocked,null,'only the note of the tempo is new');
