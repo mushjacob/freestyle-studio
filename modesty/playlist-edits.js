@@ -20,6 +20,37 @@ export function computePlaylistGesture(clip,{deltaBeats=0,deltaTracks=0,snapBeat
  return next;
 }
 
+/* Whole-millisecond placement timing.
+ * The Studio API stores a placement's start, cycle, offset, window and loop phase as integer
+ * milliseconds. The UI works in beats, so at a tempo whose beat is not a whole number of
+ * milliseconds (124 BPM: one bar is 1935.48 ms) every beat position converts to a fraction.
+ * Only the batch transport rounded; the preflight and the history capture saw the fractions
+ * and refused the edit ("phase must be integer milliseconds inside its loop unit"). */
+const finiteNumber=value=>typeof value==='number'&&Number.isFinite(value);
+/** Nearest whole millisecond, never below `minimum`. Non-numbers pass through unchanged so
+ * the strict validators downstream still refuse them. */
+export function wholeMs(value,minimum=0){return finiteNumber(value)?Math.max(minimum,Math.round(value)):value;}
+/** A loop phase as a whole millisecond inside [0, unit). A phase inside its cycle that rounds
+ * onto the cycle's end is the start of the next one (0). Negative, oversized or non-numeric
+ * phases are returned as they are: invalid requests, not rounding artefacts. */
+export function wholePhaseMs(phase,unit){
+ if(!finiteNumber(phase))return phase;
+ const rounded=Math.round(phase);
+ if(finiteNumber(unit)&&rounded===wholeMs(unit,1)&&phase<unit)return 0;
+ return rounded===0?0:rounded;
+}
+/** One serialized placement with whole-millisecond timing; `windowMs:null` (no trim window)
+ * is kept. Returns a new object, other fields untouched. */
+export function wholePlacementMs(placement){
+ const out={...placement},unit=out.loopDurationMs??out.durationMs;
+ if('startMs' in out)out.startMs=wholeMs(out.startMs,0);
+ if('offsetMs' in out)out.offsetMs=wholeMs(out.offsetMs,0);
+ if('loopPhaseMs' in out)out.loopPhaseMs=wholePhaseMs(out.loopPhaseMs,unit);
+ if('durationMs' in out)out.durationMs=wholeMs(out.durationMs,1);
+ if('loopDurationMs' in out&&out.loopDurationMs!=null)out.loopDurationMs=wholeMs(out.loopDurationMs,1);
+ if('windowMs' in out&&out.windowMs!=null)out.windowMs=wholeMs(out.windowMs,1);
+ return out;
+}
 /** Preserve native cycle/offset/window mode unless the visible span is edited. */
 export function placementTiming(clip,project){
  const raw=clip.cloudRaw||{},pattern=project.patterns.find(pattern=>pattern.id===clip.patternId),msPerBeat=60000/positive(project.bpm,120);
