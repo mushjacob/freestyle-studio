@@ -4,7 +4,7 @@ import test from 'node:test';import assert from 'node:assert/strict';
 const views=['Vegetable Studio','Trashlab','Disabelton','Illogic Amateur','Illogic Amateur Classic','Street Band'],kits=new Map();
 for(const view of views){
  const from=name=>import(new URL(`../${encodeURIComponent(view)}/${name}`,import.meta.url));
- const parts=await Promise.all(['new-tempo.js',['Vegetable Studio','Disabelton'].includes(view)?'recording-take-history.js':'cloud-recording-persistence.js','cloud-pattern-history.js','cloud-audio-import-history.js','cloud-session.js','playlist-clone.js','cloud-placement-history.js'].map(from));kits.set(view,Object.assign({},...parts));
+ const parts=await Promise.all(['new-tempo.js',['Vegetable Studio','Disabelton'].includes(view)?'recording-take-history.js':'cloud-recording-persistence.js','cloud-pattern-history.js','cloud-audio-import-history.js','cloud-session.js','playlist-clone.js','cloud-placement-history.js','cloud-audio-history.js'].map(from));kits.set(view,Object.assign({},...parts));
 }
 const timeMap=bpm=>({fingerprint:'f'+bpm,implicit:true,isConstantTempo:true,meter:[{bar:1,denominator:4,numerator:4,tick:0,ticks_per_bar:384}],meterChanges:1,patternMeters:0,ppq:96,revision:0,tempo:[{bpm,curve:'constant',tick:0}],tempoSegments:1});
 const lane=(id,kind='audio')=>({id,name:id,kind,...kind==='audio'?{trackType:'vocal'}:{}}),clip=(id,extra={})=>({id,laneId:'vocal',name:id,startMs:2000,durationSec:7,sourceDurationSec:7,audioOffsetSec:0,audioSourceId:null,...extra});
@@ -22,7 +22,7 @@ function rig(view){
  const tempo=(bpm=118)=>Object.assign(raw,{bpm,bpmSource:'set',key:'C',scale:'major',timingMap:timeMap(bpm)}),follow=(bpm=118,keys=['startMs','durationMs','loopDurationMs'])=>{raw.placements=raw.placements.map(row=>({...row,...Object.fromEntries(keys.map(key=>[key,Math.round(row[key]*120/bpm)])),timingBpm:bpm,updatedAt:'2027-01-01T00:00:09Z'}));};
  const finish=()=>{raw.clips=raw.clips.map(row=>({...row,audioSourceId:'src',durationSec:7.0004,sourceDurationSec:7.0004}));};
  const back=async()=>{await history.applyAudioImport('undo',history.entries[history.index-1],history.capture());assert.deepEqual(raw.clips,[]);assert.equal(history.blocked,null);await history.applyAudioImport('redo',history.entries[history.index],history.capture());assert.equal(raw.clips.length,1);assert.equal(history.blocked,null);};
- return{kit,raw,engine,history,refresh,take,tempo,follow,finish,back,step:label=>history.recordExternalStep({kind:'mixer',label,undo:async()=>{},redo:async()=>{}})};
+ return{kit,raw,engine,history,refresh,take,gone:change=>change(call.gone),tempo,follow,finish,back,step:label=>history.recordExternalStep({kind:'mixer',label,undo:async()=>{},redo:async()=>{}})};
 }
 for(const view of views){
  test(`${view}: the tempo comes with the take: it has its step, and Undo and Redo work after the pattern clips followed`,async()=>{
@@ -105,6 +105,13 @@ for(const view of views){
    const follow=()=>{r.tempo(bpm);r.follow(bpm,stays);},own=await r.take();r.raw.clips.push(clip('take'));if(inside)follow();assert.equal((await own.commit('take')).undoable,true);if(!inside){follow();r.refresh();}
    assert.equal(r.history.blocked,null);assert.equal(placementHistoryEqual(placementHistorySide(r.engine.project,'two'),entry.after),true,bpm+' BPM, '+(inside?'in the same read':'later'));await r.back();assert.equal(placementHistoryEqual(placementHistorySide(r.engine.project,'two'),entry.after),true);
   }
+ });
+ test(`${view}: a take that was taken back before it was completed comes back completed: its other steps carry that`,async()=>{
+  const {audioHistorySide,audioSideSaved}=kits.get(view),r=rig(view),own=await r.take();r.raw.clips.push(clip('take'));assert.equal((await own.commit('take')).undoable,true);
+  const entry={kind:'audio',clipId:'take',laneId:'vocal',before:audioHistorySide(r.engine.project,'take'),after:{...audioHistorySide(r.engine.project,'take'),geometry:{start_ms:4000,duration_sec:7,audio_offset_sec:0}}};r.history.entries.push(entry);
+  await r.history.applyAudioImport('undo',r.history.entries[0],r.history.capture());assert.deepEqual(r.raw.clips,[]);r.gone(row=>Object.assign(row,{audioSourceId:'src',durationSec:7.0004,sourceDurationSec:7.0004}));
+  await r.history.applyAudioImport('redo',r.history.entries[0],r.history.capture());assert.equal(r.history.blocked,null);
+  for(const side of[entry.before,entry.after])assert.deepEqual([side.metadata.audioSourceId,side.metadata.sourceDurationSec,side.geometry.duration_sec],['src',7.0004,7.0004]);assert.equal(audioSideSaved(audioHistorySide(r.engine.project,'take'),entry.before),true);assert.equal(entry.after.geometry.start_ms,4000);
  });
  test(`${view}: a tempo changed as a step of its own: the pattern clips follow it later, and the list stays usable`,()=>{
   const r=rig(view);r.raw.bpmSource='set';r.raw.placements[1].startMs=5000;r.refresh();r.step('fader');
