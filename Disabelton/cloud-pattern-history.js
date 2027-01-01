@@ -1021,7 +1021,7 @@ export class CloudPatternHistory{
   * optimistic model of the presses before it. The guarded saved write runs
   * later, strictly in order, through `apply`. Returns the reservation or null
   * (nothing retained to apply, history blocked, or another request running). */
- reserve(direction){
+ reserve(direction,{running=false}={}){
   if(!['undo','redo'].includes(direction)||this.blocked||!same(this.scope,this.context()))return null;
   if(!this.reserved.length&&this.busy||this.externalPending)return null;
   const entry=this.nextEntry(direction);if(!entry)return null;
@@ -1029,7 +1029,7 @@ export class CloudPatternHistory{
   const s=this.engine.session,base=this.reserved.at(-1)?.base||{raw:s.rawProject,state:s.rawState};
   const token={id:++this.reserveSequence,direction,entry,label:this.labelFor(entry),base,project:null,revert:null,consumed:false};
   try{const model=this.previewModel(direction,entry,base);if(model){token.base={raw:model.raw,state:model.state};token.project=model.project;}}catch{}
-  if(entry.kind==='external_step'){const step=this.externalEntries.get(entry.externalId);if(typeof step?.previewUi==='function')try{const revert=step.previewUi(direction);if(typeof revert==='function')token.revert=revert;}catch{}}
+  if(entry.kind==='external_step'){const step=this.externalEntries.get(entry.externalId);if(typeof step?.previewUi==='function')try{const revert=step.previewUi(direction,{running});if(typeof revert==='function')token.revert=revert;}catch{}}
   this.reserved.push(token);
   token.areas=this.previewAreas(entry);if(token.project){this.holdRender();this.showPreview(token.project,token.areas);}
   historyLog('history-optimistic',{direction,kind:entry.kind,stepKind:entry.stepKind??null,depth:this.reserved.length,model:!!token.project,ui:!!token.revert});
@@ -1061,7 +1061,7 @@ export class CloudPatternHistory{
   if(this.externalPending){this.rollbackReserved('external_step_saving');throw failure(`Wait for the ${this.externalPending.label} to finish saving.`,'pattern_history_busy');}
   let token=this.reserved[0]??null;
   if(token&&(token.consumed||token.direction!==direction||token.entry!==entry)){this.rollbackReserved('reservation_mismatch');token=null;}
-  if(!token&&!this.busy&&!this.blocked&&same(this.scope,this.context()))token=this.reserve(direction);
+  if(!token&&!this.busy&&!this.blocked&&same(this.scope,this.context()))token=this.reserve(direction,{running:true});
   if(token)token.consumed=true;const previewScope=clone(this.context()),label=token?.label??this.labelFor(entry);
   try{
    const result=await this.applyStep(direction);
@@ -1100,7 +1100,7 @@ export class CloudPatternHistory{
  }
  async applyStep(direction){
   if(!['undo','redo'].includes(direction))throw failure('Choose Undo or Redo.');if(this.busy)throw failure('Wait for the current history request.','pattern_history_busy');const scope=this.capture();
-  if(!same(this.scope,scope)||this.blocked)throw failure(this.blocked||'There is no retained edit history in this project.');const entry=this.entries[direction==='undo'?this.index-1:this.index];if(!entry)throw failure('There is no retained edit to '+direction+'.');if(entry.kind==='pattern'&&entry.follow&&!this.followApplying)return this.applyPatternWithFollow(direction,entry,scope);if(entry.kind==='external_step')return this.applyExternalStep(direction,entry,scope);if(entry.kind==='lane_rename')return this.applyLaneRename(direction,entry,scope);if(entry.kind==='audio_import')return this.applyAudioImport(direction,entry,scope);if(entry.kind==='lane_create')return this.applyLaneCreate(direction,entry,scope);if(entry.kind==='playlist_clone')return this.applyPlaylistClone(direction,entry,scope);if(entry.kind==='playlist_move')return this.applyPlaylistMove(direction,entry,scope);if(entry.kind==='audio_move')return this.applyMove(direction,entry,scope);if(entry.kind==='placement'&&entry.batch)return this.applyPlacementBatchStep(direction,entry,scope);if(entry.kind==='mixed_delete'||entry.kind==='mixed_paste')return this.applyMixedDelete(direction,entry,scope);if(entry.kind==='placement')return entry.restoreSupported&&entry.operation!=='update'?this.applyPlacementRestored(direction,entry,scope):entry.members?this.applyPlacementGroup(direction,entry,scope):this.applyPlacement(direction,entry,scope);const audio=entry.kind==='audio';if(!audio&&this.selected()!==entry.patternId)throw failure('Select the edited pattern before using its '+direction+'.','pattern_history_selection');
+  if(!same(this.scope,scope)||this.blocked)throw failure(this.blocked||'There is no retained edit history in this project.');const entry=this.entries[direction==='undo'?this.index-1:this.index];if(!entry)throw failure('There is no retained edit to '+direction+'.','history_empty');if(entry.kind==='pattern'&&entry.follow&&!this.followApplying)return this.applyPatternWithFollow(direction,entry,scope);if(entry.kind==='external_step')return this.applyExternalStep(direction,entry,scope);if(entry.kind==='lane_rename')return this.applyLaneRename(direction,entry,scope);if(entry.kind==='audio_import')return this.applyAudioImport(direction,entry,scope);if(entry.kind==='lane_create')return this.applyLaneCreate(direction,entry,scope);if(entry.kind==='playlist_clone')return this.applyPlaylistClone(direction,entry,scope);if(entry.kind==='playlist_move')return this.applyPlaylistMove(direction,entry,scope);if(entry.kind==='audio_move')return this.applyMove(direction,entry,scope);if(entry.kind==='placement'&&entry.batch)return this.applyPlacementBatchStep(direction,entry,scope);if(entry.kind==='mixed_delete'||entry.kind==='mixed_paste')return this.applyMixedDelete(direction,entry,scope);if(entry.kind==='placement')return entry.restoreSupported&&entry.operation!=='update'?this.applyPlacementRestored(direction,entry,scope):entry.members?this.applyPlacementGroup(direction,entry,scope):this.applyPlacement(direction,entry,scope);const audio=entry.kind==='audio';if(!audio&&this.selected()!==entry.patternId)throw failure('Select the edited pattern before using its '+direction+'.','pattern_history_selection');
   const restPattern=!audio&&this.engine.session.rawState?.studioApi===true;
   const expected=entry[direction==='undo'?'after':'before'],desired=entry[direction==='undo'?'before':'after'],action=audio?'trim_clip':'update_pattern',record={sequence:++this.sequence,scope:clone(scope),kind:entry.kind,...audio?{clipId:entry.clipId,laneId:entry.laneId}:{patternId:entry.patternId},direction,status:'reading',attempted:false,request:null,receipt:null,error:null,...restPattern?{idempotencyKey:globalThis.crypto?.randomUUID?.()||`pattern-history-${Date.now()}-${Math.random().toString(36).slice(2)}`}:{}} ,operation={scope,record};this.records.push(record);this.operation=operation;this.notify();
   const read=()=>audio?this.readAudio(scope):restPattern?this.readPlacement(scope):this.read(scope),readSide=project=>audio?audioHistorySide(project,entry.clipId):side(project,entry.patternId);

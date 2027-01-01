@@ -3,7 +3,7 @@ import {createKnobTurns,turnedValue,finishTurns} from './knob-turns.js';
 import {mountPluginFaceTab} from './fx-plugin-tab.js';
 import {HeldEdits,editKind} from './held-edits.js';import {unlinkedInstruments} from './linked-instruments.js';import {rowOfNewTrack,showNewTrack,showDeletedTrack,showTrackOrder,showMovedClip} from './action-previews.js';
 import {drawIncomingAudio,MAX_AUDIO_BYTES} from './incoming-audio.js';
-import {createMixerGestures} from './mixer-gestures.js';
+import {createMixerGestures} from './mixer-gestures.js';import {createMixerForecast} from './mixer-forecast.js';
 import {isConfirmation} from './quiet-messages.js';
 import {askBeforeLeaving,createSaving} from './leave-guard.js';
 import {createSlowTakes,undoneTakeNotice} from './slow-takes.js';
@@ -608,9 +608,12 @@ function historyJournalRoute(direction){
 // FL: every press shows its step immediately, chained on the optimistic state
 // of the presses before it; the guarded saved writes then run in order below.
 let lastHistoryPress=null;
+function historyChained(){const last=lastHistoryPress;return !!last?.token&&last.epoch===historyQueueEpoch&&(last.token.consumed||engine.patternHistory.reserved.includes(last.token));}
+/** One press more than there are steps: it does nothing, and the presses after it go on from the one before it. */
+function historyPastEnd(direction){try{return historyQueueDepth>0&&historyChained()&&engine.patternHistory.nextEntry(direction)===null&&historyLine[direction==='redo'?'undone':'done'].every(owner=>owner==='journal');}catch{return false;}}
 function reserveHistoryPress(direction){
  const history=engine.patternHistory;if(typeof history?.reserve!=='function'||slowTakes.any)return null;
- const chained=historyQueueDepth>0;if(chained?!(lastHistoryPress?.token&&lastHistoryPress.epoch===historyQueueEpoch&&(lastHistoryPress.token.consumed||history.reserved.includes(lastHistoryPress.token))):!historyJournalRoute(direction))return null;
+ const chained=historyQueueDepth>0;if(chained?!historyChained():!historyJournalRoute(direction))return null;
  let token=null;try{token=history.reserve(direction);}catch{token=null;}
  if(token){const message=`${direction==='redo'?'Redo':'Undo'}: ${token.label}`;toast(message);$('#hint').textContent=message;}
  return token;
@@ -629,10 +632,10 @@ function queueHistoryStep(direction){
  if(historyQueueDepth>=HISTORY_QUEUE_LIMIT){clientLog('undo-queue',{event:'dropped_limit',direction,depth:historyQueueDepth});paintHistoryFeedback();return Promise.resolve();}
  const knobLast=direction==='undo'&&knobTurns.hideLast(engine.held?.last??null),knobNext=direction==='redo'&&knobTurns.redoLast(),effectLast=knobLast||direction==='undo'&&effectEdits.hideLast(engine.held?.last??null);
  // A step that is saved already may only be taken back at once when no newer change of an effect is still on its way.
- const waiting=engine.held?.any?engine.held.idle():null,token=waiting||effectEdits.busy||knobTurns.busy||rackEditsQueued.length?null:reserveHistoryPress(direction),shownAgain=!token&&!effectLast&&direction==='undo'?engine.held?.undo():null,epoch=historyQueueEpoch,scope=JSON.stringify(fileImportScope()),queuedAt=Date.now();if(knobNext)knobNext.at=engine.held.did();else if(!shownAgain)engine.held?.undone(effectLast?.at);lastHistoryPress={token,epoch};const press=++historyPressCount;if(!historyQueueDepth)historyPresses.length=0;historyQueueDepth++;const refused=effectLast?()=>effectLast.refused===true:shownAgain?.refused||null;let skipped=null;clientLog('undo-queue',{event:'queued',direction,depth:historyQueueDepth,optimistic:!!token,focus:document.activeElement?.tagName||null,inDialog:!!document.activeElement?.closest?.('dialog[open]')});
- const step=()=>{historyPressNow=press;if(epoch!==historyQueueEpoch||scope!==JSON.stringify(fileImportScope())){clientLog('undo-queue',{event:'cancelled',direction,reason:epoch!==historyQueueEpoch?'earlier_step_failed':'project_changed'});if(token&&engine.patternHistory.reserved?.includes(token))engine.patternHistory.rollbackReserved('cancelled');return;}const before=lastOperationError,started=Date.now(),journal=engine.patternHistory?.snapshot?.();clientLog('undo-queue',{event:'start',direction,waitedMs:started-queuedAt,depth:historyQueueDepth,journal:journal?{hasJournal:journal.hasJournal,canUndo:journal.canUndo,canRedo:journal.canRedo,index:journal.index,entries:journal.entryCount,undoKind:journal.undoKind,redoKind:journal.redoKind,blocked:journal.blocked}:null,workspaceBusy:workspaceBusy()});let owner=null;const run=()=>{if(scope!==JSON.stringify(fileImportScope())){/* another project was opened during the wait */clientLog('undo-queue',{event:'cancelled',direction,reason:'project_changed'});return;}const skip=reason=>{skipped=reason;clientLog('undo-queue',{event:'cancelled',direction,reason});},go=()=>{if(direction==='redo'&&historyPresses.pop()===false)return skip('nothing_to_redo');if(direction==='undo')historyPresses.push(true);if(slowTakes.press(direction))return skip('take_being_saved');owner=historyRouteOwner(direction);return direction==='redo'?redoStep(owner):undoStep(owner);};
+ const waiting=engine.held?.any?engine.held.idle():null,token=waiting||effectEdits.busy||knobTurns.busy||mixerGestures.busy||rackEditsQueued.length?null:reserveHistoryPress(direction),shownAgain=!token&&!effectLast&&(direction==='undo'?engine.held?.undo({older:historyLine.done.length}):knobNext?null:engine.held?.redo?.())||null,epoch=historyQueueEpoch,scope=JSON.stringify(fileImportScope()),queuedAt=Date.now();if(effectLast)engine.held?.passed?.();if(knobNext){engine.held.answered?.();knobNext.at=engine.held.did();}else if(!shownAgain)engine.held?.undone(effectLast?.at);const past=!token&&historyPastEnd(direction);if(!past)lastHistoryPress={token,epoch};const press=++historyPressCount;if(!historyQueueDepth)historyPresses.length=0;historyQueueDepth++;const refused=effectLast?()=>effectLast.refused===true:shownAgain?.refused||null;let skipped=null;clientLog('undo-queue',{event:'queued',direction,depth:historyQueueDepth,optimistic:!!token,focus:document.activeElement?.tagName||null,inDialog:!!document.activeElement?.closest?.('dialog[open]')});
+ const step=()=>{historyPressNow=press;if(epoch!==historyQueueEpoch||scope!==JSON.stringify(fileImportScope())){clientLog('undo-queue',{event:'cancelled',direction,reason:epoch!==historyQueueEpoch?'earlier_step_failed':'project_changed'});if(token&&engine.patternHistory.reserved?.includes(token))engine.patternHistory.rollbackReserved('cancelled');return;}const before=lastOperationError,started=Date.now(),journal=engine.patternHistory?.snapshot?.();clientLog('undo-queue',{event:'start',direction,waitedMs:started-queuedAt,depth:historyQueueDepth,journal:journal?{hasJournal:journal.hasJournal,canUndo:journal.canUndo,canRedo:journal.canRedo,index:journal.index,entries:journal.entryCount,undoKind:journal.undoKind,redoKind:journal.redoKind,blocked:journal.blocked}:null,workspaceBusy:workspaceBusy()});let owner=null;const run=()=>{if(scope!==JSON.stringify(fileImportScope())){/* another project was opened during the wait */clientLog('undo-queue',{event:'cancelled',direction,reason:'project_changed'});return;}const skip=reason=>{skipped=reason;clientLog('undo-queue',{event:'cancelled',direction,reason});},go=()=>{if(past&&!engine.patternHistory.entries[engine.patternHistory.index-(direction==='undo'?1:0)])return skip('no_step_left');if(direction==='redo'&&historyPresses.pop()===false)return skip('nothing_to_redo');if(direction==='undo')historyPresses.push(true);if(slowTakes.press(direction))return skip('take_being_saved');owner=historyRouteOwner(direction);return direction==='redo'?redoStep(owner):undoStep(owner);};
   // Pressed before the edit was saved: when Freestyle refused it, the step before it stays.
-  return refused?engine.flush().catch(error=>{if(!error?.editRejectionReported)fail(error);}).then(()=>{if(scope!==JSON.stringify(fileImportScope()))return skip('project_changed');if(!refused())return go();historyPresses.push(false);return skip('edit_refused');}):go();};return Promise.resolve(historyStepWaits()?waitForMixerSaves().then(run):run()).then(()=>{let failed=!skipped&&lastOperationError!==before;if(token&&!token.consumed&&engine.patternHistory.reserved?.includes(token)){engine.patternHistory.rollbackReserved('not_applied');failed=true;}if(!failed)historyRouteApplied(direction,owner);clientLog('undo-queue',{event:failed?'failed':'done',optimistic:!!token,direction,ms:Date.now()-started,error:failed?String(lastOperationError?.message||'').slice(0,240):null,status:String($('#status-message')?.textContent||'').slice(0,160),toast:String($('#toast')?.textContent||'').slice(0,160)});if(failed)historyQueueEpoch++;});};
+  return refused?engine.flush().catch(error=>{if(!error?.editRejectionReported)fail(error);}).then(()=>{if(scope!==JSON.stringify(fileImportScope()))return skip('project_changed');if(!refused())return go();historyPresses.push(false);return skip('edit_refused');}):go();};return Promise.resolve(historyStepWaits()?waitForMixerSaves().then(run):run()).then(()=>{/* one Undo more than there are steps did nothing: the Redo presses behind it still count */const nothing=!skipped&&lastOperationError!==before&&lastOperationError?.code==='history_empty';let failed=!skipped&&!nothing&&lastOperationError!==before;if(token&&!token.consumed&&engine.patternHistory.reserved?.includes(token)){engine.patternHistory.rollbackReserved('not_applied');failed=true;}if(!failed&&!nothing)historyRouteApplied(direction,owner);clientLog('undo-queue',{event:failed?'failed':'done',optimistic:!!token,direction,ms:Date.now()-started,error:failed?String(lastOperationError?.message||'').slice(0,240):null,status:String($('#status-message')?.textContent||'').slice(0,160),toast:String($('#toast')?.textContent||'').slice(0,160)});if(failed)historyQueueEpoch++;});};
  const run=(historyQueueDepth===1?waiting?waiting.then(step):new Promise(resolve=>resolve(step())):historyQueue.then(()=>waiting).then(step)).finally(()=>{historyQueueDepth--;historyPressNow=0;historyPressesDone=press;shownAgain?.();(knobLast||knobNext)?.again?.();/* Illogic: refresh the status line once the queue drains (no stale progress text) */if(!historyQueueDepth)queueMicrotask(()=>{try{if(!historyFeedbackBusy())paintHistoryFeedback();}catch{}});});
  historyQueue=run.catch(()=>{});return run;
 }
@@ -641,7 +644,7 @@ function queueHistoryStep(direction){
 // step this Undo reverts instead of a busy refusal (FL queues every press).
 // Journaled creations (Insert track, drops/imports, clones) finish first; owners with
 // their own receipt history (audio slice, clipboard, region effects) keep their guards.
-function historyStepWaits(){return !!(effectEdits.busyBefore(historyPressNow)||knobTurns.busyBefore(historyPressNow)||rackEditBefore(historyPressNow)||mixerQueue?.busy||restMixer?.busy||sliceBusy()||engine.patternHistory?.externalPending||(engine.patternHistory?.busy&&!engine.historyPending)||laneMoveBusy||laneCreate?.busy||laneCreateDialog?.busy||fileDrop?.busy||audioImportBusy||importEditQueue.length>0||playlistClonePending||historyEditInFlight());}
+function historyStepWaits(){return !!(mixerGestures.busyBefore(historyPressNow)||effectEdits.busyBefore(historyPressNow)||knobTurns.busyBefore(historyPressNow)||rackEditBefore(historyPressNow)||mixerQueue?.busy||restMixer?.busy||sliceBusy()||engine.patternHistory?.externalPending||(engine.patternHistory?.busy&&!engine.historyPending)||laneMoveBusy||laneCreate?.busy||laneCreateDialog?.busy||fileDrop?.busy||audioImportBusy||importEditQueue.length>0||playlistClonePending||historyEditInFlight());}
 // Round 9: any other in-flight cloud edit also settles first, so a queued
 // Cmd+Z applies after it lands instead of a "Wait for…" refusal that drops it.
 // Owners with their own receipt history (Playlist clipboard, audio slice, clip
@@ -1716,20 +1719,26 @@ function mixerCascade(changes){
 // FL-style Undo history names: what changed, then the channel ("Volume – Engine context").
 const MIXER_CONTROL_LABELS={gain:'Volume',pan:'Pan',mute:'Mute',solo:'Solo'};
 function mixerStepLabel(kind,name){return `${kind} – ${name||'Mixer'}`;}
-function retainMixerHistory(saved,{target,rowKey,control,before,after,label=null,place=null}){
+/** The step of a change that a newer one replaced (`until`, mixer-gestures.js) comes late: the list may be taken by another step then. */
+async function mixerStepMayEnter(){const taken=()=>{const history=engine.patternHistory;return !!(history?.externalPending||history?.busy||history?.reserved?.length);};for(let i=0;i<500&&taken();i++)await new Promise(resolve=>setTimeout(resolve,40));}
+function retainMixerHistory(saved,{target,rowKey,control,before,after,label=null,place=null,until=null}){
  // Bus/master pan (338, live only, not saved with the project) is undoable too; its guard is the live mix.
  if(target.kind!=='lane'&&!(target.kind==='bus'&&control==='pan')||!MIXER_HISTORY_CONTROLS.has(control)||before===undefined||before===null||sameMixerValue(before,after))return;
  const scope=engine.patternHistory.context();
- saved.then(()=>{
+ const record=()=>{
   const apply=async(from,to)=>{
    // QA round 25: the strip and the Playlist LED show the step's value when ⌘Z/⌘⇧Z is pressed
    // (optimistic), before the save; a refusal puts the previous value back.
    const change={target,control,value:to};showMixerPending([change]);
-   try{const result=await restMixer.setControl(target,control,to,{expected:from});holdMixerValues([change]);const row=currentMixerModel().rows.find(item=>item.key===rowKey);if(row)sendLiveMixerFinal(row,control,to);mixerChanged();scheduleMixerRefresh();return{target,control,value:to,status:result.receipt?.status??null};}
+   try{const result=await restMixer.setControl(target,control,to,{expected:from});holdMixerValues([change]);const row=currentMixerModel().rows.find(item=>item.key===rowKey);if(row)sendLiveMixerFinal(row,control,mixerForecast.value(mixerChangeKey(change))??to);mixerChanged();scheduleMixerRefresh();return{target,control,value:to,status:result.receipt?.status??null};}
    catch(error){if(error?.studioMixerReceipt?.attempted===false||['studio_mixer_busy','studio_mixer_scope_changed','studio_mixer_history_conflict'].includes(error?.code))error.dispatched=false;if(isMixRevisionConflict(error)){error.historyNotApplied=true;noteMixConflict(error);}rollbackMixerPending([change],[{target,control,value:from}],error);throw error;}
   };
-  engine.patternHistory.recordExternalStep({kind:'mixer',label:label||'Mixer',scope,place,detail:{laneId:target.id,control,before,after},cascade:mixerCascade([{target,control,value:after,before}]),undo:()=>apply(after,before),redo:()=>apply(before,after)});
- },()=>{});
+  // Every press shows its value at once and the engine plays it; the steps are saved one after another.
+  engine.patternHistory.recordExternalStep({kind:'mixer',label:label||'Mixer',scope,place,detail:{laneId:target.id,control,before,after},cascade:mixerCascade([{target,control,value:after,before}]),...mixerForecast.step({apply:direction=>direction==='undo'?apply(after,before):apply(before,after),values:direction=>[{target,control,value:direction==='undo'?before:after}],
+   hear:()=>playMixerShown({target,control})})});
+ };
+ if(!until){saved.then(record,()=>{});return;}
+ const step=saved.then(mixerStepMayEnter).then(record);step.catch(()=>{});mixerGestures.recording(step,until);
 }
 async function mixerControl({row,before,value,scope,wait=false,reset=false},control){
  // The drag is over: no queued live sweep may follow this value (the saved write below waits for the one in flight).
@@ -1738,9 +1747,9 @@ async function mixerControl({row,before,value,scope,wait=false,reset=false},cont
  const actual=currentMixerModel().rows.find(item=>item.key===row.key);if(!actual?.controls[control]?.enabled)throw new Error('Reload the current mixer control before changing it.');
  // FL/Pro: the engine hears the change now over mozart-control and the view shows
  // it immediately; the queue persists the latest value per control, every click counts.
- if(restMixer?.isRestMode){const target={kind:actual.kind,id:actual.id},cascade=mixerCascade([{target,control,value}]),live=sendLiveMixerFinal(actual,control,value);if(control!=='gain'&&control!=='pan')clientLog('mixer-click',{control,laneId:actual.id,kind:actual.kind,value,before,liveSent:live,liveStatus:engine.liveControl?.stats?.last?.status??null,queued:mixerQueue.entries.size,inFlight:restMixer.busy});const gestureBefore=before??actual.values[control].value,known=actual.values[control].value,saved=mixerGestures.save([{target,control,value}],[{target,control,value:gestureBefore}],({replaced,behind,later})=>{
-   const step=(saving,place=null)=>retainMixerHistory(saving,{target,place,rowKey:actual.key,control,before:gestureBefore,after:value,label:mixerStepLabel(reset?'Reset':MIXER_CONTROL_LABELS[control]||'Mixer',actual.name)});
-   if(replaced){step(later,engine.patternHistory.mark());return null;}
+ if(restMixer?.isRestMode){const target={kind:actual.kind,id:actual.id},cascade=mixerCascade([{target,control,value}]),live=sendLiveMixerFinal(actual,control,value);if(control!=='gain'&&control!=='pan')clientLog('mixer-click',{control,laneId:actual.id,kind:actual.kind,value,before,liveSent:live,liveStatus:engine.liveControl?.stats?.last?.status??null,queued:mixerQueue.entries.size,inFlight:restMixer.busy});const gestureBefore=before??actual.values[control].value,known=actual.values[control].value,saved=mixerGestures.save([{target,control,value}],[{target,control,value:gestureBefore}],({replaced,behind,later,until})=>{
+   const step=(saving,place=null,until=null)=>retainMixerHistory(saving,{target,place,until,rowKey:actual.key,control,before:gestureBefore,after:value,label:mixerStepLabel(reset?'Reset':MIXER_CONTROL_LABELS[control]||'Mixer',actual.name)});
+   if(replaced){step(later,engine.patternHistory.mark(),until);return null;}
    if(cascade)engine.patternHistory?.expectCascade?.(cascade.after);const saving=mixerQueue.set(target,control,value,{scope:mixerScope(),before:behind?undefined:known});step(saving);return saving;
   },{label:'mixer '+control});return wait?saved:undefined;}
  if(!sameMixerValue(actual.values[control].value,before))throw new Error('Reload the current mixer control before changing it.');
@@ -1800,8 +1809,9 @@ async function applyMixerChanges(changes,{label,setAt}){
   // guarded per-lane setters; one history step with the exact inverse.
   const result=await restMixer.applyChanges(changes,{setAt}),forward=result.changes,inverse=result.inverse;
   const apply=async(list,expected)=>{showMixerPending(list);try{const step=await restMixer.applyChanges(list,{expected});holdMixerValues(step.changes||list);mixerChanged();scheduleMixerRefresh();return{changes:step.changes,status:'confirmed'};}catch(error){if(error?.studioMixerReceipt?.attempted===false||['studio_mixer_busy','studio_mixer_scope_changed','studio_mixer_history_conflict'].includes(error?.code))error.dispatched=false;if(isMixRevisionConflict(error)){error.historyNotApplied=true;noteMixConflict(error);}rollbackMixerPending(list,expected,error);throw error;}};
-  if(pending)history.finishExternalStep(pending,{undo:()=>apply(inverse,forward),redo:()=>apply(forward,inverse),detail:{label,controls:forward.length},cascade});
-  else history.recordExternalStep?.({kind:'mixer',label,undo:()=>apply(inverse,forward),redo:()=>apply(forward,inverse),detail:{label,controls:forward.length},cascade});
+  const step=mixerForecast.step({apply:direction=>direction==='undo'?apply(inverse,forward):apply(forward,inverse),values:direction=>direction==='undo'?inverse:forward});
+  if(pending)history.finishExternalStep(pending,{...step,detail:{label,controls:forward.length},cascade});
+  else history.recordExternalStep?.({kind:'mixer',label,...step,detail:{label,controls:forward.length},cascade});
   pending=null;holdMixerValues(forward);mixerChanged();scheduleMixerRefresh();return result;
  }catch(error){if(pending)history.failExternalStep(pending,error);pending=null;if(isMixRevisionConflict(error))noteMixConflict(error);throw error;}
  finally{if(pending)history.failExternalStep(pending,{operationUncertain:true});}
@@ -1843,9 +1853,14 @@ function holdMixerValues(changes){
 const mixerChangeKey=change=>MixerControlQueue.key({kind:change.target.kind,id:change.target.id},change.control);
 /** Every mixer change takes its turn among the other edits. A step that is written by Undo or Redo never covers a newer value. */
 const mixerGestures=createMixerGestures({act:(run,options)=>engine.held.act(run,{...options,ready:()=>waitForCloudIdle(options.label)}),keyOf:change=>mixerChangeKey(change),show:changes=>showMixerPending(changes,{byHand:true}),clear:changes=>{settleMixerPending(changes);mixerChanged();},
- ready:async()=>{for(let i=0;i<500&&engine.patternHistory?.externalPending;i++)await new Promise(resolve=>setTimeout(resolve,40));}});
-function showMixerPending(changes,{byHand=false}={}){for(const change of changes||[])if(change?.target&&change.value!==undefined&&(byHand||!mixerGestures.waiting(mixerChangeKey(change))))mixerHistoryPending.set(mixerChangeKey(change),change.value);mixerModelEpoch++;try{syncPlaylistTrackLeds();}catch{}mixerChanged();}
-function settleMixerPending(changes){let any=false;for(const change of changes||[])if(change?.target&&!mixerGestures.waiting(mixerChangeKey(change))&&mixerHistoryPending.delete(mixerChangeKey(change)))any=true;if(any)mixerModelEpoch++;}
+ ahead:changes=>{const end=mixerForecast.add(changes);if(changes.length===1)playMixerShown(changes[0]);return end;},
+ ready:async()=>{for(let i=0;i<500&&engine.patternHistory?.externalPending;i++)await new Promise(resolve=>setTimeout(resolve,40));},presses:()=>historyPressCount,recorded:()=>historyEditSettled()});
+/** What the presses of Undo and Redo that are not saved yet lead to. */
+const mixerForecast=createMixerForecast({keyOf:change=>mixerChangeKey(change),show:changes=>showMixerPending(changes,{ahead:true}),clear:changes=>{settleMixerPending(changes);mixerChanged();},scope:()=>JSON.stringify(engine.patternHistory?.context?.()??null)});
+/** The engine plays what this strip shows, without waiting for it to be saved. */
+function playMixerShown({target,control}){try{const row=currentMixerModel().rows.find(item=>item.kind===target.kind&&item.id===target.id);if(row?.values?.[control]?.known)sendLiveMixerFinal(row,control,row.values[control].value);}catch{}}
+function showMixerPending(changes,{byHand=false,ahead=false}={}){for(const change of changes||[])if(change?.target&&change.value!==undefined&&(byHand||!mixerGestures.waiting(mixerChangeKey(change))&&(ahead||!mixerForecast.covers(mixerChangeKey(change)))))mixerHistoryPending.set(mixerChangeKey(change),change.value);mixerModelEpoch++;try{syncPlaylistTrackLeds();}catch{}mixerChanged();}
+function settleMixerPending(changes){let any=false;for(const change of changes||[])if(change?.target&&!mixerGestures.waiting(mixerChangeKey(change))&&!mixerForecast.covers(mixerChangeKey(change))&&mixerHistoryPending.delete(mixerChangeKey(change)))any=true;if(any)mixerModelEpoch++;}
 /** A refused write (nothing applied) shows the previous values again; an uncertain one
  * drops the optimistic values and lets the canonical re-read decide. */
 function rollbackMixerPending(changes,previous,error){
@@ -4215,11 +4230,11 @@ document.addEventListener('click',event=>{
 /** The strip is named by the new track's own id until it is this change's turn: the track is saved then. */
 function mixNewTrack(id,control,value){
  const shown={kind:'lane',id},before=!value;
- return mixerGestures.save([{target:shown,control,value}],[{target:shown,control,value:before}],({replaced,behind,later})=>{
+ return mixerGestures.save([{target:shown,control,value}],[{target:shown,control,value:before}],({replaced,behind,later,until})=>{
   const lane=laneToSend(id);if(!lane)throw Object.assign(new Error('The new track was not saved.'),{name:'AbortError'});
   const target={kind:'lane',id:lane},name=(engine.session.rawProject?.lanes||[]).find(item=>item.id===lane)?.name;
-  const step=(saving,place=null)=>retainMixerHistory(saving,{target,place,rowKey:mixerRowKey('lane',lane),control,before,after:value,label:mixerStepLabel(MIXER_CONTROL_LABELS[control]||'Mixer',name)});
-  if(replaced){step(later,engine.patternHistory.mark());return null;}
+  const step=(saving,place=null,until=null)=>retainMixerHistory(saving,{target,place,until,rowKey:mixerRowKey('lane',lane),control,before,after:value,label:mixerStepLabel(MIXER_CONTROL_LABELS[control]||'Mixer',name)});
+  if(replaced){step(later,engine.patternHistory.mark(),until);return null;}
   const cascade=mixerCascade([{target,control,value}]);if(cascade)engine.patternHistory?.expectCascade?.(cascade.after);sendLiveMixerFinal(target,control,value);
   const saving=mixerQueue.set(target,control,value,{scope:mixerScope(),before:behind?undefined:before});step(saving);clientLog('mixer-new-track',{control,laneId:lane,value});return saving;
  },{label:'mixer '+control});
