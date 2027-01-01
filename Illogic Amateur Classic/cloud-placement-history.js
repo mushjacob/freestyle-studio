@@ -177,9 +177,9 @@ export function capturePlacementHistory(before,next,{allowRestore=false,phaseWri
  }catch{return null;}
 }
 export const placementTimelineTag=audioMoveTimelineTag;
-export function projectPlacementHistory(engine,body,scope){
+export function projectPlacementHistory(engine,body,scope,options){
  if(body?.id!==scope.projectId||['projectId','project_id'].some(key=>body?.[key]!==undefined&&body[key]!==scope.projectId))throw fail('Placement history read belongs to another project.');
- const projected=projectAudioMoveHistory(engine,body,scope);
+ const projected=projectAudioMoveHistory(engine,body,scope,options);
  for(const raw of body.placements){document(raw);if(['projectId','project_id'].some(key=>raw[key]!==undefined&&raw[key]!==scope.projectId)||body.lanes.filter(lane=>lane.id===raw.laneId).length!==1||body.patterns.filter(pattern=>pattern.id===raw.patternId).length!==1)throw fail('Placement history has an incomplete or foreign source/lane binding.');}
  return projected;
 }

@@ -1,4 +1,5 @@
 import {movedOn,onMovingRevision} from './moving-revision.js';
+import {retimedRows,carryRetimed,atNewTempo} from './new-tempo.js';
 import {captureAudioMoveHistory,audioMoveProtectedProject,audioMoveSide,audioMoveEqual,audioMoveInverse,audioMoveArguments,audioMoveTimelineTag,projectAudioMoveHistory} from './cloud-audio-move-history.js';
 import {assertCompletePattern,assertCompleteCanonicalData,serializeCloudPattern,normalizeCloudProject} from './cloud-session.js';
 import {carryFinished,detectedKey,finishedClip,finishingChange} from './finished-clips.js';
@@ -77,13 +78,17 @@ export function onlyAddedRows(baseline,next){
   return added&&(same(baseline,copy)||!!savedLater(baseline,copy));
  }catch{return false;}
 }
+/** Pattern clips that followed the tempo of a first take (new-tempo.js). */
+const savedPlaces=value=>(value?.outside?.clips||[]).map(row=>row?.cloudRaw).filter(Boolean),retimedPlaces=(baseline,next,was)=>retimedRows(savedPlaces(baseline),savedPlaces(next),next?.outside?.bpm,was);
+function takePlaces(out,next,places){const now=new Map((next.outside?.clips||[]).map(row=>[row?.cloudRaw?.id,row]));if(Array.isArray(out.outside?.clips))out.outside.clips=out.outside.clips.map(row=>places.has(row?.cloudRaw?.id)?clone(now.get(row.cloudRaw.id)):row);}
 /** What Freestyle completes by itself after a save, when nothing else differs: an instrument channel gets the track it plays through
  * (linked-instruments.js), a new audio clip its source and exact length (finished-clips.js). Null when anything was edited. */
-export function savedLater(baseline,next){
- if(!baseline||!next)return null;const paths=driftPaths(baseline,next,1000),links=new Map(),clips=new Map();if(!paths.length||paths.length>=1000)return null;
+export function savedLater(baseline,next,was=null){
+ if(!baseline||!next)return null;const paths=driftPaths(baseline,next,1000),links=new Map(),clips=new Map(),places=retimedPlaces(baseline,next,was);if(!paths.length||paths.length>=1000)return null;
  const at=(root,path)=>path.split('/').slice(1).reduce((value,key)=>value?.[key],root);
  for(const {path}of paths){
   if(detectedKey(path,at(baseline,path),at(next,path)))continue;
+  const placed=/^(\/outside\/clips\/\d+)\//.exec(path);if(placed){if(!places.has(at(next,placed[1])?.cloudRaw?.id))return null;continue;}
   const clip=/^(\/outside\/audioClips\/\d+)\/(.+)$/.exec(path);
   if(clip){
    const from=at(baseline,clip[1])?.cloudRaw,to=at(next,clip[1])?.cloudRaw;if(!finishedClip(from,to)||!finishingChange(clip[2],at(baseline,path),at(next,path)))return null;clips.set(to.id,{from,to});continue;
@@ -92,12 +97,12 @@ export function savedLater(baseline,next){
   const before=at(baseline,path.slice(0,-7)),after=at(next,path.slice(0,-7));
   if(!before||!after||before.id!==after.id||after.kind!=='plugin'||before.laneId||typeof after.laneId!=='string'||!after.laneId)return null;links.set(String(after.id),after.laneId);
  }
- return{links,clips};
+ return{links,clips,places};
 }
 /** The same when something else changed in that read too (a take is finished and its key detected while its copy is being saved): the
  * baseline with only Freestyle's own part taken over, so that what is left is judged by itself. Null when there is no such part. */
-export function finishedMeanwhile(baseline,next){
- if(!baseline||!next)return null;const out=clone(baseline),links=new Map(),clips=new Map(),at=(root,path)=>path.split('/').slice(1).reduce((value,key)=>value?.[key],root);let found=false;
+export function finishedMeanwhile(baseline,next,was=null){
+ if(!baseline||!next)return null;const out=clone(baseline),links=new Map(),clips=new Map(),places=retimedPlaces(baseline,next,was),at=(root,path)=>path.split('/').slice(1).reduce((value,key)=>value?.[key],root);let found=false;
  for(const part of['savedMetadata','outside'])for(const field of['key','scale'])if(detectedKey(`/${part}/${field}`,out[part]?.[field],next[part]?.[field])){out[part][field]=clone(next[part][field]);found=true;}
  const rows=new Map((next.outside?.audioClips||[]).map(row=>[row.id,row]));
  if(Array.isArray(out.outside?.audioClips))out.outside.audioClips=out.outside.audioClips.map(row=>{const now=rows.get(row.id);if(!finishedClip(row.cloudRaw,now?.cloudRaw))return row;clips.set(now.cloudRaw.id,{from:row.cloudRaw,to:now.cloudRaw});return driftPaths(row,now,1000).every(({path})=>finishingChange(path.slice(1),at(row,path),at(now,path)))?clone(now):row;});
@@ -105,7 +110,7 @@ export function finishedMeanwhile(baseline,next){
   if(!/^\/\d+\/(.+\/)?sources\/\d+\/laneId$/.test(path))continue;const before=at(baseline.patterns,path.slice(0,-7)),after=at(next.patterns,path.slice(0,-7));
   if(before&&after&&before.id===after.id&&after.kind==='plugin'&&!before.laneId&&typeof after.laneId==='string'&&after.laneId)links.set(String(after.id),after.laneId);
  }
- if(links.size)withLinks(out,links);return found||clips.size||links.size?{baseline:out,links,clips}:null;
+ if(links.size)withLinks(out,links);if(places.size)takePlaces(out,next,places);return found||clips.size||links.size||places.size?{baseline:out,links,clips,places}:null;
 }
 function withLinks(value,links){
  if(!value||typeof value!=='object')return;
@@ -215,14 +220,21 @@ export class CloudPatternHistory{
  notify(){try{this.onChange(this.snapshot());}catch{}}
  invalidate(reason='Other project edits are outside this pattern history.',{force=false,code='history_invalidated',paths}={}){if(force||this.entries.length||this.blocked||this.operation){historyLog('history-invalidate',{code,reason,force,entries:this.entries.length,index:this.index,busy:this.busy,...paths?{paths}:{}});this.blocked=reason;this.notify();}}
  /** Steps made before that keep working: they carry the completed values from now on. */
- adoptSavedLater(next){const later=savedLater(this.baseline,next);if(!later)return false;for(const entry of this.entries){if(entry.kind==='pattern')withLinks(entry,later.links);carryFinished(entry,later.clips);}this.baseline=clone(next);historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,entries:this.entries.length});return true;}
+ adoptSavedLater(next){const later=savedLater(this.baseline,next,this.defaultTempo);if(!later)return false;for(const entry of this.entries){if(entry.kind==='pattern')withLinks(entry,later.links);carryFinished(entry,later.clips);carryRetimed(entry,later.places);}this.baseline=clone(next);historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,places:later.places.size,entries:this.entries.length});return true;}
  /** Freestyle finished something of its own in the same read as another change: it is taken over first (always false: go on judging). */
  takeFinished(next){
-  const later=finishedMeanwhile(this.baseline,next);if(!later)return false;for(const entry of this.entries){if(entry.kind==='pattern')withLinks(entry,later.links);carryFinished(entry,later.clips);}
-  this.baseline=later.baseline;historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,entries:this.entries.length,among:'others'});return false;
+  const later=finishedMeanwhile(this.baseline,next,this.defaultTempo);if(!later)return false;for(const entry of this.entries){if(entry.kind==='pattern')withLinks(entry,later.links);carryFinished(entry,later.clips);carryRetimed(entry,later.places);}
+  this.baseline=later.baseline;historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,places:later.places.size,entries:this.entries.length,among:'others'});return false;
+ }
+ /** A new project plays at a tempo nobody chose until its first take: `defaultTempo`, null once it is set. */
+ noteTempo(project){const source=project?.cloud?.rawProject?.bpmSource;if(source==='default')this.defaultTempo=project.bpm;else if(project?.bpm===this.defaultTempo)this.defaultTempo=null;}
+ /** The tempo of a first take (new-tempo.js) is taken over first; the rest is judged by itself. */
+ adoptTempo(next){
+  if(this.defaultTempo==null||this.baseline?.outside?.bpm!==this.defaultTempo||!next.outside?.audioClips?.length)return;const later=atNewTempo(this.baseline,next);if(!later)return;
+  historyLog('history-tempo-adopted',{from:this.baseline.outside.bpm,to:later.outside.bpm,entries:this.entries.length});this.baseline=later;
  }
  /** True when the fresh project differs from the retained baseline; logs the paths. */
- drifted(project){let next;try{next=fingerprint(project);}catch(error){historyLog('history-drift',{code:'fingerprint_failed',error:error.message});return true;}if(same(next,this.baseline)||this.adoptSavedLater(next)||this.takeFinished(next)||this.lateArrival(next)||this.starterArrival(next))return false;if(cascadeOnly(this.baseline,next,this.cascades)){historyLog('history-cascade-adopted',{where:'drift',paths:driftPaths(this.baseline,next).length});this.baseline=clone(next);return false;}historyLog('history-drift',{code:'baseline_mismatch',operation:this.operation?.record?.kind??null,direction:this.operation?.record?.direction??null,paths:driftPaths(this.baseline,next)});return true;}
+ drifted(project){let next;try{next=fingerprint(project);}catch(error){historyLog('history-drift',{code:'fingerprint_failed',error:error.message});return true;}this.adoptTempo(next);if(same(next,this.baseline)||this.adoptSavedLater(next)||this.takeFinished(next)||this.lateArrival(next)||this.starterArrival(next))return false;if(cascadeOnly(this.baseline,next,this.cascades)){historyLog('history-cascade-adopted',{where:'drift',paths:driftPaths(this.baseline,next).length});this.baseline=clone(next);return false;}historyLog('history-drift',{code:'baseline_mismatch',operation:this.operation?.record?.kind??null,direction:this.operation?.record?.direction??null,paths:driftPaths(this.baseline,next)});return true;}
  /** Another history owner (Playlist clipboard Paste/Cut/⌘B, audio Slice, and
   * their own Undo/Redo) saves an audio-clip change it retains and undoes
   * itself. While its write and adoption run, drift confined to the audio clips
@@ -231,7 +243,7 @@ export class CloudPatternHistory{
  beginOwnedAudioChange(){const token={until:Date.now()+OWNED_AUDIO_TTL_MS};(this.ownedAudio||=new Set()).add(token);return token;}
  endOwnedAudioChange(token){try{if(this.engine.project)this.observe(this.engine.project);}finally{this.ownedAudio?.delete(token);}}
  ownsAudioChange(){const now=Date.now();for(const token of this.ownedAudio||[])if(token.until<now)this.ownedAudio.delete(token);return !!this.ownedAudio?.size;}
- observe(project){const scope=this.context();let next;try{next=fingerprint(project);}catch{this.invalidate('Reload the complete canonical pattern before using history.');return;}if(!same(scope,this.scope)){this.dropReservations();this.entries=[];this.index=0;this.blocked=null;this.scope=clone(scope);this.openedAt=Date.now();this.baseline=clone(next);this.notify();return;}if(this.busy||this.externalPending)return;if(this.baseline&&!same(this.baseline,next)&&(this.adoptSavedLater(next)||this.takeFinished(next)||this.lateArrival(next)||this.starterArrival(next)))return;if(this.baseline&&!same(this.baseline,next)&&cascadeOnly(this.baseline,next,this.cascades)){historyLog('history-cascade-adopted',{where:'observe',paths:driftPaths(this.baseline,next).length});this.baseline=clone(next);return;}if(this.baseline&&!same(this.baseline,next)&&this.ownsAudioChange()&&audioOnlyDrift(this.baseline,next)){historyLog('history-owned-audio-adopted',{paths:driftPaths(this.baseline,next).length});this.baseline=clone(next);return;}if(this.baseline&&!same(this.baseline,next))this.invalidate('The project changed outside the retained pattern edit. Reopen the project before using older history.',{code:'observed_project_changed',paths:driftPaths(this.baseline,next)});this.baseline=clone(next);}
+ observe(project){const scope=this.context();let next;try{next=fingerprint(project);}catch{this.invalidate('Reload the complete canonical pattern before using history.');return;}if(!same(scope,this.scope)){this.dropReservations();this.entries=[];this.index=0;this.blocked=null;this.scope=clone(scope);this.openedAt=Date.now();this.baseline=clone(next);this.defaultTempo=null;this.noteTempo(project);this.notify();return;}this.noteTempo(project);if(this.busy||this.externalPending)return;this.adoptTempo(next);if(this.baseline&&!same(this.baseline,next)&&(this.adoptSavedLater(next)||this.takeFinished(next)||this.lateArrival(next)||this.starterArrival(next)))return;if(this.baseline&&!same(this.baseline,next)&&cascadeOnly(this.baseline,next,this.cascades)){historyLog('history-cascade-adopted',{where:'observe',paths:driftPaths(this.baseline,next).length});this.baseline=clone(next);return;}if(this.baseline&&!same(this.baseline,next)&&this.ownsAudioChange()&&audioOnlyDrift(this.baseline,next)){historyLog('history-owned-audio-adopted',{paths:driftPaths(this.baseline,next).length});this.baseline=clone(next);return;}if(this.baseline&&!same(this.baseline,next))this.invalidate('The project changed outside the retained pattern edit. Reopen the project before using older history.',{code:'observed_project_changed',paths:driftPaths(this.baseline,next)});this.baseline=clone(next);}
  /** Expect Freestyle's placement echo of a lane mute/solo ([{laneId,field:'muted'|'soloed',value}]) for a short while. */
  expectCascade(list){const now=Date.now(),items=(Array.isArray(list)?list:[]).filter(item=>typeof item?.laneId==='string'&&['muted','soloed'].includes(item.field)&&typeof item.value==='boolean');this.cascades=[...(this.cascades||[]).filter(item=>item.until>=now&&!items.some(next=>next.laneId===item.laneId&&next.field===item.field)),...items.map(item=>({laneId:item.laneId,field:item.field,value:item.value,until:now+CASCADE_TTL_MS}))];}
  /** The app names the gesture behind its next saved edit (Paste, Clone…; a
@@ -800,7 +812,7 @@ export class CloudPatternHistory{
   let next;try{next=fingerprint(this.engine.project);}catch{this.invalidate('Reload the complete canonical pattern before using history.',{force:true,code:'follow_unconfirmed'});return false;}
   const others=fp=>({...fp,outside:{...fp.outside,clips:undefined},savedMetadata:{...fp.savedMetadata,counts:undefined}});
   // Freestyle finishes a recorded take some seconds after it: that is no change by somebody else.
-  if(this.baseline&&!same(others(this.baseline),others(next)))this.takeFinished(next);
+  this.adoptTempo(next);if(this.baseline&&!same(others(this.baseline),others(next)))this.takeFinished(next);
   if(this.baseline&&!same(others(this.baseline),others(next))){if(!strict)return false;this.invalidate('The project changed while the pattern clips followed the pattern length. Reopen the project before using older history.',{force:true,code:'follow_unconfirmed',paths:driftPaths(this.baseline,next)});return false;}
   this.baseline=next;return true;
  }
