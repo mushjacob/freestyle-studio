@@ -162,8 +162,10 @@ export class CloudEngine{
   if(this.project!==project)this.accept(project);return project;
  }
  load(projectId,trackId){return this.transitionProject(()=>this.performLoad(projectId,trackId));}
+ /** A take belongs to the project it is recorded in: until it is saved, no other one is opened or made. */
+ assertNoTake(){if(this.recordingContext||this.recorder.recording||['connecting','stopping'].includes(this.recorder.state))throw new Error('Stop recording and finish saving the take before changing cloud projects.');}
  transitionProject(load){
-  if(this.recordingContext||this.recorder.recording||['connecting','stopping'].includes(this.recorder.state))return Promise.reject(new Error('Stop recording and finish saving the take before changing cloud projects.'));
+  try{this.assertNoTake();}catch(error){return Promise.reject(error);}
   this.cancelPendingPlay('The cloud project is changing.','transport_scope_changed');
   const version=(this.loadVersion||0)+1;this.loadVersion=version;
   this.loadQueue=(this.loadQueue||Promise.resolve()).catch(()=>{}).then(async()=>{
@@ -209,9 +211,9 @@ export class CloudEngine{
  /** Inside Freestyle a new/copied/imported project opens through the app (host.openProject);
   * freestyle-embed.js follows the host's "project" event. Resolves once this view has loaded it. */
  async openViaHost(projectId,trackId=''){
-  const host=freestyleHost();if(typeof host?.openProject!=='function')return null;
+  const host=freestyleHost();if(typeof host?.openProject!=='function')return null;this.assertNoTake();
   try{await hostFetch('/api/workspace',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId,trackId})});}catch{}
-  await host.openProject(projectId);
+  const opened=await host.openProject(projectId);if(opened===null||opened===false)throw new Error('Freestyle did not open this project. It may have been deleted, or it is not shared with you.');
   const deadline=Date.now()+60000;
   while(!(this.projectId===projectId&&this.ready&&!this.loading)){
    if(Date.now()>deadline)throw Object.assign(new Error('Freestyle opened the project, but Illogic Amateur has not loaded it yet.'),{code:'host_open_timeout'});
@@ -222,10 +224,10 @@ export class CloudEngine{
  /** Another project from a menu: the page goes there and this view with it. Loaded here alone, the page would stay on the old one. */
  async openProject(projectId){
   if(typeof freestyleHost()?.openProject!=='function')return this.load(projectId);
-  await this.flush();return this.openViaHost(projectId);
+  this.assertNoTake();await this.flush();return this.openViaHost(projectId);
  }
  async create(title='Illogic Amateur session'){
-  if(typeof freestyleHost()?.openProject==='function'){await this.flush();const created=await this.session.create(title,{open:false});return this.openViaHost(created.projectId,created.trackId);}
+  if(typeof freestyleHost()?.openProject==='function'){this.assertNoTake();await this.flush();const created=await this.session.create(title,{open:false});return this.openViaHost(created.projectId,created.trackId);}
   return this.transitionProject(()=>this.performLoad('','',{createTitle:title}));
  }
  async duplicate(title='Illogic Amateur session copy'){
@@ -711,7 +713,7 @@ export class CloudEngine{
    return{...saved,clipId:state.clipId,laneId:state.laneId,persisted:true,placementPending:false,liveReloadPending:state.liveReloadPending,engineLoaded:state.engineLoaded,attachmentPending:state.attachmentPending,attachmentError:state.attachmentError,attachmentReceipt:copy(state.attachmentReceipt),liveIdentity:copy(state.liveIdentity??null)};
   }catch(error){if(state.uploadAcknowledged&&state.placementAttempted)error.message=`Audio saved; placement is unconfirmed. ${error.message} Inspect the saved clip before moving it again; do not upload the file again.`;state.error=error.message;state.errorCode=error.code??null;state.errorStage=error.stage??null;state.engineStatus=error.engineStatus??null;if(!state.uploadAttempted)state.status='encoding-failed';else if(state.placementAttempted)state.status=state.placementReceipt?'placement-unconfirmed':error.explicitRejection?'placement-rejected':'placement-uncertain';else if(state.uploadAcknowledged)state.status='upload-unconfirmed';throw Object.assign(error,{operationAttempted:state.uploadAttempted,operationCommitted:state.uploadAcknowledged,operationUncertain:state.uploadAttempted&&!state.persisted&&!error.explicitRejection,importReceipt:copy(state.receipt),projectId:scope.projectId,audioImport:{...copy({...state,file:undefined}),file}});}
  }
- async importDawProject(file,format){if(file.size>25*1024*1024)throw new Error('Cloud DAW project imports are limited to 25 MB.');const tools=await(await hostFetch('/api/tools')).json(),schema=tools.tools.find(t=>t.name==='import_daw_project')?.inputSchema?.properties||{};const args={base64:await fileBase64(file),filename:file.name};if(schema.title)args.title=file.name.replace(/\.[^.]+$/,'');if(schema.format)args.format=format||(/\.flp$/i.test(file.name)?'flp':'logic');const r=await api('import_daw_project',args);const id=r.project?.id||r.projectId;if(id){if(typeof freestyleHost()?.openProject==='function')await this.openViaHost(id);else await this.load(id);}return r;}
+ async importDawProject(file,format){this.assertNoTake();if(file.size>25*1024*1024)throw new Error('Cloud DAW project imports are limited to 25 MB.');const tools=await(await hostFetch('/api/tools')).json(),schema=tools.tools.find(t=>t.name==='import_daw_project')?.inputSchema?.properties||{};const args={base64:await fileBase64(file),filename:file.name};if(schema.title)args.title=file.name.replace(/\.[^.]+$/,'');if(schema.format)args.format=format||(/\.flp$/i.test(file.name)?'flp':'logic');const r=await api('import_daw_project',args);const id=r.project?.id||r.projectId;if(id){if(typeof freestyleHost()?.openProject==='function')await this.openViaHost(id);else await this.load(id);}return r;}
  // Studio API mode mirrors Pro: durable lane_id with track_id:-1 over the open
  // ordered channel for immediate sound; the debounced REST flush still persists.
  sendStudioRealtimeChanges(old,next){if(!old)return;const scope=this.liveControl.scope();if(!scope)return;for(const c of next?.channels||[]){const before=old.channels?.find(x=>x.id===c.id);if(!before||c.patternSource||typeof c.laneId!=='string'||!c.laneId)continue;for(const message of [c.volume!==before.volume?liveLaneGainMessage(c.laneId,c.volume):null,c.mute!==before.mute?liveLaneToggleMessage(c.laneId,'mute',c.mute):null,c.solo!==before.solo?liveLaneToggleMessage(c.laneId,'solo',c.solo):null])if(message)this.liveControl.set(message,{scope});}}

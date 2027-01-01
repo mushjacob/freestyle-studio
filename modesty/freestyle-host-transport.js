@@ -100,7 +100,9 @@ export function attachHostLifecycle({onProject = () => {}, onProjectUpdated = ()
 export async function openHostProject(projectId) {
   const host = studioHost();
   if (typeof host.openProject !== 'function') throw new Error('Open this project from your Freestyle library.');
-  return host.openProject(String(projectId || ''));
+  const opened = await host.openProject(String(projectId || ''));
+  if (opened === null || opened === false) throw new Error('Freestyle did not open this project. It may have been deleted, or it is not shared with you.');
+  return opened;
 }
 /** A host feature flag (docs/HOST_CONTRACT.md capabilities); false when absent or outside a host. */
 export function hostCapability(name) { try { return studioHost({optional: true})?.capabilities?.[name] === true; } catch { return false; } }

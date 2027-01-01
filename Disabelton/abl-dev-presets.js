@@ -186,9 +186,11 @@ export async function applyPresetChoice({controller,plugin,laneId,choices,value,
   if(from===value)return{changed:false};
   await controller.program(plugin,value);
   if(controller.pluginMutation?.requiresInspection)throw Object.assign(new Error('Freestyle did not confirm the program change. Inspect the plug-in before editing again.'),{dispatched:true});
-  const step=to=>async()=>{const fresh=await reload();const now=fresh?.snapshot?.current_program_index;const expected=to===from?value:from;
-   if(Number.isInteger(now)&&now!==expected&&now!==to)throw Object.assign(new Error('The program changed elsewhere, so this step was not applied.'),{dispatched:false});
-   if(now!==to)await fresh.program(plugin,to);return{laneId,pluginIndex:plugin.index,program:to};};
+  const step=to=>async()=>{const fresh=await reload();
+   try{const now=fresh?.snapshot?.current_program_index,expected=to===from?value:from;
+    if(Number.isInteger(now)&&now!==expected&&now!==to)throw Object.assign(new Error('The program changed elsewhere, so this step was not applied.'),{dispatched:false});
+    if(now!==to)await fresh.program(plugin,to);return{laneId,pluginIndex:plugin.index,program:to};
+   }finally{fresh?.leaveViews?.();/* read for this step only */}};
   return{changed:true,undo:Number.isInteger(from)?step(from):null,redo:step(value),from,to:value};
  }
  if(choices?.kind==='patch'){

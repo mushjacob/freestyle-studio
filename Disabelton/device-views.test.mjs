@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DeviceParamSession} from './abl-dev-params.js';
 import {createKnobTurns} from './knob-turns.js';
+import {applyPresetChoice} from './abl-dev-presets.js';
 
 function device(){
  const turns=createKnobTurns(),watcher={parameters:[]};turns.view({key:'p',controller:watcher});let hold=null;
@@ -20,4 +21,11 @@ test('a knob turned while another change is being confirmed is saved, and its Un
  const steps=[],sent=[],row={index:3,id:'time',name:'Time',stale:true},controller={parameters:[row],historyPreviewValues:null,parameterWriteValue:()=>undefined,parameterControl:(item,{shown=false}={})=>item.stale&&!shown?null:{form:'physical',value:350},liveParameter(){},queueParameter:async(plugin,index,value)=>{sent.push([index,value]);}};
  const session=new DeviceParamSession({plugin:{index:0,instance_id:'one'},turns:createKnobTurns(),load:async()=>controller,record:step=>{steps.push([step.form,step.before,step.after]);}});
  await session.load();await session.commit(3,135,{before:350});assert.deepEqual(sent,[[3,135]]);assert.deepEqual(steps,[['physical',350,135]]);
+});
+test('Undo and Redo of a program, again and again, leave no view behind, also when they are refused',async()=>{
+ const turns=createKnobTurns(),watcher={parameters:[]};turns.view({key:'p',controller:watcher});let now=1;
+ const read=()=>{const controller={parameters:[],snapshot:{current_program_index:now},program:async(plugin,to)=>{now=to;}};controller.leaveViews=turns.view({key:'p',controller});return controller;},shown=read();
+ const step=await applyPresetChoice({controller:shown,plugin:{index:0},laneId:'l',choices:{kind:'program',current:1},value:2,reload:async()=>read()});
+ for(let i=0;i<20;i++){await step.undo();assert.equal(now,1);await step.redo();assert.equal(now,2);}assert.equal(turns.others(watcher).length,1,'the device on the screen');
+ now=7;await assert.rejects(step.undo(),/changed elsewhere/);assert.equal(turns.others(watcher).length,1);
 });
