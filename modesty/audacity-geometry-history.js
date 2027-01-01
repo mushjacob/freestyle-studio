@@ -17,7 +17,8 @@ function withClips(state,target,ids){const own=new Set(ids),next=clone(state);ne
 const sameLength=(row,seconds)=>close(row.durationSec,seconds)||Math.abs(row.durationSec-seconds)<=.002;
 const sameGeometry=(actual,expected,ids)=>sameHistoryState({...actual,envelopes:[]},{...expected,envelopes:[]},{ids});
 const close=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=1e-7;
-function geometryModel(p){const n=clone(p);delete n.cloud;delete n.selectedPattern;for(const c of n.audioClips??[]){delete c.cloudRaw;delete c.cloudRuntime;for(const k of ['start','length','offset','engineLoaded','engineTrackId','engineClipId','engineState','cloudTrackIndex'])delete c[k];}return n;}
+/** The project without what a move or trim changes and without the mixer: a level is read back rounded (0.63 as 0.6299999952), which is nobody's edit. */
+function geometryModel(p){const n=clone(p);delete n.cloud;delete n.selectedPattern;delete n.mutedTracks;for(const c of n.channels??[])for(const k of ['volume','pan','mute','solo','muted','soloed','cloudRaw','cloudRuntime'])delete c[k];for(const c of n.audioClips??[]){delete c.cloudRaw;delete c.cloudRuntime;for(const k of ['start','length','offset','engineLoaded','engineTrackId','engineClipId','engineState','cloudTrackIndex'])delete c[k];}return n;}
 const moveLane=lane=>lane&&['audio','vocal'].includes(lane.kind)&&!['pattern','instrument','midi','backing'].includes(lane.trackType)&&lane.id!=='backing'&&!lane.id.startsWith('backing:');
 const nativeInventory=(state,projectId)=>{
  if(state?.session?.projectId!==projectId||state.projectId!==undefined&&state.projectId!==projectId||state.transport?.is_playing!==false)throw new Error('Read the stopped original native project before moving its audio.');

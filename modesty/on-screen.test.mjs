@@ -30,3 +30,9 @@ test('Export waits for the edits made before it',async()=>{
  const dialog=new AudacityExportDialog(t.w,{cloudCall:async()=>({})}),edit=takeTurn(t.w,'Cut',async()=>{await new Promise(resolve=>setTimeout(resolve,30));log.push('cut');});
  await (dialog.controller.flush??dialog.controller.options?.flush)();await edit;assert.deepEqual(log.slice(0,2),['cut','flush']);
 });
+test('Undo of a trim shows at once after it was saved too, though the edit changes the project in place',async()=>{
+ const t=rig(clip('x',0,8)),draw=()=>t.layers.draw(()=>t.layers.project().audioClips.map(row=>row.length).join(' ')),trim=project=>{project.audioClips[0].length=4;};
+ t.w.recordOwnedHistory=()=>t.w.steps.record(t.w.step);await takeTurn(t.w,'Trim',async()=>{trim(t.real);t.w.recordOwnedHistory();},{show:trim,step:'geometry'});
+ assert.equal(draw(),'4');const step=t.w.steps.take('undo'),off=t.layers.lay(step.undo);assert.equal(draw(),'8');off();
+ const before=t.layers.asItIs();t.real.audioClips[0].length=8;redrawStep(t.w,step,'undo',before);t.layers.lay(step.redo);assert.equal(draw(),'4');
+});

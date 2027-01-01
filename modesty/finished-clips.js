@@ -11,10 +11,12 @@ export const storedMs=value=>Math.round(value),storedSeconds=value=>Math.round(v
 /** The same start, once as it was worked out and once as it is saved. */
 export const sameStart=(a,b)=>near(a,b,.5);
 
-/** Is `after` the same saved clip as `before`, only finished? */
+/** Is `after` the same saved clip as `before`, only finished? A take that was trimmed before its source arrived gets a source of the trimmed
+ * length (the rest of the recording is still there), so a source that arrives brings its own length. */
 export function finishedClip(before,after){
- if(!before||!after||before.id!==after.id||!LENGTHS.every(key=>before[key]===after[key]||before[key]==null||near(before[key],after[key])))return false;
+ if(!before||!after||before.id!==after.id)return false;
  const arrived=!before.audioSourceId&&typeof after.audioSourceId==='string'&&!!after.audioSourceId;
+ if(!LENGTHS.every(key=>before[key]===after[key]||before[key]==null||near(before[key],after[key])||arrived&&key!=='durationSec'))return false;
  return arrived||(before.audioSourceId||null)===(after.audioSourceId||null)&&LENGTHS.some(key=>before[key]!==after[key]);
 }
 /** The clips Freestyle finished between two saved projects: id → {from,to}. */
