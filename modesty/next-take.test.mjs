@@ -40,3 +40,17 @@ test('a take begins at the cursor, and never inside the audio the track has',()=
  const tracks=[{index:0,laneId:'l',clips:[{start:0,length:1}]},{index:1,laneId:'e',clips:[]}],plan=(index,cursorSec)=>planRecordTarget({tracks,selectedTracks:new Set([index]),cursorSec});
  assert.deepEqual([plan(0,3).startSec,plan(0,.4).startSec,plan(1,2.46).startSec,plan(1,0).startSec],[3,1,2.46,0]);assert.equal(plan(1,2.46).laneId,'e');
 });
+test('no audio track is chosen: the next take goes on behind the last one, on the track that one made, at once and later',()=>{
+ const labs={index:1,laneId:'i',clips:[],channel:{type:'instrument'}},plan=(tracks,more)=>planRecordTarget({tracks,focusedTrack:1,...more});
+ assert.deepEqual(plan([labs]),{newTrack:true,startSec:0},'the first one makes a track');
+ assert.deepEqual(plan([labs],{own:'v',landing:[{laneId:'v',endSec:1.7}]}),{newTrack:false,laneId:'v',trackIndex:null,startSec:1.7},'its track is not in the project yet');
+ assert.deepEqual(plan([labs,{index:2,laneId:'v',clips:[{start:0,length:1.7}]}],{own:'v'}),{newTrack:false,laneId:'v',trackIndex:2,startSec:1.7});
+ assert.deepEqual(plan([labs],{own:'v'}),{newTrack:true,startSec:0},'that track was removed');assert.equal(plan([labs],{own:'v',landing:[{laneId:'v',endSec:1.7}],newTrack:true}).newTrack,true,'a new track was asked for');
+ assert.equal(plan([{index:0,laneId:'a',clips:[]},labs,{index:2,laneId:'v',clips:[]}],{own:'v',selectedTracks:new Set([0])}).laneId,'a','a track was chosen since');
+});
+test('two takes without an audio track, the second pressed while the first is saved: Freestyle names the new track only after Stop',async()=>{
+ const t=setup();Object.assign(t.tracks[0],{laneId:'i',channel:{type:'instrument'}});t.engine.hostRecording=true;t.engine.startRecording=async options=>{t.starts.push(options);return{laneId:options.laneId||null};};
+ await t.view.start();t.later(2000);const stopping=t.view.stop();await tick();t.view.toggle();await tick();assert.equal(t.starts.length,1,'it waits');
+ t.stops[0].has(1.9);t.engine.lastTake={laneId:'made',startSec:0,durationSec:1.9};await tick();await tick();
+ assert.equal(t.starts.length,2);assert.equal(t.starts[0].laneId,null);assert.deepEqual([t.starts[1].laneId,t.starts[1].startSec],['made',1.9]);t.stops[0].lands();await stopping;
+});

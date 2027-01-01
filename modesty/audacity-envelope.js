@@ -1,4 +1,4 @@
-import {retainInProgress,isIdempotencyInProgress,captureWriteRequest} from './cloud-errors.js';
+import {retainInProgress,isIdempotencyInProgress,captureWriteRequest,definiteCloudRejection} from './cloud-errors.js';
 /** Inline gain-envelope editing. These are cloud controls and SVG geometry only. */
 import {automationValue,automationWrite} from './automation-ui.js';
 import {amplitudeToY,amplitudeAtY,validateAmplitudeDisplay} from './audacity-amplitude.js';
@@ -180,6 +180,10 @@ function canonicalEnvelope(value,clipId,projectId) {
  */
 const changedMeanwhile=()=>new Error('The gain envelope of this clip was changed meanwhile, so the last edit of it was not saved. It shows the saved one now.');
 const samePoints=(a,b)=>JSON.stringify(a?.points)===JSON.stringify(b?.points);
+/** A curve ends where its clip ends. A few seconds after a take Freestyle works the clip's length out once more (1.902 becomes 1.9018125 s), and it
+ * may give the end of a curve with more digits than that length: points at the old end, and those a hair behind the end, stand at the end. */
+const HAIR_SEC=.002;
+export const atClipEnd=(points,end,was=end)=>!Number.isFinite(end)||!Array.isArray(points)?points:points.map(point=>point.timeSec!==end&&(point.timeSec>end&&point.timeSec-end<=HAIR_SEC||Math.abs(was-end)<=HAIR_SEC&&Math.abs(point.timeSec-was)<=1e-5)?{...point,timeSec:end}:point);
 export class InlineEnvelopeController {
  constructor({cloudCall,getProject,resolveWindow=clipEnvelopeWindow,getContext=()=>null,getClipBinding=()=>null,isCurrentClip=()=>true,getAutomationContract=()=>LEGACY_AUTOMATION_CONTRACT,beforeBegin=()=>{},prepareWrite=async()=>{},enqueue=run=>run(),findClip=clip=>clip,isPicture=()=>false,notifyDiagnostics=true,onChange=()=>{},onError=()=>{},onSaved=()=>{}}={}) {
   if(typeof cloudCall!=='function'||typeof getProject!=='function'||typeof resolveWindow!=='function')throw new TypeError('InlineEnvelopeController requires cloudCall, getProject and resolveWindow callbacks.');
@@ -197,7 +201,8 @@ export class InlineEnvelopeController {
  }
  current(scope){const now=this.scope();return now.id===scope.id&&now.generation===scope.generation;}
  key(clip,scope=this.scope()){return `${scope.id}\u0000${canonicalEnvelopeClipId(clip)}`;}
- snapshot(entry,clip,{diagnostics=true}={}){return {key:entry.key,projectId:entry.projectId,clipId:entry.clipId,envelope:entry.envelope?{...copy(entry.envelope),points:copy(entry.points)}:null,points:copy(entry.points),window:this.gesture?.entry===entry?this.gesture.window:entry.saving&&entry.writeWindow?entry.writeWindow:this.resolveWindow(clip,this.getProject().bpm),loading:entry.loading,saving:entry.saving,dirty:entry.dirty,needsReload:entry.needsReload,error:entry.error||'',...(diagnostics?{writeReceipt:copy(entry.writeReceipt??null),blockedWrite:copy(entry.blockedWrite??null)}:{})};}
+ snapshot(entry,clip,{diagnostics=true}={}){
+  const window=this.gesture?.entry===entry?this.gesture.window:entry.saving&&entry.writeWindow?entry.writeWindow:this.resolveWindow(clip,this.getProject().bpm),points=atClipEnd(entry.points,window.durationSec);return {key:entry.key,projectId:entry.projectId,clipId:entry.clipId,envelope:entry.envelope?{...copy(entry.envelope),points:copy(points)}:null,points:copy(points),window,loading:entry.loading,saving:entry.saving,dirty:entry.dirty,needsReload:entry.needsReload,error:entry.error||'',...(diagnostics?{writeReceipt:copy(entry.writeReceipt??null),blockedWrite:copy(entry.blockedWrite??null)}:{})};}
  notify(entry,clip){if(entry.envelope&&!entry.loading)this.seen.set(entry.clipId,{entry,sourceStartSec:clipEnvelopeWindow(clip,this.getProject().bpm).sourceStartSec});const state=this.snapshot(entry,clip,{diagnostics:this.notifyDiagnostics});this.onChange(state,clip);return state;}
  entry(clip,scope=this.scope()){const key=this.key(clip,scope),entry=this.cache.get(key);if(entry&&!entry.saving&&this.gesture?.entry!==entry&&(entry.binding!==this.getClipBinding(clip)||!this.isCurrentClip(clip))&&!this.isPicture(clip,entry.binding)){this.cache.delete(key);return null;}return entry;}
  /** The clip on screen starts at another point of its audio than the one the curve was read for. */
@@ -218,7 +223,7 @@ export class InlineEnvelopeController {
   if((data.projectId??data.project_id)!==undefined&&(data.projectId??data.project_id)!==scope.id)throw new Error('Freestyle returned automation for a different cloud project.');
   const rows=data.envelopes??data.automation,{envelopes,automation,...metadata}=data;
   if(!Array.isArray(rows)||hasCanonicalTruncation(metadata)||data.complete===false||data.has_more===true||data.hasMore===true||data.nextCursor||data.next_cursor||rows.some(row=>!row?.target?.kind&&hasCanonicalTruncation(row)))throw Object.assign(new Error('Freestyle returned an incomplete automation list.'),{retryIndividual:true});
-  const result=new Map();for(const id of ids){const matches=rows.filter(row=>(row?.clipId??row?.clip_id)===id&&row?.target?.kind==='clip_gain');if(matches.length!==1)throw Object.assign(new Error('Freestyle did not return exactly one canonical gain envelope for each requested clip.'),{retryIndividual:true});try{result.set(id,canonicalEnvelope(matches[0],id,scope.id));}catch(error){error.retryIndividual=true;throw error;}}
+  const result=new Map();for(const [at,id]of ids.entries()){const matches=rows.filter(row=>(row?.clipId??row?.clip_id)===id&&row?.target?.kind==='clip_gain');if(matches.length!==1)throw Object.assign(new Error('Freestyle did not return exactly one canonical gain envelope for each requested clip.'),{retryIndividual:true});try{const envelope=canonicalEnvelope(matches[0],id,scope.id);result.set(id,{...envelope,points:atClipEnd(envelope.points,this.resolveWindow(clips[at],this.getProject().bpm).durationSec)});}catch(error){error.retryIndividual=true;throw error;}}
   return result;
  }
  async read(clip,scope){
@@ -267,6 +272,7 @@ export class InlineEnvelopeController {
   if(this.gesture)throw new Error('Finish the current envelope gesture first.');
   if(!entry?.envelope||entry.loading||entry.needsReload)throw new Error('Reload the complete cloud envelope before editing.');
   if(!window.editable)throw new Error(window.reason);
+  entry.points=atClipEnd(entry.points,window.durationSec);
   if(entry.envelope.pointsTruncated||entry.envelope.points_truncated)throw new Error('A partial envelope cannot be edited.');
   const live=this.getAutomationContract()===LIVE_AUTOMATION_CONTRACT;let sameTime=0;
   if(entry.points.some((point,index)=>{sameTime=index>0&&point.timeSec===entry.points[index-1].timeSec?sameTime+1:1;return index>0&&(Number(point.timeSec)<Number(entry.points[index-1].timeSec)||!live&&point.timeSec===entry.points[index-1].timeSec)||sameTime>2;}))throw new Error(live?'Reload a canonical envelope with nondecreasing source times and at most two points per time.':'Reload a canonical envelope with strictly increasing source point times before editing.');
@@ -312,6 +318,11 @@ export class InlineEnvelopeController {
   entry.points=entry.points.filter((_,i)=>i!==index);entry.dirty=true;this.notify(entry,gesture.clip);
  }
  cancel(){const gesture=this.gesture;if(!gesture)return;this.gesture=null;if(!this.current(gesture.scope))return;gesture.entry.points=copy(gesture.original);gesture.entry.dirty=false;this.notify(gesture.entry,gesture.clip);}
+ /** Where the clip ends in Freestyle, when that is a hair away from where it ends here; otherwise null. */
+ async finishedEnd(clip,scope,window){
+  const project=unwrap(await this.cloudCall('get_project',{project_id:scope.id})),end=(project?.project??project)?.clips?.find(row=>row.id===canonicalEnvelopeClipId(clip))?.durationSec;
+  return Number.isFinite(end)&&end!==window.durationSec&&Math.abs(end-window.durationSec)<=HAIR_SEC?end:null;
+ }
  /** The points stay on screen and are saved in their turn. The next edit may start at once; each save sends the whole curve,
   * so the newest one holds them all. `within`: the caller has the turn already. */
  commit({within=false}={}){
@@ -323,7 +334,7 @@ export class InlineEnvelopeController {
   let contract;
   try{contract=this.getAutomationContract()??LEGACY_AUTOMATION_CONTRACT;assertAutomationWritePreservesData({points:entry.points,envelope:entry.envelope,window:gesture.window,contract});}
   catch(error){entry.points=copy(gesture.original);entry.dirty=false;entry.error=error.message;entry.blockedWrite={contract:contract??LEGACY_AUTOMATION_CONTRACT,reason:error.reason??error.message};this.notify(entry,gesture.clip);return Promise.reject(error);}
-  const points=copy(entry.points),version=entry.version=(entry.version||0)+1;let base=copy(entry.envelope),window=gesture.window,clip=gesture.clip,started=false;
+  const version=entry.version=(entry.version||0)+1;let points=copy(entry.points),base=copy(entry.envelope),window=gesture.window,clip=gesture.clip,started=false;
   entry.dirty=false;entry.blockedWrite=null;entry.writeWindow=window;entry.waiting=(entry.waiting||0)+1;entry.saving=true;this.notify(entry,clip);
   const newest=()=>entry.version===version&&this.gesture?.entry!==entry;
   const back=()=>{if(newest())entry.points=copy(entry.envelope.points);else if(entry.version===version)this.gesture.original=copy(entry.envelope.points);};
@@ -338,19 +349,25 @@ export class InlineEnvelopeController {
     clip=this.findClip(gesture.clip)??null;if(!clip){clip=gesture.clip;throw aborted();}
     const binding=this.getClipBinding(clip);
     if(entry.stale||binding!==gesture.binding||binding!==entry.binding){
-     const fresh=await this.read(clip,gesture.scope),same=samePoints(fresh,entry.envelope);entry.envelope=fresh;entry.binding=binding;entry.stale=false;
+     const fresh=await this.read(clip,gesture.scope),end=this.resolveWindow(clip,this.getProject().bpm).durationSec,ends=row=>({points:atClipEnd(row?.points,end,gesture.window.durationSec)}),same=samePoints(ends(fresh),ends(entry.envelope));entry.envelope=fresh;entry.binding=binding;entry.stale=false;
      if(!same){this.overtake(entry);throw changedMeanwhile();}
     }
-    window=this.resolveWindow(clip,this.getProject().bpm);if(!window.editable)window=gesture.window;base=copy(entry.envelope);if(!stillOwned())throw aborted();
+    window=this.resolveWindow(clip,this.getProject().bpm);if(!window.editable)window=gesture.window;points=atClipEnd(points,window.durationSec,gesture.window.durationSec);base=copy(entry.envelope);if(!stillOwned())throw aborted();
     if((this.getAutomationContract()??LEGACY_AUTOMATION_CONTRACT)!==contract)throw Object.assign(new Error('The verified automation contract changed while the edit was waiting. Reload before saving.'),{code:'AUTOMATION_LOSSY_WRITE',reason:'contract_changed'});
     assertAutomationWritePreservesData({points,envelope:base,window,contract});
-    const generated=automationWrite(base,points,gesture.scope.id);generated.arguments.points=copy(points);if(!knownDefault(base))delete generated.arguments.default_value;if(base.valueType===undefined)delete generated.arguments.value_type;const write=captureWriteRequest(generated.name,generated.arguments);
-    entry.writeReceipt={status:'sending',contract,projectId:gesture.scope.id,clipId:entry.clipId,context:gesture.scope.context,clipBinding:entry.binding,window:copy(window),before:copy(base),after:null,request:write,acknowledgement:null,terminalAcknowledged:false,readback:null};this.writeReceipts.push(entry.writeReceipt);dispatched=true;const acknowledgement=await this.cloudCall(write.name,write.arguments);entry.writeReceipt.acknowledgement=copy(acknowledgement);unwrap(acknowledgement);entry.writeReceipt.terminalAcknowledged=true;entry.writeReceipt.status='acknowledged';
+    let write;const send=async()=>{
+    const generated=automationWrite(base,points,gesture.scope.id);generated.arguments.points=copy(points);if(!knownDefault(base))delete generated.arguments.default_value;if(base.valueType===undefined)delete generated.arguments.value_type;write=captureWriteRequest(generated.name,generated.arguments);
+    entry.writeReceipt={status:'sending',contract,projectId:gesture.scope.id,clipId:entry.clipId,context:gesture.scope.context,clipBinding:entry.binding,window:copy(window),before:copy(base),after:null,request:write,acknowledgement:null,terminalAcknowledged:false,readback:null};this.writeReceipts.push(entry.writeReceipt);dispatched=true;const acknowledgement=await this.cloudCall(write.name,write.arguments);entry.writeReceipt.acknowledgement=copy(acknowledgement);unwrap(acknowledgement);entry.writeReceipt.terminalAcknowledged=true;entry.writeReceipt.status='acknowledged';};
+    // Freestyle has finished the clip, and this view does not know yet: a curve that ends at the old end is refused. Once more, with the new end.
+    try{await send();}catch(error){const end=definiteCloudRejection(error)?await this.finishedEnd(clip,gesture.scope,window).catch(()=>null):null;if(end===null)throw error;entry.writeReceipt.status='refused';points=atClipEnd(points,end,window.durationSec);await send();}
+    // The same, seen by this view while the curve was being saved: it is still this clip.
+    const now=this.findClip(gesture.clip),next=now&&this.getClipBinding(now)!==entry.binding?this.resolveWindow(now,this.getProject().bpm):null;
+    if(next?.editable&&Math.abs(next.durationSec-window.durationSec)<=HAIR_SEC&&sameSourceWindow({...next,durationSec:window.durationSec,pointEndSec:window.pointEndSec,sourceEndSec:window.sourceEndSec,sourceDurationSec:window.sourceDurationSec,waveformRevision:window.waveformRevision},window)){clip=now;window=next;entry.binding=this.getClipBinding(now);}
     if(!stillOwned())throw aborted();
     // A new list supplies the authoritative revision, including server point
     // normalization. A write acknowledgement alone never becomes a guessed id.
     const saved=await this.read(clip,gesture.scope);entry.writeReceipt.readback=copy(saved);if(!stillOwned())throw aborted();this.adopt(entry,saved,version);entry.needsReload=false;entry.error='';
-    const differences=automationReadbackDifferences(write,saved);if(saved.persisted!==true||typeof saved.id!=='string'||!saved.id||!Number.isSafeInteger(saved.revision))differences.push('persisted_identity');
+    const differences=automationReadbackDifferences({...write,arguments:{...write.arguments,points:atClipEnd(points,window.durationSec,gesture.window.durationSec)}},saved);if(saved.persisted!==true||typeof saved.id!=='string'||!saved.id||!Number.isSafeInteger(saved.revision))differences.push('persisted_identity');
     if(differences.length){const error=Object.assign(new Error(`Freestyle's authoritative automation readback changed the requested ${differences.join(', ')}. Exact data was not preserved; the original request and saved readback are retained.`),{code:'AUTOMATION_READBACK_MISMATCH',reason:'canonical_mismatch',differences});entry.writeReceipt.status='mismatched';entry.writeReceipt.reason=error.reason;entry.writeReceipt.differences=differences;entry.error=error.message;entry.needsReload=true;this.overtake(entry);throw error;}
     entry.writeReceipt.after=copy(saved);entry.writeReceipt.status='verified';
     confirmed=true;const state={...this.snapshot(entry,clip),saving:false};await this.onSaved(state,clip);return state;

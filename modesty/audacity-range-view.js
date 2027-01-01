@@ -6,6 +6,7 @@ import {takeTurn,selectionNow,settleSelection,onScreen} from './audacity-turns.j
 import {changeRange,joinPicture} from './project-layers.js';
 import {completeCanonicalPlacements} from './audacity-canonical-placements.js';
 import {storedMs} from './finished-clips.js';
+import {automationWrite} from './automation-ui.js';
 const clone=value=>value==null?value:structuredClone(value);
 const scope=w=>w.getProject()?.cloud?.projectId||w.getProject()?.id;
 const transient=new Set(['selectedPattern','selectedChannel','updatedAt','updated_at','createdAt','created_at','cursorSec','cursor_sec','projectUrl','studioUrl','editUrl','audioUrl','audio_url','downloadUrl']);
@@ -187,13 +188,26 @@ export class AudacityRangeEdits {
  async batchSplit(selection,ops){
   const w=this.w,id=scope(w),entry={label:'Split',opsEntry:true,context:this.captureContext(),selectionBefore:clone(selection),selectionAfter:clone(selection),forwardOps:ops,undoOps:null,redoOps:null};await this.historyOps(entry,'edit');entry.redoOps=clone(ops);this.stack(this.past,id).push(entry);this.stack(this.future,id).length=0;w.engine.onStatus?.('Split.');return {record:{status:'applied',applied:'edit',receipt:{noOp:false}},entry};
  }
- /** A second copy of a clip right after it, as one step of Undo. Null when its saved gain curve has to be copied too: a batch does not do that. */
- async duplicate(clip){
-  const w=this.w,raw=w.engine.session?.rawProject,source=raw?.clips?.find(row=>row.id===(clip.cloudId||clip.id)),wave=w.envelopeView?.waveformState?.(clip);
-  if(!source||this.ackMode===false||clip.offsetKnown!==true||wave?.status!=='ready'||wave.envelope?.persisted!==false)return null;
-  const id=scope(w),range=clone(w.selection),ops=[{op:'insert',id:crypto.randomUUID().replace(/-/g,''),source_id:source.id,start_ms:storedMs(source.startMs+source.durationSec*1000),duration_sec:source.durationSec,audio_offset_sec:source.audioOffsetSec}];
-  const entry={label:'Duplicate',opsEntry:true,context:this.captureContext(),selectionBefore:range,selectionAfter:clone(range),forwardOps:ops,undoOps:null,redoOps:null};
-  await this.historyOps(entry,'edit');entry.redoOps=clone(ops);this.stack(this.past,id).push(entry);this.stack(this.future,id).length=0;w.engine.onStatus?.('Duplicate.');return entry;
+ /** A second copy of a clip right after it, as one step of Undo (also when the waveform of a clip that was only just made is not here yet: without
+  * a step of its own, Undo took back the edit before it). Freestyle's copy has no volume curve: one that was drawn is written to it. */
+ async duplicate(clip,selection=null){
+  const w=this.w,raw=w.engine.session?.rawProject,source=raw?.clips?.find(row=>row.id===(clip.cloudId||clip.id));
+  if(!source||this.ackMode===false||clip.offsetKnown!==true)return null;
+  await w.envelopeView?.controller?.saveQueue;
+  const id=scope(w),range=clone(w.selection),curve=this.drawnCurve(clip,source.id).then(value=>({value}),error=>({error})),ops=[{op:'insert',id:crypto.randomUUID().replace(/-/g,''),source_id:source.id,start_ms:storedMs(source.startMs+source.durationSec*1000),duration_sec:source.durationSec,audio_offset_sec:source.audioOffsetSec}];
+  const entry={label:'Duplicate',opsEntry:true,context:this.captureContext(),selectionBefore:selection?.before??range,selectionAfter:clone(selection?.after??range),forwardOps:ops,undoOps:null,redoOps:null};
+  await this.historyOps(entry,'edit');entry.redoOps=clone(ops);this.stack(this.past,id).push(entry);this.stack(this.future,id).length=0;
+  try{const {value,error}=await curve;if(error)throw error;if(value){await this.writeCurve(value,ops[0].id,entry.context);entry.curve=value;}}catch(error){this.warn('The clip was duplicated, but without its volume curve ('+error.message+').');return entry;}
+  w.engine.onStatus?.('Duplicate.');return entry;
+ }
+ /** The volume curve that was drawn on a clip, or null. */
+ async drawnCurve(clip,id){
+  const w=this.w,state=w.envelopeView?.waveformState?.(clip);if(state?.status==='ready')return state.envelope?.persisted===true?clone(state.envelope):null;
+  const data=body(await w.engine.session.call('list_automation',{project_id:scope(w),clip_id:id}));return clone((data?.envelopes||[]).find(row=>(row.clipId??row.clip_id)===id&&row.target?.kind==='clip_gain'&&row.persisted===true))??null;
+ }
+ async writeCurve(curve,clipId,context){
+  const w=this.w,base={...clone(curve),clipId,persisted:false};for(const key of ['id','revision','clip_id','targetKey'])delete base[key];const write=automationWrite(base,curve.points,context.projectId);
+  this.assertContext(context);await w.engine.session.call(write.name,write.arguments);await w.envelopeView?.reload?.();
  }
  /** Audacity Join for the case Freestyle can express exactly: clips on the selected tracks that touch on the timeline
   * AND continue the same source audio (start B = end A, source offset B = source end A) — i.e. the pieces of a Split —

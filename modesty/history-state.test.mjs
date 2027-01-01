@@ -25,12 +25,20 @@ test('a take trimmed before its source arrived: the source brings its own length
  const waiting={audioSourceId:null,sourceDurationSec:2.082},arrived={audioSourceId:'s',sourceDurationSec:1.3854};
  assert.deepEqual(same(take(1.3854,arrived),take(1.3854,waiting)),[true,true,true]);
  assert.deepEqual(same(take(1.3854,arrived),take(2.082,waiting)),[false,false,false]);
- assert.deepEqual(same(take(1.3854,arrived),take(1.3854,{audioSourceId:'s',sourceDurationSec:2.082})),[false,false,false],'the source did not arrive now');
+ assert.deepEqual(same(take(1.3854,arrived),take(1.3854,{audioSourceId:'s',sourceDurationSec:2.082})),[true,true,true],'the same source says another length a second later');
+ assert.deepEqual(same(take(1.3854,{audioSourceId:'new',sourceDurationSec:5}),take(1.3854,waiting)),[false,false,false],'another recording was put in');
+ assert.deepEqual(same(take(1.3854,{audioSourceId:'new',sourceDurationSec:2.082}),take(1.3854,{audioSourceId:'s',sourceDurationSec:2.082})),[false,false,false],'another source');
 });
-test('a clip is moved right after the mixer was used: a level read back rounded is not in its way, another clip or the tempo is',async()=>{
+test('a clip is moved right after the mixer was used: a level read back rounded is not in its way, a real change is',async()=>{
  const context={projectId:'p'},history=new AudacityGeometryHistory({engine:{},clipboard:{context:()=>context,assertContext(){}}}),sent=[],kinds=[];
  Object.assign(history,{baseline:async()=>structuredClone(state(2)),execute:async record=>{sent.push(...record.operations);}});history.w.recordOwnedHistory=kind=>kinds.push(kind);
  const project=(start,more={},level={})=>({id:'p',bpm:120,clips:[],channels:[{id:'l',laneId:'l',name:'LABS',volume:.6299999952316284,pan:0,mute:false,...level}],audioClips:[{id:'c',cloudId:'c',laneId:'l',track:0,start,length:4,offset:0,offsetKnown:true}],...more});
- assert.equal(await history.commit(project(0),project(4,{},{volume:.63,pan:.41,mute:true})),true);assert.deepEqual(sent.map(row=>[row.op,row.id,row.start_ms,row.duration_sec]),[['update','c',2000,2]]);assert.deepEqual(kinds,['geometry']);
- for(const more of [{bpm:121},{channels:[]},{clips:[{id:'x'}]}])await assert.rejects(history.commit(project(0),project(4,more)),/separately from other project edits/);assert.equal(sent.length,1);
+ assert.equal(await history.commit(project(0),project(4,{},{volume:.63})),true);assert.deepEqual(sent.map(row=>[row.op,row.id,row.start_ms,row.duration_sec]),[['update','c',2000,2]]);assert.deepEqual(kinds,['geometry']);
+ for(const [more,level] of [[{bpm:121}],[{channels:[]}],[{clips:[{id:'x'}]}],[{},{volume:.64}],[{},{pan:.1}],[{},{mute:true}]])await assert.rejects(history.commit(project(0),project(4,more,level)),/separately from other project edits/);assert.equal(sent.length,1);
+});
+test('Undo of a trim keeps the source that arrived meanwhile, so the clip can be moved at once',async()=>{
+ const context={projectId:'p'},rows=(durationSec,more)=>({...state(durationSec),project:{...state(durationSec).project,timelineRevision:'r',clips:[{...state(durationSec).project.clips[0],audioSourceId:null,sourceDurationSec:2.082,...more}]}});
+ const session={projectId:'p',rawProject:null},history=new AudacityGeometryHistory({engine:{session,applying:true},clipboard:{context:()=>context,assertContext(){}}});Object.assign(history,{scheduleVerify(){},applyLocal(){}});
+ const arrived={audioSourceId:'s',sourceDurationSec:1.3854},entry={context,before:rows(2.082),after:rows(1.3854),ids:['c']},undo={entry,direction:'undo',previous:rows(1.3854,arrived),receipt:{payload:{applied:true,timelineRevision:'r2'}}};
+ history.acknowledge(undo);const clip=history.known.get('p').state.project.clips[0];assert.deepEqual([clip.durationSec,clip.audioSourceId,clip.sourceDurationSec],[2.082,'s',1.3854]);
 });
