@@ -1008,7 +1008,7 @@ export class CloudPatternHistory{
   * optimistic model of the presses before it. The guarded saved write runs
   * later, strictly in order, through `apply`. Returns the reservation or null
   * (nothing retained to apply, history blocked, or another request running). */
- reserve(direction){
+ reserve(direction,{running=false}={}){
   if(!['undo','redo'].includes(direction)||this.blocked||!same(this.scope,this.context()))return null;
   if(!this.reserved.length&&this.busy||this.externalPending)return null;
   const entry=this.nextEntry(direction);if(!entry)return null;
@@ -1016,7 +1016,7 @@ export class CloudPatternHistory{
   const s=this.engine.session,base=this.reserved.at(-1)?.base||{raw:s.rawProject,state:s.rawState};
   const token={id:++this.reserveSequence,direction,entry,label:this.labelFor(entry),base,project:null,revert:null,consumed:false};
   try{const model=this.previewModel(direction,entry,base);if(model){token.base={raw:model.raw,state:model.state};token.project=model.project;}}catch{}
-  if(entry.kind==='external_step'){const step=this.externalEntries.get(entry.externalId);if(typeof step?.previewUi==='function')try{const revert=step.previewUi(direction);if(typeof revert==='function')token.revert=revert;}catch{}}
+  if(entry.kind==='external_step'){const step=this.externalEntries.get(entry.externalId);if(typeof step?.previewUi==='function')try{const revert=step.previewUi(direction,{running});if(typeof revert==='function')token.revert=revert;}catch{}}
   this.reserved.push(token);
   token.areas=this.previewAreas(entry);if(token.project){this.holdRender();this.showPreview(token.project,token.areas);}
   historyLog('history-optimistic',{direction,kind:entry.kind,stepKind:entry.stepKind??null,depth:this.reserved.length,model:!!token.project,ui:!!token.revert});
@@ -1048,7 +1048,7 @@ export class CloudPatternHistory{
   if(this.externalPending){this.rollbackReserved('external_step_saving');throw failure(`Wait for the ${this.externalPending.label} to finish saving.`,'pattern_history_busy');}
   let token=this.reserved[0]??null;
   if(token&&(token.consumed||token.direction!==direction||token.entry!==entry)){this.rollbackReserved('reservation_mismatch');token=null;}
-  if(!token&&!this.busy&&!this.blocked&&same(this.scope,this.context()))token=this.reserve(direction);
+  if(!token&&!this.busy&&!this.blocked&&same(this.scope,this.context()))token=this.reserve(direction,{running:true});
   if(token)token.consumed=true;const previewScope=clone(this.context()),label=token?.label??this.labelFor(entry);
   try{
    const result=await this.applyStep(direction);

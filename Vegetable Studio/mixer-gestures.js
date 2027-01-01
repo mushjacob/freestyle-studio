@@ -4,9 +4,11 @@
  *  keyOf(change)        names one control of one strip
  *  show(changes)        puts values on the strips, over the saved ones
  *  clear(changes)       takes them off again: the saved values show
+ *  ahead(changes)       shows the values an Undo or Redo leads to, before it is saved; returns what ends it
  *  ready()              settles when another step may enter the Undo list */
-export function createMixerGestures({act,keyOf,show,clear,ready=async()=>{}}){
+export function createMixerGestures({act,keyOf,show,clear,ahead=null,ready=async()=>{}}){
  const newest=new Map();
+ ahead||=changes=>{show(changes);return()=>clear(changes.filter(change=>!newest.has(keyOf(change))));};
  return{
   /** A value set by hand is still on its way: nothing older may be shown over it. */
   waiting:key=>{const gesture=newest.get(key);return !!gesture&&!gesture.undone;},
@@ -17,8 +19,8 @@ export function createMixerGestures({act,keyOf,show,clear,ready=async()=>{}}){
    for(const key of keys)newest.set(key,gesture);show(changes);
    const end=keep=>{const mine=own();for(const change of mine)newest.delete(keyOf(change));if(!keep&&mine.length)clear(mine);};
    // Undo before it was saved: the old values show until the Undo itself is done.
-   const hide=()=>{const mine=own();gesture.undone=true;if(mine.length)show(before.filter(change=>mine.some(item=>keyOf(item)===keyOf(change))));return()=>clear(mine.filter(change=>!newest.has(keyOf(change))));};
-   const saved=act(async()=>{await ready();const replaced=!gesture.undone&&!own().length;if(replaced)gesture.later=Promise.all(keys.map(key=>newest.get(key)?.outcome));return run({replaced,behind,later:gesture.later});},{label,hide,refused:()=>gesture.refused}).then(result=>{end(gesture.undone);return result;},error=>{end(false);throw error;});
+   const hide=()=>{gesture.undone=true;return ahead(before);},again=()=>ahead(changes);
+   const saved=act(async()=>{await ready();const replaced=!gesture.undone&&!own().length;if(replaced)gesture.later=Promise.all(keys.map(key=>newest.get(key)?.outcome));return run({replaced,behind,later:gesture.later});},{label,hide,again,refused:()=>gesture.refused}).then(result=>{end(gesture.undone);return result;},error=>{end(false);throw error;});
    gesture.outcome=saved.then(()=>gesture.later);gesture.outcome.catch(()=>{gesture.refused=true;});return saved;
   }
  };

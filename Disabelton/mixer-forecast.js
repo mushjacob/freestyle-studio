@@ -7,9 +7,9 @@
 export function createMixerForecast({keyOf,show,clear,scope=()=>null}){
  const waiting=new Map();let opened,number=0;
  const here=()=>{const now=scope();if(now===opened)return;opened=now;number++;const gone=[...waiting.values()].map(rows=>rows.at(-1).change);waiting.clear();if(gone.length)clear(gone);};
- const add=changes=>{
+ const add=(changes,{running=false}={})=>{
   here();const mine=(changes||[]).filter(change=>change?.target&&change.value!==undefined).map(change=>({key:keyOf(change),change}));
-  for(const row of mine)waiting.set(row.key,[...waiting.get(row.key)||[],row]);if(mine.length)show(mine.map(row=>row.change));
+  const first=running?mine.filter(row=>!waiting.has(row.key)):mine;for(const row of mine){const rows=waiting.get(row.key)||[];waiting.set(row.key,running?[row,...rows]:[...rows,row]);}if(first.length)show(first.map(row=>row.change));
   return()=>{
    const again=[],free=[];
    for(const row of mine.splice(0)){const rows=waiting.get(row.key);if(!rows?.includes(row))continue;const left=rows.filter(item=>item!==row);
@@ -18,7 +18,8 @@ export function createMixerForecast({keyOf,show,clear,scope=()=>null}){
   };
  };
  return{
-  /** A press of one step. Returns what ends it: then the newest press that still waits shows, or what is saved. */add,
+  /** A press of one step. Returns what ends it: then the newest press that still waits shows, or what is saved.
+   * `running`: it is being saved already, so every press that waits came after it. */add,
   /** A press that is not saved yet decides what this control shows. */
   covers:key=>{here();return waiting.has(key);},
   /** The value this control ends on, or undefined. */
@@ -29,8 +30,8 @@ export function createMixerForecast({keyOf,show,clear,scope=()=>null}){
    const presses=[],heard=()=>{try{hear();}catch{}};
    // A press before the last change was saved has no preview: it must not end the one of the press after it.
    const run=direction=>async()=>{here();while(presses[0]&&presses[0].number!==number)presses.shift();const press=presses[0]?.direction===direction?presses.shift():null;try{const result=await apply(direction);press?.end();return result;}catch(error){if(press){press.end();heard();}throw error;}};
-   return{undo:run('undo'),redo:run('redo'),previewUi:direction=>{
-    const end=add(values(direction)),press={direction,number,end};presses.push(press);heard();
+   return{undo:run('undo'),redo:run('redo'),previewUi:(direction,{running=false}={})=>{
+    const end=add(values(direction),{running}),press={direction,number,end};presses.push(press);heard();
     return()=>{const at=presses.indexOf(press);if(at<0)return;presses.splice(at,1);end();heard();};
    }};
   }

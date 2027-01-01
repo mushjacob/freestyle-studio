@@ -5,7 +5,7 @@
  *  - actions with a request of their own (a split, a new track). `change(project)` shows the expected result until the saved
  *    project has it. It must do nothing to a project that has it already.
  *  - undo: Undo of something that is not saved yet. The screen shows the project as it was before it, until the saved project
- *    has caught up.
+ *    has caught up. Redo of it shows what Undo took away, in the same way.
  * Every saved project that arrives meanwhile is shown with this list on top, in order.
  *
  * Each edit is saved by itself, because it is one Undo step. Only edits of the same `kind` that follow each other (clicks in one
@@ -46,7 +46,7 @@ export function movedElsewhere(local,base,seen,saved){
 export class HeldEdits{
  constructor({engine,blocked,rebase,kind=()=>'edit',dropped=()=>{},before=()=>{},repaint=()=>{},log=()=>{},now=()=>Date.now(),later=(run,ms)=>setTimeout(run,ms)}){
   if(!engine||typeof blocked!=='function'||typeof rebase!=='function')throw new TypeError('Held edits need the engine, a blocked check and a rebase function.');
-  Object.assign(this,{engine,blocked,rebase,kind,dropped,before,repaint,log,now,later});this.layers=[];this.sequence=0;this.base=null;this.waiters=[];this.polling=false;this.sentKind=null;this.saving=false;this.action=null;this.actions=0;/* counts everything that is done; `done` has the numbers that Undo has not taken back, to tell what came last */this.clock=0;this.done=[];
+  Object.assign(this,{engine,blocked,rebase,kind,dropped,before,repaint,log,now,later});this.layers=[];this.sequence=0;this.base=null;this.waiters=[];this.polling=false;this.sentKind=null;this.saving=false;this.action=null;this.actions=0;/* counts everything that is done; `done` has the numbers that Undo has not taken back, to tell what came last */this.clock=0;this.done=[];/* what Undo took back before it was saved, newest last */this.taken=[];
  }
  get any(){return this.layers.length>0;}
  /** The number of the last thing done that is not undone; 0: not known here (saved long ago, or brought back by Redo). */
@@ -56,7 +56,7 @@ export class HeldEdits{
  undone(from){this.done=from?this.done.filter(at=>at<from):[];}
  /** The engine asks this first for each edit. True: the edit waits here. */
  take(project){
-  const from=this.did();
+  const from=this.did();this.taken=[];
   const {engine,layers}=this,last=layers.at(-1);
   this.sentFrom=from;if(!last&&(!this.base||!engine.projectId))return false;
   // One gesture, or one action that edits twice, stays one step.
@@ -71,10 +71,11 @@ export class HeldEdits{
  /** The engine still has an edit to send that is another Undo step. */
  apart(kind){return !!this.engine.pending&&(!kind||kind!==this.sentKind);}
  /** An action with its own request. `run` starts when everything before it is done; the promise is its result. `hide`: it drew
-  * something itself that Undo has to take away; what `hide` returns ends that. `step:false`: it only keeps a place, Undo passes it by.
+  * something itself that Undo has to take away; what `hide` returns ends that. `again`: the same for Redo. `step:false`: it only keeps a place, Undo passes it by.
   * `refused()`: it was given up later. */
- act(run,{change=null,ready=()=>Promise.resolve(),label='action',hide=null,step=true,refused=()=>false}={}){
-  const layer={from:this.did(),number:++this.sequence,projectId:this.engine.projectId,change,label,hide,step,later:refused,under:this.base,since:this.now()};this.layers.push(layer);if(change)this.repaint();
+ act(run,{change=null,ready=()=>Promise.resolve(),label='action',hide=null,again=null,step=true,refused=()=>false}={}){
+  if(step)this.taken=[];
+  const layer={from:this.did(),number:++this.sequence,projectId:this.engine.projectId,change,label,hide,again,step,later:refused,under:this.base,since:this.now()};this.layers.push(layer);if(change)this.repaint();
   const first=new Promise(resolve=>{layer.start=resolve;});if(this.layers[0]===layer)layer.start();
   return first.then(ready).then(()=>{if(!this.layers.includes(layer))throw Object.assign(new Error('Another project was opened.'),{name:'AbortError'});return run();}).catch(error=>{layer.refused=true;throw error;}).finally(()=>this.remove(layer));
  }
@@ -113,9 +114,17 @@ export class HeldEdits{
   const batch=step?null:[engine.pending&&(engine.pendingBatch||={}),engine.sending&&(engine.sendingBatch||={})].find(item=>item&&!item.undone)||null;
   let shown=null;if(step){step.undone=true;try{shown=step.hide?.();}catch{}}
   else if(batch){batch.undone=true;frozen=engine.pending&&batch===engine.pendingBatch?engine.sending||engine.localBase||engine.snapshot:engine.snapshot;}
-  if(!frozen)return null;this.undone((step||batch).from);const layer={number:++this.sequence,projectId:engine.projectId,frozen:clone(frozen),since:this.now()};this.layers.push(layer);this.repaint();
-  const end=()=>{layer.change=true;this.remove(layer);if(typeof shown==='function')try{shown();}catch{}};
+  if(!frozen)return null;this.undone((step||batch).from);const taken={item:step||batch,after:clone(this.base)},ends=this.freeze(frozen,shown),end=()=>{const at=this.taken.indexOf(taken);if(at>=0)this.taken.splice(at,1);ends();};this.taken.push(taken);
   end.refused=()=>!!(step?step.refused||step.batch?.refused||step.later?.():batch?.refused);return end;
+ }
+ /** Redo of what Undo took back before it was saved: it is on screen again at once. Returns what ends this, or null. */
+ redo(){
+  const taken=this.taken.pop(),{item,after}=taken||{};if(!item||!after||item.refused)return null;
+  item.undone=false;item.from=this.did();let shown=null;try{shown=item.again?.();}catch{}return this.freeze(after,shown);
+ }
+ freeze(project,shown){
+  const layer={number:++this.sequence,projectId:this.engine.projectId,frozen:clone(project),since:this.now()};this.layers.push(layer);this.repaint();
+  return()=>{layer.change=true;this.remove(layer);if(typeof shown==='function')try{shown();}catch{}};
  }
  lose(error){
   const {engine}=this;engine.failedSeq=Math.max(engine.failedSeq||0,engine.editSeq||0);engine.settleSaveWaiters?.();
