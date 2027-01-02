@@ -1263,7 +1263,7 @@ export class CloudSession extends EventTarget {
     try {
       checkEditScope();if(next.title!==previous.title){if(studioApi&&this.projectedRevision!==undefined)await unproject();await this.call('rename_project',{project_id:expectedContext.projectId,title:next.title});checkEditScope();}
       if(next.bpm!==previous.bpm){
-        keptClips=await saveTempo(Number(next.bpm),(args,options)=>run('set_project_tempo',args,false,options),studioApi?this:{plainTempo:true});this.transportBpm=Number(next.bpm);
+        keptClips=await saveTempo(Number(next.bpm),args=>run('set_project_tempo',args),studioApi?this:{plainTempo:true});this.transportBpm=Number(next.bpm);
         // The tempo receipt names no timeline revision, and Freestyle may already have moved every clip to its beat
         // at the new tempo (it does for FL-shaped projects). Read once: the clips below are compared with what is
         // saved now, and a write that is still needed carries the revision of this read. Without it every clip of

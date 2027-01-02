@@ -10,16 +10,11 @@ const moving=result=>{for(let body=result,depth=0;object(body)&&depth<4;body=bod
 export function keptBeats(result){const body=moving(result);return body&&new Map(body.placements.map(row=>[row?.id,row]));}
 /** The tempo that this one replaced. Somebody else can have set it a moment before, so the server knows it and the view may not. */
 export function replacedTempo(result,otherwise){const bpm=moving(result)?.previousBpm;return finite(bpm)?bpm:otherwise;}
-// Nothing was carried out.
+// Nothing was carried out. (An answer that got lost is asked for again with the same key, and waited for, in repeat-writes.js.)
 const REFUSED=new Set([400,401,403,404,409,412,422,423,428,429,503]);
-/** An answer that got lost is asked for once more with the same key: the server repeats it and does nothing twice. */
-async function answered(send,key=globalThis.crypto?.randomUUID?.()||`tempo-${Date.now()}-${Math.random().toString(36).slice(2)}`){
- try{return await send({idempotencyKey:key});}
- catch(error){if(error?.name==='AbortError'||error?.code==='action_scope_changed'||error?.dispatched===false||REFUSED.has(Number(error?.status)))throw error;return send({idempotencyKey:key});}
-}
 /** Sends the tempo that way, and once more the plain way when the field is refused (400, nothing saved). `memory` keeps that for the next time. */
 export async function saveTempo(bpm,send,memory={}){
- if(memory.plainTempo!==true)try{return keptBeats(await answered(options=>send({bpm,placements:KEEP_BEAT},options)));}catch(error){if(Number(error?.status)!==400||error?.operationUncertain===true)throw error;}
+ if(memory.plainTempo!==true)try{return keptBeats(await send({bpm,placements:KEEP_BEAT}));}catch(error){if(Number(error?.status)!==400||error?.operationUncertain===true)throw error;}
  await send({bpm});memory.plainTempo=true;return null;
 }
 /** A pattern clip that was not edited itself: it is on its beat, and each length is the old one or what that is at the new tempo. */
@@ -33,7 +28,7 @@ export function onlyFollows(before,wanted,bpm,to){
 /** A clip that was edited in the same save: the lengths it did not change itself are the ones saved with the tempo. */
 export function withKeptLengths(dto,before,row){
  if(!object(row))return dto;const out={...dto};
- for(const key of LENGTHS)if(key in out&&row[key]!==undefined&&(out[key]===before[key]||finite(out[key])&&finite(row[key])&&Math.abs(out[key]-row[key])<=1))out[key]=row[key];
+ for(const key of LENGTHS)if(key in out&&row[key]!==undefined&&(out[key]===before[key]||key!=='repeatCount'&&finite(out[key])&&finite(row[key])&&Math.abs(out[key]-row[key])<=1))out[key]=row[key];
  return out;
 }
 /** Nothing but the tempo was edited (what the view works out for showing a pattern is no edit of it). */
@@ -49,8 +44,12 @@ export function tempoStep({engine,from,to}){
  const set=async(bpm,expected)=>{
   const session=engine.session;await session.refresh();if(Math.abs(now()-expected)>.0005)throw notSent(`The tempo is ${now()} BPM by now. History will not overwrite it.`);
   const revision=session.rawProject?.timingMap?.revision;let result;
-  try{result=await answered(options=>session.action('set_project_tempo',{bpm,placements:KEEP_BEAT},{refresh:false,...options,...Number.isInteger(revision)&&revision>=0?{ifMatch:JSON.stringify(String(revision))}:{}}));}
-  catch(error){if(REFUSED.has(Number(error?.status)))error.dispatched=false;throw error;}
+  try{result=await session.action('set_project_tempo',{bpm,placements:KEEP_BEAT},{refresh:false,...Number.isInteger(revision)&&revision>=0?{ifMatch:JSON.stringify(String(revision))}:{}});}
+  catch(error){
+   // Saved all the same, and only the answer is missing: the project says so.
+   if(error?.name!=='AbortError'&&error?.code!=='action_scope_changed'&&await session.refresh().then(()=>Math.abs(now()-bpm)<=.0005,()=>false))return{bpm,clips:null};
+   if(REFUSED.has(Number(error?.status))&&error?.code!=='idempotency_in_progress')error.dispatched=false;throw error;
+  }
   if(!keptBeats(result))throw Object.assign(new Error('Freestyle saved the tempo without its pattern clips.'),{operationUncertain:true});
   await session.refresh();if(Math.abs(now()-bpm)>.0005)throw Object.assign(new Error('Freestyle has not confirmed the tempo.'),{operationUncertain:true});
   return{bpm,clips:keptBeats(result).size};

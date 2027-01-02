@@ -1166,7 +1166,7 @@ export class CloudSession extends EventTarget {
     try {
       checkEditScope();if(next.title!==previous.title){if(studioApi&&this.projectedRevision!==undefined)await unproject();await this.call('rename_project',{project_id:expectedContext.projectId,title:next.title});checkEditScope();}
       if(next.bpm!==previous.bpm){
-        keptClips=await saveTempo(Number(next.bpm),(args,options)=>run('set_project_tempo',args,false,options),studioApi?this:{plainTempo:true});
+        keptClips=await saveTempo(Number(next.bpm),args=>run('set_project_tempo',args),studioApi?this:{plainTempo:true});
         // The tempo reply carries no timeline revision, so the clips that keep their bars at the new tempo
         // (one placement batch in this same edit) read it once instead of being refused and rolled back.
         if(studioApi&&placementRevision===undefined){checkEditScope();const saved=body(unpack(await this.call('get_project',{project_id:expectedContext.projectId})));checkEditScope();placementRevision=timelineRevisionValue(saved?.timelineRevision);}

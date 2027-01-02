@@ -47,3 +47,8 @@ test('the request passes the adapter, and its new timeline revision guards the n
  const tempo={path:{project_id:'p1'},body:call.body},guard=reply=>{const client=new StudioApiClient({transport:async()=>new StudioApiResponse(200,reply,{ETag:'"4"'}),manifest});client.seedEtag('updatePatternPlacement','"r7"',{path:{project_id:'p1',placement_id:'one'}});return client.call('setProjectTempo',tempo).then(()=>[client.etagFor('updatePatternPlacement',{path:{project_id:'p1',placement_id:'one'}}),client.etagFor('setProjectTempo',tempo)]);};
  assert.deepEqual(await guard({ok:true,timelineRevision:'r8',response:{placementsMode:'keep_beat'}}),['"r8"','"4"']);assert.deepEqual(await guard({ok:true,bpm:97}),['"r7"','"4"']);
 });
+test('an answer that got lost is asked for by the transport, with the same key, and never by a second request',async()=>{
+ const fs=await import('node:fs'),{repeatable}=await import('./repeat-writes.js'),spec=JSON.parse(fs.readFileSync(new URL('./docs/studio-openapi.json',import.meta.url),'utf8')),operation=Object.values(spec.paths).flatMap(path=>Object.values(path)).find(item=>item?.operationId==='setProjectTempo');
+ const parameters=(operation.parameters||[]).map(item=>item.$ref?item.$ref.slice(2).split('/').reduce((value,key)=>value[key],spec):item);assert.deepEqual(repeatable({...operation,method:'PUT',parameters},'setProjectTempo'),[429,500,502,503,504]);
+ const {session,sent}=both(()=>{throw Object.assign(new Error('no answer'),{status:502});}),next=structuredClone(session.project);next.bpm=97;await assert.rejects(session.applyProject(session.project,next));assert.equal(sent.length,1);
+});
