@@ -3,7 +3,7 @@ import {completeCanonicalPlacements} from './audacity-canonical-placements.js';
 import {repeatPlacement} from './placement-again.js';
 /** Authoritative Freestyle cloud DAW session; no local instruments or audio rendering. */
 import {patternLengthBeats} from './pattern-preview.js';
-import {placementTiming} from './playlist-edits.js';
+import {placementTiming,wholePlacementMs} from './playlist-edits.js';
 import {bridgeFetch} from './freestyle-host-transport.js';
 const array = value => Array.isArray(value) ? value : [];
 const numeric = (value,fallback=0) => Number.isFinite(Number(value)) ? Number(value) : fallback;
@@ -106,7 +106,8 @@ export function serializeCloudPlacement(clip,project,patternIdMap={}) {
   const old=clip.cloudRaw || {},pattern=project.patterns.find(p=>p.id===clip.patternId),spb=60/numeric(project.bpm,120),pId=patternIdMap[clip.patternId] || pattern?.cloudId || clip.patternId;
   const movedLane=clip.cloudTrackIndex!=null && numeric(clip.track)!==numeric(clip.cloudTrackIndex);
   const laneId=movedLane?(project.cloud?.timelineLaneIds?.[clip.track] || ''):(old.laneId || old.lane_id || clip.laneId || project.cloud?.timelineLaneIds?.[clip.track] || '');
-  return {patternId:pId,laneId,name:clip.name ?? old.name ?? pattern?.name ?? 'Pattern',startMs:Math.max(0,numeric(clip.start))*spb*1000,...placementTiming(clip,project),displayOrder:numeric(clip.track,0),busId:old.busId || old.bus_id || 'master',sourceBusOverrides:old.sourceBusOverrides || {},muted:!!old.muted,soloed:!!old.soloed};
+  // The Studio API stores whole milliseconds and refuses fractions ("has the wrong type"); a beat at 97 BPM is not a whole number of them.
+  return wholePlacementMs({patternId:pId,laneId,name:clip.name ?? old.name ?? pattern?.name ?? 'Pattern',startMs:Math.max(0,numeric(clip.start))*spb*1000,...placementTiming(clip,project),displayOrder:numeric(clip.track,0),busId:old.busId || old.bus_id || 'master',sourceBusOverrides:old.sourceBusOverrides || {},muted:!!old.muted,soloed:!!old.soloed});
 }
 const knownNumber=value=>value!==null&&value!==undefined&&value!==''&&Number.isFinite(Number(value));
 const persistedId=value=>value!==null&&value!==undefined&&value!==''?String(value):null;
@@ -464,7 +465,7 @@ export class CloudSession extends EventTarget {
     const producer=t.measured_producer_latency_seconds??t.producer_latency_seconds;
     if(producer!==null&&producer!==undefined&&Number.isFinite(Number(producer))&&Number(producer)>=0)this.producerLagSec=Number(producer);
     this.rawState||={};this.rawState.transport={...this.rawState.transport,...t};
-    if(this.project){this.project.loop=this.loopEnabled;if(this.transportBpm)this.project.bpm=this.transportBpm;}
+    if(this.project){this.project.loop=this.loopEnabled;/* The saved tempo is the project's own. The engine follows it a moment later: its old tempo must not get into the project, and from there into the next save. */if(this.transportBpm&&!(Number(this.rawProject?.bpm)>0))this.project.bpm=this.transportBpm;}
     emit(this,'transport',this.positionAt(this.now()));
   }
   /** Display-clock interpolation only. Audio continues to be rendered by Mozart. */
@@ -587,7 +588,11 @@ export class CloudSession extends EventTarget {
       for(const clip of next.clips){
         const old=previous.clips.find(c=>c.id===clip.id),dto=serializeCloudPlacement(clip,next,idMap);
         if(!old)await run('create_pattern_placement',{placement:dto});
-        else if(changed(serializeCloudPlacement(old,previous),dto))await run('update_pattern_placement',{placement_id:clip.cloudId || clip.id,placement:dto});
+        else {const before=serializeCloudPlacement(old,previous);if(changed(before,dto)){
+          // A clip that had no trim window and gets none: nothing to send.
+          const placement={...dto};if(before.windowMs===null&&dto.windowMs===null)delete placement.windowMs;
+          await run('update_pattern_placement',{placement_id:clip.cloudId || clip.id,placement});
+        }}
       }
       for(const pattern of previous.patterns)if(!next.patterns.some(p=>p.id===pattern.id))await run('delete_pattern',{pattern_id:pattern.cloudId || pattern.id},true);
       for(const channel of previous.channels)if(!channel.patternSource&&!next.channels.some(c=>c.id===channel.id))await run('remove_track',{tracks:[channel.name]},true);

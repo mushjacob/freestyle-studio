@@ -122,6 +122,8 @@ export class TempoAdaptController{
   Object.assign(this,{client,scope,history,refresh,prepare,onChange,log,sleep,now});this.running=null;this.current=null;
  }
  get busy(){return !!this.running;}
+ /** A tempo on its way to Freestyle, well under a second. Nothing is locked for it, unlike a stretch, where Freestyle computes the audio. */
+ get saving(){return !!this.running&&this.current?.status==='saving';}
  /** {status: idle|starting|running|reloading|undoing|done|failed, fromBpm, toBpm, jobId, progress, error}. */
  state(){return this.current?{...this.current}:{status:'idle'};}
  statusText(){return tempoAdaptStatusText(this.current);}
@@ -350,27 +352,28 @@ export function installTempoAdapt(api){
  const doc=api.document||globalThis.document,controller=api.controller,disposers=[],$=selector=>doc.querySelector(selector);
  const on=(target,type,listener,options)=>{if(!target)return;target.addEventListener(type,listener,options);disposers.push(()=>target.removeEventListener(type,listener,options));};
  const projectId=()=>api.projectId?.()||null,available=()=>!!api.studioClient?.();
+ const locked=()=>!!controller?.busy&&!controller.saving;
  const mode=()=>{const value=readTempoMode(api.storage,projectId());return value==='adapt'&&available()?'adapt':'keep';};
  function paint(){
   const label=$('#lcd-tempo-mode'),cell=label?.closest?.('.logic-lcd-tempo')||$('.logic-lcd-tempo'),current=mode(),text=controller?.busy?controller.statusText():'';
   if(label){const lcd=tempoModeLcd(current);if(label.textContent!==lcd)label.textContent=lcd;label.title=`${tempoModeName(current)} — click to choose Keep or Adapt Project Tempo`;label.setAttribute('role','button');label.tabIndex=0;label.setAttribute('aria-label',`Tempo change: ${tempoModeName(current)}`);}
-  cell?.classList?.toggle('logic-tempo-adapting',!!controller?.busy);
+  cell?.classList?.toggle('logic-tempo-adapting',locked());
   // While a stretch runs the tempo field is locked; otherwise the app’s own state (e.g. a tempo map) owns it.
   const input=$('#tempo');
-  if(input&&controller?.busy){input.disabled=true;input.dataset.tempoAdaptLock='1';input.title=text;}
+  if(input&&locked()){input.disabled=true;input.dataset.tempoAdaptLock='1';input.title=text;}
   else if(input){if(input.dataset.tempoAdaptLock){delete input.dataset.tempoAdaptLock;input.disabled=false;input.title='Tempo (BPM)';}if(!input.disabled)input.title=current==='adapt'?'Tempo (BPM) · Adapt Project Tempo: the audio follows the new tempo':'Tempo (BPM)';}
   if(text)api.status?.(text);
  }
  function setMode(next){
   if(!TEMPO_MODES.includes(next))return mode();
   if(next==='adapt'&&!available()){api.toast?.('Adapt Project Tempo needs a Studio API (OAuth) project. Reload the project.');return mode();}
-  if(controller?.busy){api.toast?.(controller.blockMessage('changing the tempo mode'));return mode();}
+  if(locked()){api.toast?.(controller.blockMessage('changing the tempo mode'));return mode();}
   writeTempoMode(api.storage,projectId(),next);paint();api.toast?.(`Tempo change: ${tempoModeName(next)}`);return mode();
  }
  function openMenu(event){
   event?.preventDefault?.();event?.stopPropagation?.();
   const rect=event?.currentTarget?.getBoundingClientRect?.()||$('#lcd-tempo-mode')?.getBoundingClientRect?.(),point=event&&Number.isFinite(event.clientX)&&event.clientX>0?event:{clientX:rect?.left??0,clientY:(rect?.bottom??0)+2};
-  api.menu?.(point,tempoModeMenuItems({mode:mode(),available:available(),busy:!!controller?.busy,onSelect:setMode}));
+  api.menu?.(point,tempoModeMenuItems({mode:mode(),available:available(),busy:locked(),onSelect:setMode}));
  }
  /** True when commit() owns the LCD edit: ADAPT, or KEEP on a Studio API project (keep_time PUT). */
  const handles=()=>mode()==='adapt'||available()&&typeof controller?.keep==='function';

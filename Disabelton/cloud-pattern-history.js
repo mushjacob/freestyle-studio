@@ -226,12 +226,15 @@ export class CloudPatternHistory{
  snapshot(){const current=same(this.scope,this.context()),undo=current?this.entries[this.index-1]:null,redo=current?this.entries[this.index]:null,selected=this.selected();return clone({busy:this.busy,scope:this.scope,canUndo:!!undo&&!this.busy&&!this.blocked&&(['audio','audio_move','placement','playlist_clone','playlist_move','audio_import','lane_create','external_step'].includes(undo.kind)||undo.patternId===selected),canRedo:!!redo&&!this.busy&&!this.blocked&&(['audio','audio_move','placement','playlist_clone','playlist_move','audio_import','lane_create','external_step'].includes(redo.kind)||redo.patternId===selected),hasJournal:current&&(this.entries.length>0||!!this.blocked),blocked:current?this.blocked:null,undoPatternId:undo?.patternId??null,redoPatternId:redo?.patternId??null,undoClipId:undo?.clipId??null,redoClipId:redo?.clipId??null,undoPlacementId:undo?.placementId??null,redoPlacementId:redo?.placementId??null,undoKind:undo?.kind??null,redoKind:redo?.kind??null,receipt:this.records.filter(record=>same(record.scope,this.context())).at(-1)??null,entryCount:current?this.entries.length:0,index:current?this.index:0});}
  notify(){try{this.onChange(this.snapshot());}catch{}}
  invalidate(reason='Other project edits are outside this pattern history.',{force=false,code='history_invalidated',paths}={}){if(force||this.entries.length||this.blocked||this.operation){historyLog('history-invalidate',{code,reason,force,entries:this.entries.length,index:this.index,busy:this.busy,...paths?{paths}:{}});this.blocked=reason;this.notify();}}
- completeSteps(later){for(const entry of this.entries){if(entry.kind==='pattern')withLinks(entry,later.links);carryFinished(entry,later.clips);carryRetimed(entry,later.places);}if(later.places.size)this.placedAt=null;}
+ completeSteps(later,next=null){for(const entry of this.entries){if(entry.kind==='pattern')withLinks(entry,later.links);carryFinished(entry,later.clips);carryRetimed(entry,later.places);}
+  // The page writes the clips one after another, and a read can fall in between: the old tempo counts until the last one has followed.
+  if(later.places.size&&(next?.outside?.clips||[]).every(row=>!row?.cloudRaw||row.cloudRaw.timingBpm===next.outside.bpm))this.placedAt=null;
+ }
  /** The baseline after a step. What Freestyle completed in the same read goes into the older steps first, as it does when it comes alone. `placedAt`:
-  * the tempo the pattern clips were placed at, from a change of the tempo until they have followed it. */
+  * the tempos the pattern clips can be placed at, from a change of the tempo until they have followed it. */
  carried(next){
-  const last=this.baseline,from=last?.outside?.bpm,to=next?.outside?.bpm;if(from>0&&to>0&&from!==to)this.placedAt??=from;
-  if(last&&this.entries.length)try{const later=finishedMeanwhile(last,next,this.placedAt??this.defaultTempo);if(later){this.completeSteps(later);historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,places:later.places.size,entries:this.entries.length,among:'step'});}}catch{}
+  const last=this.baseline,from=last?.outside?.bpm,to=next?.outside?.bpm;if(from>0&&to>0&&from!==to)this.placedAt=[...new Set([...this.placedAt||[],from])].slice(-6);
+  if(last&&this.entries.length)try{const later=finishedMeanwhile(last,next,this.placedAt??this.defaultTempo);if(later){this.completeSteps(later,next);historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,places:later.places.size,entries:this.entries.length,among:'step'});}}catch{}
   this.returned(last,next);return next;
  }
  /** A take can be taken back before Freestyle has completed it, and it comes back completed: the other steps of that clip carry that too. */
@@ -242,10 +245,10 @@ export class CloudPatternHistory{
   if(clips.size){this.completeSteps({links:new Map(),clips,places:new Map()});historyLog('history-completed-adopted',{clips:clips.size,entries:this.entries.length,among:'returned'});}
  }
  /** Steps made before that keep working: they carry the completed values from now on. */
- adoptSavedLater(next){const later=savedLater(this.baseline,next,this.placedAt??this.defaultTempo);if(!later)return false;this.completeSteps(later);this.baseline=clone(next);historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,places:later.places.size,entries:this.entries.length});return true;}
+ adoptSavedLater(next){const later=savedLater(this.baseline,next,this.placedAt??this.defaultTempo);if(!later)return false;this.completeSteps(later,next);this.baseline=clone(next);historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,places:later.places.size,entries:this.entries.length});return true;}
  /** Freestyle finished something of its own in the same read as another change: it is taken over first (always false: go on judging). */
  takeFinished(next){
-  const later=finishedMeanwhile(this.baseline,next,this.placedAt??this.defaultTempo);if(!later)return false;this.completeSteps(later);
+  const later=finishedMeanwhile(this.baseline,next,this.placedAt??this.defaultTempo);if(!later)return false;this.completeSteps(later,next);
   this.baseline=later.baseline;historyLog('history-completed-adopted',{channels:later.links.size,clips:later.clips.size,places:later.places.size,entries:this.entries.length,among:'others'});return false;
  }
  /** A new project plays at a tempo nobody chose until its first take: `defaultTempo`, null once it is set. */

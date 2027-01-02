@@ -13,7 +13,7 @@ import {CloudMetronomeController} from './cloud-metronome.js';
 import {CloudRecordingPersistence} from './cloud-recording-persistence.js';
 import {CloudInteractiveSession,releaseSessionOnLeave} from './cloud-interactive-session.js';
 import {CloudPatternHistory} from './cloud-pattern-history.js';
-import {rebaseLocalEdits,rebaseQueuedEdits,editTargetsUnchanged} from './cloud-edit-rebase.js';
+import {rebaseLocalEdits,rebaseQueuedEdits,restOfTempoEdit,editTargetsUnchanged} from './cloud-edit-rebase.js';
 import {CloudInstrumentAudition} from './cloud-instrument-audition.js';
 import {assertStudioApiFeature} from './studio-api-features.js';
 import {studioCompatibleRequest} from './studio-api-bridge.js';
@@ -64,10 +64,11 @@ function verifiedDefaultMonitorContext(engine,scope){
  return saved.clips.find(clip=>!clip.deleted&&!clip.isBacking)?.id===scope.contextTrackId;
 }
 const unconfirmedTransport=cause=>Object.assign(new Error(`Freestyle has not confirmed the current transport state.${cause?.message?' '+cause.message:''}`,{cause}),{code:'transport_state_unconfirmed'});
-const TAKE_COMPLETED_MS=Object.freeze([1500,4000,8000]),takeRuns=engine=>!!engine.recordingContext||['connecting','recording','stopping'].includes(engine.recorder?.state);
+const TAKE_COMPLETED_MS=Object.freeze([1500,4000,8000]),TEMPO_FOLLOWED_MS=Object.freeze([1200,3000]),takeRuns=engine=>!!engine.recordingContext||['connecting','recording','stopping'].includes(engine.recorder?.state);
 export class CloudEngine{
  constructor({session=new CloudSession(),monitor=new CloudMonitor(),interactiveOptions={}}={}){this.session=session;this.monitor=monitor;this.liveControl=new CloudLiveControl({monitor,getProjectId:()=>this.projectId});this.historyPending=false;this.onPatternHistory=()=>{};this.patternHistory=new CloudPatternHistory({engine:this,onChange:state=>this.onPatternHistory(state)});this.liveIngest=new CloudLiveIngest({call:(name,args)=>this.session.call(name,args),getContext:()=>({projectId:this.projectId,trackId:this.session.trackId,loadVersion:this.loadVersion||0,contextVersion:this.session.contextVersion||0,ready:this.ready&&!this.loading})});this.recorder=new CloudRecorder({offerIngest:this.liveIngest.offerIngest,closeIngest:this.liveIngest.closeIngest});this.heldNotes=new Map();this.ready=false;this.projectId='';this.playing=false;this.beat=0;this.mode='song';this.snapshot=null;this.pending=null;this.applying=false;this.onProject=()=>{};this.onTick=()=>{};this.onError=()=>{};this.onStatus=()=>{};this.onEditSettled=()=>{};this.onEnded=()=>{};this.levels=new Map();this.meterFeed=new MixerMeterFeed();this.monitor.addEventListener('meters',e=>{const d=e.detail;this.acceptMeterFrame(d);if(d.master!=null)this.levels.set('master',Number(d.master)||0);for(const t of d.tracks||[]){if(Array.isArray(t)){this.levels.set(String(t[0]),Number(t[2])||0);if(t[1])this.levels.set(String(t[1]),Number(t[2])||0);}else this.levels.set(String(t.lane_id||t.track_id||t.id),Number(t.post_fader_peak??t.peak??t.level)||0);}for(const [id,value]of Object.entries(d.buses||{}))this.levels.set(id,Number(value)||0);});
- this.session.addEventListener('pattern-history-barrier',e=>this.patternHistory.invalidate(e.detail?.reason||'That direct pattern write is outside retained pattern history.',{force:true}));
+ this.session.addEventListener('action',e=>{if(e.detail?.name==='set_project_tempo')this.readTempoAgain();});
+  this.session.addEventListener('pattern-history-barrier',e=>this.patternHistory.invalidate(e.detail?.reason||'That direct pattern write is outside retained pattern history.',{force:true}));
  this.session.addEventListener('state',e=>{if(this.interactiveRefreshNeeded&&e.detail.interactiveGeneration===this.interactive?.generation&&e.detail.interactiveRevision===this.interactive?.revision)this.interactiveRefreshNeeded=false;this.playing=this.previewing?this.positionAt().playing:this.session.playing;if(!this.loading&&!this.applying&&!this.pending&&!this.interacting)this.accept(e.detail.project);});
  this.session.addEventListener('tick',e=>{const position=this.positionAt();this.playing=position.playing;if(position.beat!=null)this.beat=position.beat;this.onTick({...e.detail,...position,step:position.beat==null?-1:Math.floor(position.beat*4),mode:this.mode});if(this.interactiveRefreshNeeded)this.scheduleInteractiveRefresh();});
  // A write refused by the timeline revision applied nothing: its caller reads again and repeats it, or reports it itself.
@@ -118,10 +119,12 @@ export class CloudEngine{
  /** In the seconds after a take is saved Freestyle completes it: its source and exact length, and in a new project the tempo, the key and
   * the pattern clips that follow. Nobody announces that, so the project is read again; each read waits until nothing else is going on.
   * Not during the next take: that one is read at its end. */
- readTakeAgain(after=TAKE_COMPLETED_MS){
-  for(const timer of this.takeTimers||[])clearTimeout(timer);const scope=JSON.stringify(this.interactiveScope());
-  this.takeTimers=after.map(ms=>{const timer=setTimeout(()=>{if(scope===JSON.stringify(this.interactiveScope())&&!takeRuns(this))this.scheduleInteractiveRefresh(true);},ms);timer?.unref?.();return timer;});
+ readTakeAgain(after=TAKE_COMPLETED_MS,timers='takeTimers'){
+  for(const timer of this[timers]||[])clearTimeout(timer);const scope=JSON.stringify(this.interactiveScope());
+  this[timers]=after.map(ms=>{const timer=setTimeout(()=>{if(scope===JSON.stringify(this.interactiveScope())&&!takeRuns(this))this.scheduleInteractiveRefresh(true);},ms);timer?.unref?.();return timer;});
  }
+ /** The Freestyle page gives the pattern clips their lengths for a new tempo, about a second after it is saved. */
+ readTempoAgain(){this.readTakeAgain(TEMPO_FOLLOWED_MS,'tempoTimers');}
  interactiveIdle(){return this.ready&&!this.loading&&!this.session.closed&&!this.applying&&!this.pending&&!this.inFlight&&!this.interacting&&!this.session.actionPending&&this.canInteractiveRefresh();}
  async refreshInteractiveState(){
   if(!this.interactiveRefreshNeeded||this.interactiveRefreshing||!this.interactiveIdle())return false;
@@ -317,11 +320,14 @@ export class CloudEngine{
   * made meanwhile go onto its result, like any edit behind a save); otherwise null and
   * the refusal names what changed. */
  async retryAfterTimelineConflict(error,{base,next,requests,wait=0}){
-  if(Number(error?.status)!==412||error?.operationUncertain===true||error?.operationCommitted===true||requests.length>0)return null;
+  if(Number(error?.status)!==412||error?.operationUncertain===true||error?.operationCommitted===true)return null;
+  // Only the tempo of this edit is saved so far: its pattern clips are still to be written, or the page has done that meanwhile.
+  const sent=requests.length,tempoSaved=sent>0&&requests.every(request=>request.name==='set_project_tempo');if(sent>0&&!tempoSaved)return null;
   const {projectId}=this;if(wait)await new Promise(resolve=>setTimeout(resolve,wait));if(this.projectId!==projectId)return null;
   const blockedBefore=this.patternHistory.blocked;
   try{await this.session.refresh();}catch{return null;}
-  const fresh=this.session.project;if(!fresh||requests.length||this.projectId!==projectId)return null;
+  const fresh=this.session.project;if(!fresh||requests.length!==sent||this.projectId!==projectId)return null;
+  if(tempoSaved){const rest=restOfTempoEdit(base,next,fresh);clientLog('edit-conflict-retry',{retried:!!rest,after:'tempo'});return rest&&{base:clone(fresh),next:rest,historyPlan:{kind:'unsupported',scope:this.patternHistory.context(),reason:'The tempo was changed.'}};}
   // The read is not an edit: a baseline that moved only by it does not block history.
   if(!blockedBefore&&this.patternHistory.blocked)this.patternHistory.adoptAfterRefusal?.(fresh);
   const targets=editTargetsUnchanged(base,next,fresh);
