@@ -65,7 +65,7 @@ function verifiedDefaultMonitorContext(engine,scope){
  return saved.clips.find(clip=>!clip.deleted&&!clip.isBacking)?.id===scope.contextTrackId;
 }
 const unconfirmedTransport=cause=>Object.assign(new Error(`Freestyle has not confirmed the current transport state.${cause?.message?' '+cause.message:''}`,{cause}),{code:'transport_state_unconfirmed'});
-const TAKE_COMPLETED_MS=Object.freeze([1500,4000,8000]),TEMPO_FOLLOWED_MS=Object.freeze([1200,3000]),takeRuns=engine=>!!engine.recordingContext||['connecting','recording','stopping'].includes(engine.recorder?.state);
+const TAKE_COMPLETED_MS=Object.freeze([1500,4000,8000]),TEMPO_FOLLOWED_MS=Object.freeze([1200,3000]),STARTER_ADDED_MS=Object.freeze([1000,2500,5000,9000,17000]),takeRuns=engine=>!!engine.recordingContext||['connecting','recording','stopping'].includes(engine.recorder?.state);
 export class CloudEngine{
  constructor({session=new CloudSession(),monitor=new CloudMonitor(),interactiveOptions={}}={}){this.session=session;this.monitor=monitor;this.liveControl=new CloudLiveControl({monitor,getProjectId:()=>this.projectId});this.historyPending=false;this.onPatternHistory=()=>{};this.patternHistory=new CloudPatternHistory({engine:this,onChange:state=>this.onPatternHistory(state)});this.liveIngest=new CloudLiveIngest({call:(name,args)=>this.session.call(name,args),getContext:()=>({projectId:this.projectId,trackId:this.session.trackId,loadVersion:this.loadVersion||0,contextVersion:this.session.contextVersion||0,ready:this.ready&&!this.loading})});this.studioIngest=new StudioLiveIngest({client:()=>this.studioApiClient||=new StudioApiClient(),getContext:()=>({projectId:this.projectId,trackId:this.session.trackId,ready:this.ready&&!this.loading})});this.recorder=new CloudRecorder({offerIngest:(target,payload,options)=>this.studioRecordingApi()?this.studioIngest.offerIngest(target,payload,options):this.liveIngest.offerIngest(target,payload,options),closeIngest:target=>this.studioIngest.has(target?.clientId)?this.studioIngest.closeIngest(target):this.liveIngest.closeIngest(target),iceServers:()=>{const turn=this.monitor?.turnCredentials;return Array.isArray(turn?.urls)&&turn.urls.length?[{urls:['stun:stun.l.google.com:19302','stun:stun.cloudflare.com:3478']},{urls:turn.urls,username:turn.username,credential:turn.credential}]:null;}});this.heldNotes=new Map();this.ready=false;this.projectId='';this.playing=false;this.beat=0;this.mode='song';this.snapshot=null;this.pending=null;this.applying=false;this.onProject=()=>{};this.onTick=()=>{};this.onError=()=>{};this.onStatus=()=>{};this.onEditSettled=()=>{};this.onEnded=()=>{};this.levels=new Map();this.meterFeed=new MixerMeterFeed();this.monitor.addEventListener('meters',e=>{const d=e.detail;this.acceptMeterFrame(d);if(d.master!=null)this.levels.set('master',Number(d.master)||0);for(const t of d.tracks||[]){if(Array.isArray(t)){this.levels.set(String(t[0]),Number(t[2])||0);if(t[1])this.levels.set(String(t[1]),Number(t[2])||0);}else this.levels.set(String(t.lane_id||t.track_id||t.id),Number(t.post_fader_peak??t.peak??t.level)||0);}for(const [id,value]of Object.entries(d.buses||{}))this.levels.set(id,Number(value)||0);});
  this.session.addEventListener('action',e=>{if(e.detail?.name==='set_project_tempo')this.readTempoAgain();});
@@ -129,6 +129,12 @@ export class CloudEngine{
  }
  /** The Freestyle page gives the pattern clips their lengths for a new tempo, about a second after it is saved. */
  readTempoAgain(){this.readTakeAgain(TEMPO_FOLLOWED_MS,'tempoTimers');}
+ /** A new project gets its first pattern, its clip and its sounds a moment after it was created, and nobody announces them. A view that was
+  * quicker than that reads the project again until something is there. */
+ readStarter(after=STARTER_ADDED_MS){
+  for(const timer of this.starterTimers||[])clearTimeout(timer);const bare=()=>!this.project?.clips?.length&&!this.project?.audioClips?.length,{projectId}=this,version=this.loadVersion||0;
+  this.starterTimers=bare()?after.map(ms=>{const timer=setTimeout(()=>{if(this.ready&&this.projectId===projectId&&(this.loadVersion||0)===version&&bare()&&!takeRuns(this))this.scheduleInteractiveRefresh(true);},ms);timer?.unref?.();return timer;}):[];
+ }
  interactiveIdle(){return this.ready&&!this.loading&&!this.session.closed&&!this.applying&&!this.pending&&!this.inFlight&&!this.interacting&&!this.session.actionPending&&this.canInteractiveRefresh();}
  async refreshInteractiveState(){
   if(!this.interactiveRefreshNeeded||this.interactiveRefreshing||!this.interactiveIdle())return false;
@@ -218,7 +224,7 @@ export class CloudEngine{
   this.releaseNotes();if(!this.earlyMonitorCurrent(projectId,this.session.trackId)){this.monitorEarly=null;this.monitor.stop();}this.transportControl.clock=null;this.transportClockRead=null;this.transportClockInspection=null;this.levels.clear();this.meterFeed.invalidate();this.previewing=false;
   this.projectId=projectId;this.ready=true;this.playing=!!this.session.playing;
   this.beat=(Number(this.session.positionSeconds)||0)*(Number(p.bpm)||120)/60;
-  this.selectedPattern=p.clips[0]?.patternId||p.selectedPattern;this.accept(p);
+  this.selectedPattern=p.clips[0]?.patternId||p.selectedPattern;this.accept(p);this.readStarter();
   try{
    const response=await hostFetch('/api/workspace',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId,trackId:this.session.trackId})});
    if(!response.ok)throw new Error(`HTTP ${response.status}`);
