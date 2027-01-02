@@ -1263,7 +1263,7 @@ export class CloudSession extends EventTarget {
     try {
       checkEditScope();if(next.title!==previous.title){if(studioApi&&this.projectedRevision!==undefined)await unproject();await this.call('rename_project',{project_id:expectedContext.projectId,title:next.title});checkEditScope();}
       if(next.bpm!==previous.bpm){
-        keptClips=await saveTempo(Number(next.bpm),args=>run('set_project_tempo',args),studioApi?this:{plainTempo:true});this.transportBpm=Number(next.bpm);
+        keptClips=await saveTempo(Number(next.bpm),(args,options)=>run('set_project_tempo',args,false,options),studioApi?this:{plainTempo:true});this.transportBpm=Number(next.bpm);
         // The tempo receipt names no timeline revision, and Freestyle may already have moved every clip to its beat
         // at the new tempo (it does for FL-shaped projects). Read once: the clips below are compared with what is
         // saved now, and a write that is still needed carries the revision of this read. Without it every clip of
@@ -1351,7 +1351,7 @@ export class CloudSession extends EventTarget {
       }
       for(const clip of next.clips){
         const wholeMs=value=>studioApi?wholeMsPlacement(value):value;
-        const old=previous.clips.find(c=>c.id===clip.id);let dto=wholeMs(serializeCloudPlacement(clip,next,idMap));if(keptClips&&old){if(onlyFollows(old,clip,previous.bpm))continue;dto=withKeptLengths(dto,wholeMs(serializeCloudPlacement(old,previous)),keptClips.get(old.cloudId));}
+        const old=previous.clips.find(c=>c.id===clip.id);let dto=wholeMs(serializeCloudPlacement(clip,next,idMap));if(keptClips&&old){if(onlyFollows(old,clip,previous.bpm,next.bpm))continue;dto=withKeptLengths(dto,wholeMs(serializeCloudPlacement(old,previous)),keptClips.get(old.cloudId));}
         if(!old){
           // The destination row is laneId. displayOrder (Timeline row order) is
           // declared on createPatternPlacement and batch create ops since the

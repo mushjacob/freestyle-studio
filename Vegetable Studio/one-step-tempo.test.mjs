@@ -14,19 +14,20 @@ async function rig(t,view,{mode='keeps',bpm=120}={}){
  const saved={id:'room',title:'Tempo',bpm,bpmSource:'set',timingMap:timeMap(bpm,revision),timelineRevision:String(timeline),_studioApi:{projectId:'room'},lanes:[{id:'drums',name:'Beat',kind:'pattern'},{id:'vocal',name:'Vocal',kind:'audio'}],
   clips:[{id:'take',laneId:'vocal',name:'take',startMs:3000,durationSec:5,sourceDurationSec:5,audioOffsetSec:0,audioSourceId:'src'}],
   patterns:[{id:'beat',ppq:96,bars:1,name:'Beat',pattern:{sources:[{kind:'plugin',id:'s1',name:'Kick',pluginId:'flex'}],events:[{id:'e1',type:'midi',sourceId:'s1',startTick:0,durationTick:24,note:60,velocity:.8}]}}],placements:[row('one',0),row('two',1)]};
- const server={mode,before:null},moved=()=>{saved.timelineRevision=String(++timeline);};
+ const answers=new Map(),server={mode,before:null,lose:0},moved=()=>{saved.timelineRevision=String(++timeline);};
  const setTempo=(to,keep)=>{if(keep)for(const placement of saved.placements){const place=beats.get(placement.id);Object.assign(placement,{startMs:ms(place.start,to),durationMs:ms(place.length,to),loopDurationMs:ms(4,to),timingBpm:to});}saved.bpm=to;saved.timingMap=timeMap(to,++revision);if(keep)moved();};
  const session=new CloudSession({call:async(name,args,options={})=>{
   if(name==='get_project')return copy(saved);if(name==='list_buses')return{buses:[]};
   if(name==='execute_pro_action'){planCall(name,args,options);}
   const action=args?.action??name,input=args?.arguments??args;
   if(!['set_project_tempo','update_pattern_placement','apply_placement_batch'].includes(action)&&!/placement/.test(action))throw refused(404,'Unexpected call '+action);
-  calls.push({action,input:copy(input),ifMatch:options.ifMatch??null});server.before?.(action,input);
+  calls.push({action,input:copy(input),ifMatch:options.ifMatch??null,key:options.idempotencyKey??null});server.before?.(action,input);if(options.idempotencyKey&&answers.has(options.idempotencyKey))return copy(answers.get(options.idempotencyKey));
   if(action==='set_project_tempo'){
    if('placements' in input&&server.mode==='refuses')throw refused(400,'placements is not a field of this request.');
    if(options.ifMatch!==undefined&&options.ifMatch!==`"${revision}"`)throw refused(412,'timing_map_revision_conflict');
    const previousBpm=saved.bpm,keep=input.placements==='keep_beat'&&server.mode==='keeps';setTempo(input.bpm,keep);
-   return keep?{ok:true,timelineRevision:saved.timelineRevision,response:{ok:true,bpm:input.bpm,previousBpm,timing_map_revision:revision,placementsMode:'keep_beat',placements:copy(saved.placements),automation:[],timelineRevision:saved.timelineRevision}}:{ok:true,bpm:input.bpm,timing_map_revision:revision};
+   const answer=keep?{ok:true,timelineRevision:saved.timelineRevision,response:{ok:true,bpm:input.bpm,previousBpm,timing_map_revision:revision,placementsMode:'keep_beat',placements:copy(saved.placements),automation:[],timelineRevision:saved.timelineRevision}}:{ok:true,bpm:input.bpm,timing_map_revision:revision};
+   if(options.idempotencyKey)answers.set(options.idempotencyKey,copy(answer));if(server.lose-->0)throw new Error('The connection was lost.');return answer;
   }
   if(action==='update_pattern_placement'){
    assert.equal(options.ifMatch,JSON.stringify(saved.timelineRevision),'guarded by the latest revision');
@@ -81,6 +82,20 @@ for(const view of views){
   await assert.rejects(r.undo(),/150 BPM/);assert.deepEqual(r.sent(),[]);assert.equal(r.saved.bpm,150);
   const s=await rig(t,view);await s.tempo(97);s.sent();let once=true;s.server.before=()=>{if(once){once=false;throw refused(412,'timing_map_revision_conflict');}};
   await assert.rejects(s.undo());assert.equal(s.saved.bpm,97);assert.equal(s.history.blocked,null);s.sent();await s.undo();assert.deepEqual(s.sent(),[KEEP(120)]);assert.equal(s.engine.project.bpm,120);
+ });
+ test(`${view}: a clip that was slipped or trimmed in the same save keeps that`,async t=>{
+  for(const [key,value]of[['offsetMs',500],['loopPhaseMs',250],['windowMs',1500],['repeatCount',2]]){
+   const r=await rig(t,view);r.session.supportsPlacementPhase=()=>true;const was=copy(r.engine.project.clips.find(clip=>clip.cloudId==='one').cloudRaw);await r.tempo(97,next=>{next.clips.find(clip=>clip.cloudId==='one').cloudRaw[key]=value;});
+   const write=r.calls.find(call=>call.action==='update_pattern_placement');assert.ok(write,key+' is written');assert.equal(write.input.placement_id,'one');assert.equal(r.calls.filter(call=>call.action==='update_pattern_placement').length,1);assert.notEqual(was[key],value);assert.ok(!r.history.entries.some(entry=>entry.stepKind==='tempo'),'no step that would leave it out');
+   if(key==='offsetMs')assert.equal(r.saved.placements[0].offsetMs,500);
+  }
+ });
+ test(`${view}: Undo goes back to the tempo that was replaced, also when somebody else had just set it`,async t=>{
+  const r=await rig(t,view);r.setTempo(150,true);await r.tempo(97);r.sent();await r.undo();assert.deepEqual(r.sent(),[KEEP(150)]);assert.equal(r.engine.project.bpm,150);assert.deepEqual(r.shown(),[4,13.5]);await r.redo();assert.equal(r.engine.project.bpm,97);assert.equal(r.history.blocked,null);
+ });
+ test(`${view}: an answer that got lost is asked for again with the same key`,async t=>{
+  const r=await rig(t,view),keys=()=>r.calls.splice(0).map(call=>[call.input.bpm,call.key]);r.server.lose=1;await r.tempo(97);let [first,second,...more]=keys();assert.deepEqual(more,[]);assert.ok(first[1]);assert.deepEqual(first,second);assert.equal(r.history.entries.length,1);assert.equal(r.history.blocked,null);assert.deepEqual(r.shown(),[4,13.5]);
+  r.server.lose=1;await r.undo();[first,second,...more]=keys();assert.deepEqual([first[0],more],[120,[]]);assert.deepEqual(first,second);assert.equal(r.engine.project.bpm,120);assert.equal(r.history.blocked,null);await r.redo();assert.equal(r.engine.project.bpm,97);
  });
  test(`${view}: its own client knows the field, and still no other`,async()=>{
   const {planCall}=await import(at(view,'studio-api-adapter.js'));

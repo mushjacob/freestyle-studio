@@ -1,6 +1,6 @@
 import {movedOn,onMovingRevision} from './moving-revision.js';
 import {retimedRows,carryRetimed,atNewTempo} from './new-tempo.js';
-import {keptBeats,tempoOnly,tempoStep} from './one-step-tempo.js';
+import {keptBeats,replacedTempo,tempoOnly,tempoStep} from './one-step-tempo.js';
 import {captureAudioMoveHistory,audioMoveProtectedProject,audioMoveSide,audioMoveEqual,audioMoveInverse,audioMoveArguments,audioMoveTimelineTag,projectAudioMoveHistory} from './cloud-audio-move-history.js';
 import {assertCompletePattern,assertCompleteCanonicalData,serializeCloudPattern,normalizeCloudProject} from './cloud-session.js';
 import {carryFinished,detectedKey,finishedClip,finishingChange} from './finished-clips.js';
@@ -424,7 +424,7 @@ export class CloudPatternHistory{
   if(plan.kind==='selection'){this.observe(project);return;}
   if(plan.kind==='mixed_delete')return this.recordMixedDelete(plan,project,requests);
   // A typed tempo is a step of its own when Freestyle saved it together with the pattern clips. The older steps follow it (carried).
-  if(plan.kind==='tempo'&&requests.length===1&&requests[0].name==='set_project_tempo'&&keptBeats(requests[0].result)&&this.recordExternalStep({kind:'tempo',label:'Change tempo',scope:plan.scope,...tempoStep({engine:this.engine,from:plan.from,to:plan.to})})){this.baseline=this.carried(fingerprint(project));this.notify();return;}
+  if(plan.kind==='tempo'&&requests.length===1&&requests[0].name==='set_project_tempo'&&keptBeats(requests[0].result)&&this.recordExternalStep({kind:'tempo',label:'Change tempo',scope:plan.scope,...tempoStep({engine:this.engine,from:replacedTempo(requests[0].result,plan.from),to:plan.to})})){this.baseline=this.carried(fingerprint(project));this.notify();return;}
   if(plan.kind==='pattern_create'||plan.kind==='clips_create'){
    try{
     const ids=this.engine.session.lastApplyIdMap||{},patternId=ids.patterns?.[plan.localId]??null,pattern=(project.cloud?.rawProject?.patterns||[]).find(row=>row.id===patternId),made=(plan.localIds||[]).map(id=>ids.placements?.[id]),clips=project.clips.filter(clip=>patternId?clip.cloudRaw?.patternId===patternId:made.includes(clip.cloudId));

@@ -589,7 +589,7 @@ export class CloudSession extends EventTarget {
         } else if(changed(serializeCloudPattern(old,previous),dto))await run('update_pattern',{pattern_id:pattern.cloudId || pattern.id,pattern:dto});
       }
       for(const clip of next.clips){
-        const old=previous.clips.find(c=>c.id===clip.id);let dto=serializeCloudPlacement(clip,next,idMap);if(keptClips&&old){if(onlyFollows(old,clip,previous.bpm))continue;dto=withKeptLengths(dto,serializeCloudPlacement(old,previous),keptClips.get(old.cloudId));}
+        const old=previous.clips.find(c=>c.id===clip.id);let dto=serializeCloudPlacement(clip,next,idMap);if(keptClips&&old){if(onlyFollows(old,clip,previous.bpm,next.bpm))continue;dto=withKeptLengths(dto,serializeCloudPlacement(old,previous),keptClips.get(old.cloudId));}
         if(!old)await run('create_pattern_placement',{placement:dto});
         else {const before=serializeCloudPlacement(old,previous);if(changed(before,dto)){
           // A clip that had no trim window and gets none: nothing to send.
