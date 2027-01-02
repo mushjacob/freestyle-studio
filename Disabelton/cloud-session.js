@@ -1,3 +1,4 @@
+import {onlyFollows,saveTempo,withKeptLengths} from './one-step-tempo.js';
 import {applyLaneRowHints,laneRowHints} from './playlist-row-hints.js';
 import {resolvedStepPianoPattern,isStepPianoNote,stepPianoEventId,retiredStepKey,retireSampleStep,retiredSampleStep} from './step-piano.js';
 /** Authoritative Freestyle cloud DAW session; no local instruments or audio rendering. */
@@ -1159,11 +1160,13 @@ export class CloudSession extends EventTarget {
       }
     };
     const changed=(a,b)=>JSON.stringify(a)!==JSON.stringify(b),idMap={};
+    // The pattern clips saved in the same step as the tempo, by id: nothing is left to write for a clip that only follows it.
+    let keptClips=null;
     const trackDeletion=removals.length?{projectId:expectedContext.projectId,trackIds:removals.map(removal=>removal.id),receipts:[],status:'prepared',canonicalConfirmed:false}:null;let deletionAttempted=false,deletionRefreshStarted=false;
     try {
       checkEditScope();if(next.title!==previous.title){if(studioApi&&this.projectedRevision!==undefined)await unproject();await this.call('rename_project',{project_id:expectedContext.projectId,title:next.title});checkEditScope();}
       if(next.bpm!==previous.bpm){
-        await run('set_project_tempo',{bpm:Number(next.bpm)});
+        keptClips=await saveTempo(Number(next.bpm),args=>run('set_project_tempo',args),studioApi?this:{plainTempo:true});
         // The tempo reply carries no timeline revision, so the clips that keep their bars at the new tempo
         // (one placement batch in this same edit) read it once instead of being refused and rolled back.
         if(studioApi&&placementRevision===undefined){checkEditScope();const saved=body(unpack(await this.call('get_project',{project_id:expectedContext.projectId})));checkEditScope();placementRevision=timelineRevisionValue(saved?.timelineRevision);}
@@ -1233,7 +1236,7 @@ export class CloudSession extends EventTarget {
         } else if(changed(previousPatternDTOs.get(old),dto))await run('update_pattern',{pattern_id:pattern.cloudId || pattern.id,pattern:dto});
       }
       for(const clip of next.clips){
-        const old=previous.clips.find(c=>c.id===clip.id),dto=serializeCloudPlacement(clip,next,idMap);
+        const old=previous.clips.find(c=>c.id===clip.id);let dto=serializeCloudPlacement(clip,next,idMap);if(keptClips&&old){if(onlyFollows(old,clip,previous.bpm))continue;dto=withKeptLengths(dto,serializeCloudPlacement(old,previous),keptClips.get(old.cloudId));}
         if(!old){
           // The destination row is laneId. displayOrder (Timeline row order) is
           // declared on createPatternPlacement and batch create ops since the

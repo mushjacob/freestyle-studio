@@ -23,6 +23,9 @@ for(const view of VIEWS){
   const e=rig();e.f.input.focus();e.f.type('14',{clear:true});e.project.bpm=98;const event=e.f.key('Escape');assert.equal(e.f.input.value,'98');assert.deepEqual(e.took,[]);assert.equal(event.stopped,true);assert.equal(e.f.input.ownerDocument.activeElement,null);assert.equal(e.render(),true);
   const n=rig();n.f.input.focus();n.f.type('',{clear:true});n.f.input.blur();assert.deepEqual(n.took,[]);assert.equal(n.f.input.value,'97');
  });
+ test(`${view}: another window in front for a moment`,()=>{
+  const r=rig();r.f.input.focus();r.f.type('14',{clear:true});r.f.send('blur');assert.equal(r.render(),false);assert.equal(r.f.input.value,'14');r.f.type('0');r.f.enter();assert.deepEqual(r.took,['140']);
+ });
  test(`${view}: left as it was, and keys that are not about typing`,()=>{
   const r=rig();r.f.input.focus();r.f.type('9',{clear:true});r.project.bpm=110;r.render();r.f.type('7');r.f.input.blur();assert.deepEqual(r.took,[]);assert.equal(r.f.input.value,'110','what came meanwhile');
   r.f.input.focus();assert.equal(r.f.key('Escape').stopped,false,'nothing typed: Escape is for others');r.f.type('12',{clear:true});r.tempo.done();assert.equal(r.render(),true,'taken by a step of the field');
