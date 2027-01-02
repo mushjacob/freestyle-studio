@@ -1,3 +1,4 @@
+import {typedField} from './typed-field.js';
 import {openProjectPicker} from './cloud-panel.js';
 import {AudacityGeometryHistory} from './audacity-geometry-history.js';
 import {BACKING_NOT_EDITABLE} from './backing-lane.js';
@@ -79,6 +80,7 @@ export class AudacityWorkspace {
   for(const [id,fn] of Object.entries(handlers))document.querySelector('#au-'+id).onclick=()=>this.run(fn);
   document.querySelector('#au-draw').disabled=true;document.querySelector('#au-draw').setAttribute('aria-disabled','true');
   (this.mixView??=new AudacityMixView(this)).bindMaster(document.querySelector('#au-playback-level'));
+  this.tempoField=typedField(document.querySelector('#au-tempo'),{saved:()=>this.getProject().bpm});
   document.querySelector('#au-tempo').onchange=e=>{const bpm=Number(e.target.value);if(Number.isFinite(bpm)&&bpm>=30&&bpm<=300)this.edit(()=>this.getProject().bpm=bpm);else this.render();};
   document.querySelector('#au-snap').onchange=e=>this.snap=e.target.checked;
   this.scroll.addEventListener('wheel',e=>{if(this.trackLayout?.active||this.multiToolView?.active||this.groupMoves?.active||this.pencil?.active){e.preventDefault();return;}const unit=e.deltaMode===1?16:e.deltaMode===2?this.scroll.clientWidth:1;if(e.ctrlKey||e.metaKey||e.altKey){e.preventDefault();this.zoom(Math.exp(-e.deltaY*unit*.004),e.clientX-this.scroll.getBoundingClientRect().left);}else if(e.shiftKey||e.deltaX){e.preventDefault();this.setLeftSec(this.wheelLeftSec(this.leftSec+(e.shiftKey?(Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY):e.deltaX)*unit/this.scale));if(!e.shiftKey)this.scroll.scrollTop+=e.deltaY*unit;}},{passive:false});
@@ -314,7 +316,7 @@ export class AudacityWorkspace {
   if(this.envelopeView?.active||this.clipGesture){const activeProject=this.getProject().cloud?.projectId||this.getProject().id;if(activeProject===this.loadedProjectId){this.deferredRender=true;return;}this.envelopeView?.cancel();this.clipGesture?.cancel();}
   if(this.loopRegion?.active){if(this.loopRegion.valid(this.loopRegion.active.context)){this.loopRegion.deferredRender=true;return;}this.loopRegion.cancel();}
   if(this.selectionGesture?.deferRender())return;
-  const p=this.getProject(),tracks=this.tracks;const projectId=p.cloud?.projectId||p.id;this.viewport?.adoptProject(projectId);this.mixView?.ensure();if(!tracks.some(t=>t.index===this.focusedTrack))this.focusedTrack=tracks.find(t=>this.selectedTracks.has(t.index))?.index??tracks[0]?.index;if(this.selectedClip){const c=this.layers.standIn(this.selectedClip,p);if(c)this.selectedClip=c.id;if(c?!this.selectedTracks.has(c.track):!this.layers.coming.some(row=>row.id===this.selectedClip))this.selectedClip=null;}document.querySelector('#au-title').textContent=p.title;document.querySelector('#au-tempo').value=p.bpm;document.querySelector('#au-tempo').title=projectTempoHint(p.bpmSource,p.bpm);document.querySelector('#au-tempo').dataset.bpmSource=p.bpmSource||'';document.querySelector('#au-playback-level').value=p.master??1;
+  const p=this.getProject(),tracks=this.tracks;const projectId=p.cloud?.projectId||p.id;this.viewport?.adoptProject(projectId);this.mixView?.ensure();if(!tracks.some(t=>t.index===this.focusedTrack))this.focusedTrack=tracks.find(t=>this.selectedTracks.has(t.index))?.index??tracks[0]?.index;if(this.selectedClip){const c=this.layers.standIn(this.selectedClip,p);if(c)this.selectedClip=c.id;if(c?!this.selectedTracks.has(c.track):!this.layers.coming.some(row=>row.id===this.selectedClip))this.selectedClip=null;}document.querySelector('#au-title').textContent=p.title;this.tempoField.show(p.bpm);document.querySelector('#au-tempo').title=projectTempoHint(p.bpmSource,p.bpm);document.querySelector('#au-tempo').dataset.bpmSource=p.bpmSource||'';document.querySelector('#au-playback-level').value=p.master??1;
   const width=this.viewWidth();this.updateScrollGeometry();
   document.querySelector('#au-ruler').innerHTML='<div class="au-ruler-gutter"><button id="au-timeline-options" title="Timeline options">⚙</button></div><div class="au-ruler-time"><div class="au-ruler-labels" aria-hidden="true"></div></div>';
   this.renderRulerLabels();

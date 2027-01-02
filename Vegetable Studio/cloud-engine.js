@@ -141,12 +141,12 @@ export class CloudEngine{
  /** In the seconds after a take is saved Freestyle completes it: its source and exact length, and in a new project the tempo, the key and
   * the pattern clips that follow. Nobody announces that, so the project is read again; each read waits until nothing else is going on.
   * Not during the next take: that one is read at its end. */
- readTakeAgain(after=TAKE_COMPLETED_MS){
-  for(const timer of this.takeTimers||[])clearTimeout(timer);const scope=JSON.stringify(this.interactiveScope());
-  this.takeTimers=after.map(ms=>{const timer=setTimeout(()=>{if(scope===JSON.stringify(this.interactiveScope())&&!takeRuns(this))this.scheduleInteractiveRefresh(true);},ms);timer?.unref?.();return timer;});
+ readTakeAgain(after=TAKE_COMPLETED_MS,timers='takeTimers'){
+  for(const timer of this[timers]||[])clearTimeout(timer);const scope=JSON.stringify(this.interactiveScope());
+  this[timers]=after.map(ms=>{const timer=setTimeout(()=>{if(scope===JSON.stringify(this.interactiveScope())&&!takeRuns(this))this.scheduleInteractiveRefresh(true);},ms);timer?.unref?.();return timer;});
  }
  /** The Freestyle page gives the pattern clips their lengths for a new tempo, about a second after it is saved. */
- readTempoAgain(){this.readTakeAgain(TEMPO_FOLLOWED_MS);}
+ readTempoAgain(){this.readTakeAgain(TEMPO_FOLLOWED_MS,'tempoTimers');}
  interactiveIdle(){return this.ready&&!this.loading&&!this.session.closed&&!this.applying&&!this.pending&&!this.inFlight&&!this.interacting&&!this.session.actionPending&&this.canInteractiveRefresh();}
  async refreshInteractiveState(){
   if(!this.interactiveRefreshNeeded||this.interactiveRefreshing||!this.interactiveIdle())return false;
