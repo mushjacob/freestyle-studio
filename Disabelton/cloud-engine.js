@@ -23,7 +23,7 @@ import {resyncEngineSession,reloadScopeTrack} from './cloud-engine-reload.js';
 import {clientLog} from './client-diagnostics.js';
 import {MOVED_ON_WAITS_MS} from './moving-revision.js';
 import {CloudLiveControl,liveLaneGainMessage,liveLaneToggleMessage} from './cloud-live-control.js';
-import {hostFetch,freestyleOrigin,freestyleHost} from './freestyle-host-transport.js';
+import {hostFetch,freestyleOrigin,freestyleHost,serverNow} from './freestyle-host-transport.js';
 const clone=v=>JSON.parse(JSON.stringify(v));
 // Short coalescing window for saved edits; the local model is already updated.
 export const EDIT_COALESCE_MS=120;
@@ -65,7 +65,7 @@ function verifiedDefaultMonitorContext(engine,scope){
  return saved.clips.find(clip=>!clip.deleted&&!clip.isBacking)?.id===scope.contextTrackId;
 }
 const unconfirmedTransport=cause=>Object.assign(new Error(`Freestyle has not confirmed the current transport state.${cause?.message?' '+cause.message:''}`,{cause}),{code:'transport_state_unconfirmed'});
-const TAKE_COMPLETED_MS=Object.freeze([1500,4000,8000]),TEMPO_FOLLOWED_MS=Object.freeze([1200,3000]),STARTER_ADDED_MS=Object.freeze([1000,2500,5000,9000,17000]),NEW_PROJECT_MS=120000,takeRuns=engine=>!!engine.recordingContext||['connecting','recording','stopping'].includes(engine.recorder?.state);
+const TAKE_COMPLETED_MS=Object.freeze([1500,4000,8000]),TEMPO_FOLLOWED_MS=Object.freeze([1200,3000]),STARTER_ADDED_MS=Object.freeze([1000,2500,5000,9000,14000]),NEW_PROJECT_MS=120000,takeRuns=engine=>!!engine.recordingContext||['connecting','recording','stopping'].includes(engine.recorder?.state);
 export class CloudEngine{
  constructor({session=new CloudSession(),monitor=new CloudMonitor(),interactiveOptions={}}={}){this.session=session;this.monitor=monitor;this.liveControl=new CloudLiveControl({monitor,getProjectId:()=>this.projectId});this.historyPending=false;this.onPatternHistory=()=>{};this.patternHistory=new CloudPatternHistory({engine:this,onChange:state=>this.onPatternHistory(state)});this.liveIngest=new CloudLiveIngest({call:(name,args)=>this.session.call(name,args),getContext:()=>({projectId:this.projectId,trackId:this.session.trackId,loadVersion:this.loadVersion||0,contextVersion:this.session.contextVersion||0,ready:this.ready&&!this.loading})});this.recorder=new CloudRecorder({offerIngest:this.liveIngest.offerIngest,closeIngest:this.liveIngest.closeIngest});this.heldNotes=new Map();this.ready=false;this.projectId='';this.playing=false;this.beat=0;this.mode='song';this.snapshot=null;this.pending=null;this.applying=false;this.onProject=()=>{};this.onTick=()=>{};this.onError=()=>{};this.onStatus=()=>{};this.onEditSettled=()=>{};this.onEnded=()=>{};this.levels=new Map();this.meterFeed=new MixerMeterFeed();this.monitor.addEventListener('meters',e=>{const d=e.detail;this.acceptMeterFrame(d);if(d.master!=null)this.levels.set('master',Number(d.master)||0);for(const t of d.tracks||[]){if(Array.isArray(t)){this.levels.set(String(t[0]),Number(t[2])||0);if(t[1])this.levels.set(String(t[1]),Number(t[2])||0);}else this.levels.set(String(t.lane_id||t.track_id||t.id),Number(t.post_fader_peak??t.peak??t.level)||0);}for(const [id,value]of Object.entries(d.buses||{}))this.levels.set(id,Number(value)||0);});
  this.session.addEventListener('action',e=>{if(e.detail?.name==='set_project_tempo'&&!keptBeats(e.detail.result))this.readTempoAgain();});
@@ -130,7 +130,7 @@ export class CloudEngine{
   * quicker than that reads the project again until something is there. One that is older, or was emptied on purpose, is left alone. */
  readStarter(after=STARTER_ADDED_MS){
   for(const timer of this.starterTimers||[])clearTimeout(timer);const bare=()=>!this.project?.clips?.length&&!this.project?.audioClips?.length,{projectId}=this,version=this.loadVersion||0;
-  const raw=this.session.rawProject,made=Date.parse(raw?.createdAt),isNew=Date.now()-made<NEW_PROJECT_MS&&!(Date.parse(raw.updatedAt)-made>=NEW_PROJECT_MS);
+  const raw=this.session.rawProject,made=Date.parse(raw?.createdAt),isNew=serverNow()-made<NEW_PROJECT_MS&&!(Date.parse(raw.updatedAt)-made>=NEW_PROJECT_MS);
   this.starterTimers=isNew&&bare()?after.map(ms=>{const timer=setTimeout(()=>{if(this.ready&&this.projectId===projectId&&(this.loadVersion||0)===version&&bare()&&!takeRuns(this))this.scheduleInteractiveRefresh(true);},ms);timer?.unref?.();return timer;}):[];
  }
  interactiveIdle(){return this.ready&&!this.loading&&!this.session.closed&&!this.applying&&!this.pending&&!this.inFlight&&!this.interacting&&!this.session.actionPending&&this.canInteractiveRefresh();}

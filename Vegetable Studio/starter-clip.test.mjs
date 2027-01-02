@@ -20,6 +20,18 @@ for(const view of views){
  test(`${view}: a project that stays empty is read five times and no more`,async t=>{
   const r=await rig(t,view);await r.pass(60000);assert.equal(r.reads.length,5);assert.equal(r.engine.patternHistory.blocked,null);
  });
+ test(`${view}: new is measured on Freestyle's clock, not on this computer's`,async t=>{
+  const {hostFetch,serverNow}=await import(at(view,'freestyle-host-transport.js')),before=globalThis.__freestyleStudioHost;t.after(()=>{globalThis.__freestyleStudioHost=before;});
+  const answer=async date=>{globalThis.__freestyleStudioHost={version:1,apiFetch:async()=>new Response('{"projects":[]}',{headers:{'Content-Type':'application/json',...(date?{Date:new Date(date).toUTCString()}:{})}})};const said=await hostFetch('/api/studio',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operationId:'listProjects'})});assert.equal(said.status,200,await said.clone().text());globalThis.__freestyleStudioHost=before;};
+  const repeats=async age=>{const r=await rig(t,view,{age}),n=r.engine.starterTimers.length;t.mock.timers.reset();t.mock.restoreAll();return n;},minute=60000;
+  await answer(Date.now()-10*minute);assert.ok(Math.abs(serverNow()-Date.now()+10*minute)<1500);assert.equal(await repeats(10*minute+3000),5,'the computer is ten minutes ahead, the project is three seconds old');
+  await answer(null);assert.ok(Math.abs(serverNow()-Date.now()+10*minute)<1500,'an answer without a date changes nothing');
+  await answer(Date.now()+60*minute);assert.equal(await repeats(-50*minute),0,'the computer is an hour behind, the project is ten minutes old');
+  await answer(Date.now());assert.equal(await repeats(3000),5);
+ });
+ test(`${view}: the last read leaves time before new content counts as somebody else's`,async t=>{
+  const {STARTER_MS}=await import(at(view,'cloud-pattern-history.js')),r=await rig(t,view);await r.pass(STARTER_MS-5500);assert.equal(r.reads.length,5);await r.pass(20000);assert.equal(r.reads.length,5);
+ });
  test(`${view}: an empty project that is not new is not read again`,async t=>{
   for(const old of[{age:86400000,changed:1000},{age:86400000,changed:86390000},{age:121000,changed:0}]){const r=await rig(t,view,old);assert.equal(r.clips(),0);assert.deepEqual(r.engine.starterTimers,[]);t.mock.timers.reset();t.mock.restoreAll();}
  });
