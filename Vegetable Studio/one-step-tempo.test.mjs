@@ -114,6 +114,10 @@ for(const view of views){
   const r=await rig(t,view);await r.tempo(97);r.sent();Object.assign(r.server,{lose:1,running:99});await r.undo();assert.deepEqual(r.sent(),[KEEP(120)]);assert.equal(r.engine.project.bpm,120);assert.equal(r.history.blocked,null);assert.equal(r.history.index,0);
   r.server.running=0;await r.redo();assert.equal(r.engine.project.bpm,97);assert.deepEqual(r.shown(),[4,13.5]);
  });
+ test(`${view}: an Undo that was refused does not count, even if somebody else has just set that tempo`,async t=>{
+  const r=await rig(t,view);await r.tempo(97);r.sent();let once=true;r.server.before=()=>{if(once){once=false;r.setTempo(120,false);throw refused(412,'timing_map_revision_conflict');}};
+  await assert.rejects(r.undo(),/revision_conflict/);assert.equal(r.saved.bpm,120);assert.equal(r.history.index,1,'the step is still there');assert.equal(r.history.blocked,null);assert.deepEqual(r.places()[0][0],Math.round(4*60000/97),'the clips were not moved');
+ });
  test(`${view}: its own client knows the field, and still no other`,async()=>{
   const {planCall}=await import(at(view,'studio-api-adapter.js'));
   const ask=more=>{const plan=planCall('execute_pro_action',{project_id:'room',action:'set_project_tempo',arguments:{bpm:97,...more}},{idempotencyKey:'tempo-key-1'});assert.equal(plan.operationId,'setProjectTempo');return plan.body;};

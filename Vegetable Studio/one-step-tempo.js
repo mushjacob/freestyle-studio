@@ -46,9 +46,11 @@ export function tempoStep({engine,from,to}){
   const revision=session.rawProject?.timingMap?.revision;let result;
   try{result=await session.action('set_project_tempo',{bpm,placements:KEEP_BEAT},{refresh:false,...Number.isInteger(revision)&&revision>=0?{ifMatch:JSON.stringify(String(revision))}:{}});}
   catch(error){
+   // A clear refusal: nothing was carried out, and the same tempo in the project is somebody else's.
+   if(REFUSED.has(Number(error?.status))&&error?.code!=='idempotency_in_progress'){error.dispatched=false;throw error;}
    // Saved all the same, and only the answer is missing: the project says so.
    if(error?.name!=='AbortError'&&error?.code!=='action_scope_changed'&&await session.refresh().then(()=>Math.abs(now()-bpm)<=.0005,()=>false))return{bpm,clips:null};
-   if(REFUSED.has(Number(error?.status))&&error?.code!=='idempotency_in_progress')error.dispatched=false;throw error;
+   throw error;
   }
   if(!keptBeats(result))throw Object.assign(new Error('Freestyle saved the tempo without its pattern clips.'),{operationUncertain:true});
   await session.refresh();if(Math.abs(now()-bpm)>.0005)throw Object.assign(new Error('Freestyle has not confirmed the tempo.'),{operationUncertain:true});
