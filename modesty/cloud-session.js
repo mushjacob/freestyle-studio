@@ -5,6 +5,7 @@ import {repeatPlacement} from './placement-again.js';
 import {patternLengthBeats} from './pattern-preview.js';
 import {placementTiming,wholePlacementMs} from './playlist-edits.js';
 import {bridgeFetch} from './freestyle-host-transport.js';
+import {onlyFollows,saveTempo,withKeptLengths} from './one-step-tempo.js';
 const array = value => Array.isArray(value) ? value : [];
 const numeric = (value,fallback=0) => Number.isFinite(Number(value)) ? Number(value) : fallback;
 const nativeUnavailableError=error=>error?.name!=='AbortError'&&error?.code==='native_state_unavailable'&&error?.status===503;
@@ -543,9 +544,11 @@ export class CloudSession extends EventTarget {
     }
     const run=(name,args,confirmed=false)=>this.action(name,args,{refresh:false,confirmedDestructive:confirmed});
     const changed=(a,b)=>JSON.stringify(a)!==JSON.stringify(b),idMap={};
+    // The pattern clips saved in the same step as the tempo, by id: nothing is left to write for a clip that only follows it.
+    let keptClips=null;
     try {
       if(next.title!==previous.title)await this.call('rename_project',{project_id:this.projectId,title:next.title});
-      if(next.bpm!==previous.bpm)await run('set_project_tempo',{bpm:Number(next.bpm)});
+      if(next.bpm!==previous.bpm)keptClips=await saveTempo(Number(next.bpm),args=>run('set_project_tempo',args),this);
       if(next.master!==previous.master)await run('set_bus_gain',{bus_id:'master',gain:Number(next.master)});
       if(next.loop!==previous.loop)await run('set_transport_loop',{enabled:!!next.loop});
       const timelineIds=previous.cloud.timelineLaneIds || [];
@@ -586,7 +589,7 @@ export class CloudSession extends EventTarget {
         } else if(changed(serializeCloudPattern(old,previous),dto))await run('update_pattern',{pattern_id:pattern.cloudId || pattern.id,pattern:dto});
       }
       for(const clip of next.clips){
-        const old=previous.clips.find(c=>c.id===clip.id),dto=serializeCloudPlacement(clip,next,idMap);
+        const old=previous.clips.find(c=>c.id===clip.id);let dto=serializeCloudPlacement(clip,next,idMap);if(keptClips&&old){if(onlyFollows(old,clip,previous.bpm,next.bpm))continue;dto=withKeptLengths(dto,serializeCloudPlacement(old,previous),keptClips.get(old.cloudId));}
         if(!old)await run('create_pattern_placement',{placement:dto});
         else {const before=serializeCloudPlacement(old,previous);if(changed(before,dto)){
           // A clip that had no trim window and gets none: nothing to send.

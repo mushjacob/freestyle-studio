@@ -1,5 +1,6 @@
 import {movedOn,onMovingRevision} from './moving-revision.js';
 import {retimedRows,carryRetimed,atNewTempo} from './new-tempo.js';
+import {keptBeats,replacedTempo,tempoOnly,tempoStep} from './one-step-tempo.js';
 import {captureAudioMoveHistory,audioMoveProtectedProject,audioMoveSide,audioMoveEqual,audioMoveInverse,audioMoveArguments,audioMoveTimelineTag,projectAudioMoveHistory} from './cloud-audio-move-history.js';
 import {assertCompletePattern,assertCompleteCanonicalData,serializeCloudPattern,normalizeCloudProject} from './cloud-session.js';
 import {carryFinished,detectedKey,finishedClip,finishingChange} from './finished-clips.js';
@@ -274,6 +275,7 @@ export class CloudPatternHistory{
   const made=newPatternOf(before,next);if(made&&same(base,fingerprint(made.rest)))return{kind:'pattern_create',scope:clone(scope),localId:made.localId,clips:made.clips};
   const after=fingerprint(next);
   if(same(base,after))return{kind:'selection',scope};
+  if(tempoOnly(before,next))return{kind:'tempo',scope:clone(scope),from:before.bpm,to:next.bpm};
   // FL Rename track: one Playlist/Mixer track name and nothing else.
   if(same(base.patterns,after.patterns)&&same(base.savedMetadata,after.savedMetadata)&&same({...base.outside,trackNames:undefined},{...after.outside,trackNames:undefined})){
    const names=[base.outside.trackNames||{},after.outside.trackNames||{}],keys=[...new Set([...Object.keys(names[0]),...Object.keys(names[1])])].filter(key=>names[0][key]!==names[1][key]);
@@ -421,6 +423,8 @@ export class CloudPatternHistory{
   if(!same(plan.scope,this.context()))return this.invalidate('The project changed while the edit was being saved.');
   if(plan.kind==='selection'){this.observe(project);return;}
   if(plan.kind==='mixed_delete')return this.recordMixedDelete(plan,project,requests);
+  // A typed tempo is a step of its own when Freestyle saved it together with the pattern clips. The older steps follow it (carried).
+  if(plan.kind==='tempo'&&requests.length===1&&requests[0].name==='set_project_tempo'&&keptBeats(requests[0].result)&&this.recordExternalStep({kind:'tempo',label:'Change tempo',scope:plan.scope,...tempoStep({engine:this.engine,from:replacedTempo(requests[0].result,plan.from),to:plan.to})})){this.baseline=this.carried(fingerprint(project));this.notify();return;}
   if(plan.kind==='pattern_create'||plan.kind==='clips_create'){
    try{
     const ids=this.engine.session.lastApplyIdMap||{},patternId=ids.patterns?.[plan.localId]??null,pattern=(project.cloud?.rawProject?.patterns||[]).find(row=>row.id===patternId),made=(plan.localIds||[]).map(id=>ids.placements?.[id]),clips=project.clips.filter(clip=>patternId?clip.cloudRaw?.patternId===patternId:made.includes(clip.cloudId));

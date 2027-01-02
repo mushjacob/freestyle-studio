@@ -8,7 +8,8 @@ export function typedField(input,{saved}){
   input.addEventListener('input',()=>{typing=true;});
   // Before every other listener of the field: an empty field is no tempo.
   view.addEventListener('change',event=>{if(event.target!==input)return;typing=false;if(String(input.value).trim()===''){event.stopImmediatePropagation();show(saved());}},true);
-  input.addEventListener('blur',()=>{if(typing){typing=false;show(saved());}});
+  // Another window in front is a blur too, but the field is still the active one: what was typed stays, and typing goes on.
+  input.addEventListener('blur',()=>{if(typing&&doc.activeElement!==input){typing=false;show(saved());}});
   input.addEventListener('keydown',event=>{if(event.key!=='Escape'||!typing)return;typing=false;event.preventDefault();event.stopPropagation();show(saved());input.blur();},true);
  }
  return{

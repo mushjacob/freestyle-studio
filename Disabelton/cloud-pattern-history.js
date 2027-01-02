@@ -1,5 +1,6 @@
 import {movedOn,onMovingRevision} from './moving-revision.js';
 import {retimedRows,carryRetimed,atNewTempo} from './new-tempo.js';
+import {keptBeats,replacedTempo,tempoOnly,tempoStep} from './one-step-tempo.js';
 import {captureAudioMoveHistory,audioMoveProtectedProject,audioMoveSide,audioMoveEqual,audioMoveInverse,audioMoveArguments,audioMoveTimelineTag,projectAudioMoveHistory} from './cloud-audio-move-history.js';
 import {assertCompletePattern,assertCompleteCanonicalData,serializeCloudPattern,normalizeCloudProject} from './cloud-session.js';
 import {carryFinished,detectedKey,finishedClip,finishingChange} from './finished-clips.js';
@@ -281,6 +282,7 @@ export class CloudPatternHistory{
  classifyEdit(before,next){
   const scope=this.context(),base=fingerprint(before),after=fingerprint(next);if(!same(scope,this.scope))this.observe(before);
   if(same(base,after))return{kind:'selection',scope};
+  if(tempoOnly(before,next))return{kind:'tempo',scope:clone(scope),from:before.bpm,to:next.bpm};
   // FL Rename track: one Playlist/Mixer track name and nothing else.
   if(same(base.patterns,after.patterns)&&same(base.savedMetadata,after.savedMetadata)&&same({...base.outside,trackNames:undefined},{...after.outside,trackNames:undefined})){
    const names=[base.outside.trackNames||{},after.outside.trackNames||{}],keys=[...new Set([...Object.keys(names[0]),...Object.keys(names[1])])].filter(key=>names[0][key]!==names[1][key]);
@@ -427,6 +429,8 @@ export class CloudPatternHistory{
   if(!same(plan.scope,this.context()))return this.invalidate('The project changed while the edit was being saved.');
   if(plan.kind==='selection'){this.observe(project);return;}
   if(plan.kind==='mixed_delete')return this.recordMixedDelete(plan,project,requests);
+  // A typed tempo is a step of its own when Freestyle saved it together with the pattern clips. The older steps follow it (carried).
+  if(plan.kind==='tempo'&&requests.length===1&&requests[0].name==='set_project_tempo'&&keptBeats(requests[0].result)&&this.recordExternalStep({kind:'tempo',label:'Change tempo',scope:plan.scope,...tempoStep({engine:this.engine,from:replacedTempo(requests[0].result,plan.from),to:plan.to})})){this.baseline=this.carried(fingerprint(project));this.notify();return;}
   if(plan.kind==='playlist_move'){
    try{const receipt=this.engine.session.lastPlaylistMove;if(receipt?.status!=='confirmed'||!same(receipt.scope,{projectId:plan.scope.projectId,trackId:plan.scope.trackId,contextVersion:plan.scope.contextVersion})||!same(receipt.plan.members,plan.members)||(receipt.batched===true?requests.length!==1||requests[0].name!=='apply_pattern_placement_batch'||requests[0].studioApi?.operationId!=='applyPatternPlacementBatch':requests.length!==plan.members.length))throw failure('The selected move has no complete retained sequence of confirmed receipts.');const members=confirmPlaylistMove(plan,project);for(let index=0;index<members.length;index++)if(members[index].kind==='audio'){members[index].undoInverse=clone(receipt.steps[index].inverse);members[index].redoInverse=null;}
     if(this.records.some(record=>same(record.scope,plan.scope)&&record.status==='uncertain'))throw failure('Inspect the uncertain history request before retaining newer moves.');

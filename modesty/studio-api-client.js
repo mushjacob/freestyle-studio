@@ -394,7 +394,9 @@ export class StudioApiClient {
   /** Keep the cached timeline ETag truthful after a successful write. */
   settleTimeline(request, domain, adopted, data) {
     const timelineWrite = domain != null && domain[0] === 'timeline';
-    if (!timelineWrite && !TIMELINE_SIDE_EFFECT_OPERATIONS.has(request.operationId)) return;
+    // A tempo that was saved with the pattern clips moved the timeline, and names its new revision. Alone it leaves the timeline as it was.
+    const movedClips = request.operationId === 'setProjectTempo' && typeof data?.timelineRevision === 'string';
+    if (!timelineWrite && !movedClips && !TIMELINE_SIDE_EFFECT_OPERATIONS.has(request.operationId)) return;
     const project = domain != null ? domain[1] : StudioApiClient.projectOf(request);
     if (!project) return;
     const key = domainKey(['timeline', project]);

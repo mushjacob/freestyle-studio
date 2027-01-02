@@ -1,3 +1,4 @@
+import {onlyFollows,saveTempo,withKeptLengths} from './one-step-tempo.js';
 import {applyLaneRowHints,laneRowHints} from './playlist-row-hints.js';
 import {flPlaylistLayout,sortFlPatterns,flClipRow,flSliceRows,flSliceSource,flAdoptHintedLanes} from './fl-playlist-rows.js';
 import {resolvedStepPianoPattern,isStepPianoNote,stepPianoEventId,retiredStepKey,retireSampleStep,retiredSampleStep} from './step-piano.js';
@@ -1250,6 +1251,8 @@ export class CloudSession extends EventTarget {
     // holds the old milliseconds; when Freestyle moved it with the tempo, or somebody changed it meanwhile, it is
     // left as saved.
     let tempoRead=null;
+    // The pattern clips saved in the same step as the tempo, by id: nothing is left to write for a clip that only follows it.
+    let keptClips=null;
     const tempoAlreadySaved=(old,dto,beforeDto,wholeMs)=>{
       if(!tempoRead||!old.cloudId)return false;
       if(changed(wholeMs(serializeCloudPlacement(old,{...previous,bpm:next.bpm},idMap)),dto))return false;
@@ -1260,12 +1263,12 @@ export class CloudSession extends EventTarget {
     try {
       checkEditScope();if(next.title!==previous.title){if(studioApi&&this.projectedRevision!==undefined)await unproject();await this.call('rename_project',{project_id:expectedContext.projectId,title:next.title});checkEditScope();}
       if(next.bpm!==previous.bpm){
-        await run('set_project_tempo',{bpm:Number(next.bpm)});this.transportBpm=Number(next.bpm);
+        keptClips=await saveTempo(Number(next.bpm),args=>run('set_project_tempo',args),studioApi?this:{plainTempo:true});this.transportBpm=Number(next.bpm);
         // The tempo receipt names no timeline revision, and Freestyle may already have moved every clip to its beat
         // at the new tempo (it does for FL-shaped projects). Read once: the clips below are compared with what is
         // saved now, and a write that is still needed carries the revision of this read. Without it every clip of
         // the project was written again with no revision, which the save refused ("Not saved" on every tempo edit).
-        if(studioApi){checkEditScope();await this.refresh();checkEditScope();const fresh=this.project,revision=timelineRevisionValue(fresh?.cloud?.rawProject?.timelineRevision);if(fresh&&revision!==undefined){tempoRead=fresh;placementRevision=revision;}}
+        if(studioApi&&!keptClips){checkEditScope();await this.refresh();checkEditScope();const fresh=this.project,revision=timelineRevisionValue(fresh?.cloud?.rawProject?.timelineRevision);if(fresh&&revision!==undefined){tempoRead=fresh;placementRevision=revision;}}
       }
       // Model.loop is observed transport state, not an authored project field.
       // Intentional loop edits use the dedicated scoped loop-region controls.
@@ -1348,7 +1351,7 @@ export class CloudSession extends EventTarget {
       }
       for(const clip of next.clips){
         const wholeMs=value=>studioApi?wholeMsPlacement(value):value;
-        const old=previous.clips.find(c=>c.id===clip.id),dto=wholeMs(serializeCloudPlacement(clip,next,idMap));
+        const old=previous.clips.find(c=>c.id===clip.id);let dto=wholeMs(serializeCloudPlacement(clip,next,idMap));if(keptClips&&old){if(onlyFollows(old,clip,previous.bpm,next.bpm))continue;dto=withKeptLengths(dto,wholeMs(serializeCloudPlacement(old,previous)),keptClips.get(old.cloudId));}
         if(!old){
           // The destination row is laneId. displayOrder (Timeline row order) is
           // declared on createPatternPlacement and batch create ops since the

@@ -68610,6 +68610,14 @@
                     ],
                     "type": "string"
                   },
+                  "placements": {
+                    "description": "keep_beat = pattern clips and the automation drawn on them keep their beat, in the same step as the tempo; keep_time = they keep their time (default).",
+                    "enum": [
+                      "keep_time",
+                      "keep_beat"
+                    ],
+                    "type": "string"
+                  },
                   "track_id": {
                     "description": "Optional take/clip/lane that scopes the live engine session (defaults to the project's first take).",
                     "maxLength": 64,
