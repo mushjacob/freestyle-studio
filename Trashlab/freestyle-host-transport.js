@@ -102,6 +102,9 @@ function errorResponse(error,path){
 }
 
 // ---------------------------------------------------------------- Studio API v1 transport
+let serverAhead=0;
+/** The time on Freestyle's clock, from the last answer that carried one. This computer's own clock can be minutes off. */
+export const serverNow=()=>Date.now()+serverAhead;
 const PASSTHROUGH_HEADERS=['ETag','Retry-After','X-Request-ID','X-Editor-Revision','X-Editor-Width','X-Editor-Height','X-Editor-Plugin-Instance-Id','X-Editor-Plugin-Type','X-Editor-Frame-Stale','X-Editor-Capture-Source','X-Editor-Window-Id','X-Editor-Bound-To-Instance'];
 const MAX_BINARY_RESPONSE=8*1024*1024;
 const ENGINE_RETRY_CODES=new Set(['engine_session_contended','engine_session_not_found','engine_restarting']);
@@ -188,6 +191,7 @@ async function studioTransportCallRaw(payload,{signal}={}){
    catch(error){timing.transportFailed=true;timing.responseHeadersMs=round(now()-t);if(error?.name==='AbortError')throw error;throw new StudioProxyError(502,'studio_unreachable','Could not reach Freestyle Studio API.','transport');}
    timing.responseHeadersMs=round(now()-t);t=now();
    const status=response.type==='opaqueredirect'?302:response.status,headers={};
+   const answered=Date.parse(response.headers.get('Date'));if(Number.isFinite(answered))serverAhead=answered-Date.now();
    for(const name of PASSTHROUGH_HEADERS){const value=response.headers.get(name);if(value!=null&&value.length<=512&&!/[\u0000-\u001f\u007f]/.test(value))headers[name]=value;}
    const contentType=(response.headers.get('Content-Type')||'').split(';')[0].trim().toLowerCase();
    timing.status=status;const upstreamMs=serverTimingMs(response.headers.get('Server-Timing'));if(upstreamMs!==null)timing.upstreamServerTimingMs=upstreamMs;
